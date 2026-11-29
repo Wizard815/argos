@@ -50,6 +50,8 @@ type metricsMonitor struct {
 	// keeping at most captureMaxRows of them (0 keeps all).
 	persistCaptures bool
 	captureMaxRows  int
+	// captureSkipEmbeddings keeps embedding calls out of the captures table.
+	captureSkipEmbeddings bool
 }
 
 func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB int, st *store.Store) *metricsMonitor {
@@ -334,6 +336,9 @@ func (mp *metricsMonitor) persistCapture(capture ReqRespCapture, tm ActivityLogE
 	if !mp.persistCaptures {
 		return false
 	}
+	if mp.captureSkipEmbeddings && isEmbeddingPath(capture.ReqPath) {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := mp.store.InsertCapture(ctx, store.CaptureRecord{
@@ -357,6 +362,22 @@ func (mp *metricsMonitor) persistCapture(capture ReqRespCapture, tm ActivityLogE
 		mp.warnf("failed to prune captures: %v", err)
 	}
 	return true
+}
+
+// isEmbeddingPath reports whether path is one of the embedding endpoints:
+// OpenAI's /v1/embeddings, llama-server's /embedding(s) and Ollama's
+// /api/embed(dings). A query string is ignored.
+func isEmbeddingPath(path string) bool {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	path = strings.TrimSuffix(path, "/")
+	for _, suffix := range []string{"/embeddings", "/embedding", "/api/embed"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // decodeResponseBody returns the buffered response body, decompressing it when

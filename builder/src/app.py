@@ -188,7 +188,7 @@ def create_app(config: dict | None = None) -> Flask:
         mem_cfg = settings.get("memory")
         if not mem_cfg["enabled"]:
             return
-        memory.sync(budget=0, embed=False)
+        memory.sync(budget=0, embed=False, fresh=False)
         pb = app.extensions.get("pb")
         when = memory.embed_when()
         if when == "search" or not (memory.vectors_on() and pb and pb.assistant):

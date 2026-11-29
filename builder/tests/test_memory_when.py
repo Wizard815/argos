@@ -25,7 +25,7 @@ def test_Memory_a_record_whose_numbers_move_keeps_its_vector(app, monkeypatch):
     assert mem.burst() == 3
     asked.clear()
     rows = [("speed", "1", time.time(), "speed 1: now 41 t/s"), ("event", "0", 0, "event 0 edited"), ("note", "2", 2, "note 2")]
-    monkeypatch.setattr(mem, "collect", lambda: rows)
+    monkeypatch.setattr(mem, "collect", lambda **_: rows)
     mem.sync(budget=0, embed=False)
     got = {r["source"]: r for r in mem.store._q("SELECT source, vector, text FROM memory_records")}
     assert got["speed"]["vector"] is not None and got["speed"]["text"] == "speed 1: now 41 t/s", "kept, text updated"

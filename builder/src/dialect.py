@@ -25,7 +25,7 @@ import re
 from typing import Any, Iterable, Optional
 
 __all__ = ["url", "is_postgres", "translate", "schema_for_postgres", "connect",
-           "tables", "columns", "statement_count"]
+           "tables", "columns", "statement_count", "is_read"]
 
 
 # ---------------------------------------------------------------- choosing one
@@ -173,8 +173,20 @@ def connect(dsn: str):
             "(it is in builder/requirements.txt)."
         ) from exc
 
-    conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=False,
-                           connect_timeout=10)
+    # Autocommit, so a read is never left holding a transaction open. With
+    # autocommit off every SELECT began one that nothing ended: each thread's
+    # connection sat "idle in transaction" between ticks - the telemetry
+    # thread's for the life of the container - which stops vacuum from
+    # cleaning up behind it. Writes still get a transaction: PgConn begins one
+    # at the first write and commit() ends it, so commit=False batches hold.
+    #
+    # application_name says which thread a connection belongs to, so
+    # pg_stat_activity answers "who is this" without guessing from a port.
+    import threading
+
+    name = ("argos-builder " + threading.current_thread().name)[:63]
+    conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True,
+                           connect_timeout=10, application_name=name)
     # ARGOS_PG_SCHEMA keeps this store's tables out of public. The suite uses it to
     # give each test a schema of its own; a deployment could use it to share one
     # server between instances. Quoted, because it is an identifier.
@@ -184,8 +196,17 @@ def connect(dsn: str):
             raise ValueError("ARGOS_PG_SCHEMA must be alphanumeric: " + schema)
         with conn.cursor() as cur:
             cur.execute('SET search_path TO "' + schema + '"')
-        conn.commit()
     return PgConn(conn)
+
+
+# Statements that only read. Anything else - INSERT, UPDATE, DELETE, DDL - opens
+# a transaction first. A data-modifying WITH would be misread as a read; the
+# store has none, and must keep it that way or spell it as a write.
+_READ = re.compile(r"^\s*(SELECT|WITH|SHOW|VALUES|EXPLAIN)\b", re.IGNORECASE)
+
+
+def is_read(sql: str) -> bool:
+    return bool(_READ.match(sql or "")) and " FOR UPDATE" not in sql.upper()
 
 
 class PgCursor:
@@ -213,8 +234,23 @@ class PgConn:
     def __init__(self, conn: Any):
         self._conn = conn
 
+    def _begin(self) -> None:
+        """Open a transaction for a write, unless one is open already.
+
+        The connection is in autocommit, so a read runs on its own and leaves
+        nothing open. A write is what needs a transaction - several of the
+        store's callers write a batch with commit=False and commit once - so
+        the first write begins one and commit() or rollback() ends it.
+        """
+        import psycopg
+
+        if self._conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+            self._conn.execute("BEGIN")
+
     def execute(self, sql: str, args: Iterable = ()):
         args = tuple(args)
+        if not is_read(sql):
+            self._begin()
         cur = self._conn.execute(translate(sql, bool(args)), args or None)
         return PgCursor(cur)
 
@@ -222,22 +258,31 @@ class PgConn:
         seq = [tuple(s) for s in seq]
         if not seq:
             return PgCursor(self._conn.cursor(), 0)
+        self._begin()
         with self._conn.cursor() as cur:
             cur.executemany(translate(sql, True), seq)
             return PgCursor(cur, len(seq))
 
     def executescript(self, sql: str):
         """A schema. psycopg has no executescript, so run the statements."""
+        self._begin()
         with self._conn.cursor() as cur:
             for stmt in schema_for_postgres(sql).split(";"):
                 if stmt.strip():
                     cur.execute(stmt)
 
     def commit(self) -> None:
+        # psycopg sends COMMIT only when a transaction is open, so this is
+        # free after a run of reads.
         self._conn.commit()
 
     def rollback(self) -> None:
         self._conn.rollback()
+
+    @property
+    def broken(self) -> bool:
+        """The server closed this connection (a restart, a timeout): make a new one."""
+        return bool(self._conn.closed or getattr(self._conn, "broken", False))
 
     def close(self) -> None:
         self._conn.close()

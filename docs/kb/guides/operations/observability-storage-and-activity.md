@@ -3,8 +3,8 @@ title: Observability, storage and Activity
 summary: Use logs, metrics, captures and the Activity view to diagnose requests and retain useful history.
 category: guides
 tags: [operations, logs, metrics, activity, captures]
-config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, store.path, store.captures.enabled, store.captures.maxRows]
-updated: 2026-11-25
+config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, store.path, store.captures.enabled, store.captures.maxRows, store.captures.skipEmbeddings]
+updated: 2026-11-29
 ---
 
 # Observability, storage and Activity
@@ -37,6 +37,7 @@ store:
   captures:
     enabled: true
     maxRows: 10000       # newest kept; -1 keeps all
+    skipEmbeddings: true # leave embedding calls out
 ```
 
 Each row keeps the redacted headers, the request and response bodies as text,
@@ -66,3 +67,14 @@ memory and is lost on restart like everything else. Without `maxRows` the
 table keeps 10000 captures. A chat with a long system prompt and tool list can
 be 50 KB, so 10000 of those is about 500 MB; watch disk use, or let a collector
 copy rows out and keep the table small.
+
+Embedding calls are the worst case. Their responses are vectors, often a
+megabyte a row for a batch, and an app that embeds a lot can fill the table
+with them: one install had 11 GB of captures, nearly all embeddings. Set
+`store.captures.skipEmbeddings: true` to keep `/v1/embeddings`, `/embedding`
+and `/api/embed` calls out of the table. Their activity rows are still
+written, so Activity and the token counts do not change.
+
+On Postgres, deleting rows does not give the disk back. After turning this on,
+`VACUUM FULL captures;` rewrites the table at its new size. It locks the table
+while it runs, so captures wait until it finishes.

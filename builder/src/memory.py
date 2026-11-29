@@ -100,6 +100,9 @@ STALE_S = 30 * 60
 # a burst starts an embedder that is not loaded only for this many new records: a few events now and then are
 # not worth a load, and loading it for them kept its idle timer from ever running out
 BURST_MIN_NEW = 25
+# the speed and per-model config records come from reading every model's request history (model_perf); the
+# background tick, every 15 seconds, reuses them for this long instead of reading it all again each time
+DERIVED_TTL_S = 10 * 60
 EMBED_WHEN = ("auto", "quiet", "search")
 
 
@@ -117,6 +120,7 @@ class Memory:
         # what the embedding model is doing, for the Schedule page: {"why", "texts", "since"} while it works
         self.activity: dict = {"now": None, "last": None}
         self._why = ""
+        self._derived: Optional[tuple[float, list]] = None  # (when, records) for the background tick
 
     # ----- configuration ---------------------------------------------------------------
     def config(self) -> dict:
@@ -185,8 +189,12 @@ class Memory:
         return done
 
     # ----- what gets remembered ----------------------------------------------------------
-    def collect(self) -> list[tuple[str, str, float, str]]:
-        """(source, key, ts, text) for everything worth remembering."""
+    def collect(self, fresh: bool = True) -> list[tuple[str, str, float, str]]:
+        """(source, key, ts, text) for everything worth remembering.
+
+        ``fresh=False`` (the background tick) reuses the speed and config records for DERIVED_TTL_S: building
+        them reads every model's request history, and doing that every 15 seconds was most of what the
+        database spent its CPU on."""
         st, out = self.store, []
         for e in st.list_events(limit=5000):
             out.append(("event", str(e["id"]), e["ts"], f"{_day(e['ts'])} {e['level']} {e['kind']}: {e['message']}"))
@@ -211,18 +219,28 @@ class Memory:
             out.append(("setting", str(t["id"]), t["last_seen"],
                         f"Setting {t['kind']} {t['value']}: {t['status']}, used {t['count']} times, first seen {_day(t['first_seen'])}"
                         + (f", same as {t['canonical']}" if t["canonical"] else "") + (f". Note: {t['note']}" if t["note"] else "")))
-        day = 86400
-        for r in st.request_stats(time.time() - 30 * day):
-            out.append(("speed", r["model"] or "?", r["last_ts"] or time.time(),
-                        f"Speed last 30 days for {r['model']}: {r['requests']} requests, generation {r['tg_avg'] or 0:.1f} t/s avg "
-                        f"(max {r['tg_max'] or 0:.1f}), prompt {r['pp_avg'] or 0:.0f} t/s avg, {r['errors']} errors"))
-        out.extend(self._model_records())
+        out.extend(self._derived_records(fresh))
         for source in self.extra_sources:
             try:
                 out.extend(source())
             except Exception as exc:  # noqa: BLE001 - an outside source must not break the rest
                 self.last_error = f"{getattr(source, '__name__', 'source')}: {exc}"
         return [(s, k, ts or 0.0, text[:MAX_TEXT]) for s, k, ts, text in out if text.strip()]
+
+    def _derived_records(self, fresh: bool) -> list[tuple[str, str, float, str]]:
+        """The records computed from the request history: 30-day speeds per model, and each model's configs."""
+        now = time.time()
+        cached = self._derived
+        if not fresh and cached is not None and now - cached[0] < DERIVED_TTL_S:
+            return list(cached[1])
+        out: list[tuple[str, str, float, str]] = []
+        for r in self.store.request_stats(now - 30 * 86400):
+            out.append(("speed", r["model"] or "?", r["last_ts"] or now,
+                        f"Speed last 30 days for {r['model']}: {r['requests']} requests, generation {r['tg_avg'] or 0:.1f} t/s avg "
+                        f"(max {r['tg_max'] or 0:.1f}), prompt {r['pp_avg'] or 0:.0f} t/s avg, {r['errors']} errors"))
+        out.extend(self._model_records())
+        self._derived = (now, out)
+        return list(out)
 
     def _model_records(self) -> list[tuple[str, str, float, str]]:
         """One record per model ever seen, and one per launch config that has measured speeds."""
@@ -264,7 +282,7 @@ class Memory:
     # background re-embeds the same records again and again; they are embedded when a search needs them.
     STABLE_SOURCES = ("event", "note", "preset", "benchmark", "odysseus-brain")
 
-    def sync(self, budget: int = 64, embed: bool = True, stable_only: bool = False) -> dict:
+    def sync(self, budget: int = 64, embed: bool = True, stable_only: bool = False, fresh: bool = True) -> dict:
         """Add new and changed records, drop ones that are gone, and embed up to ``budget`` texts.
 
         The background tick passes ``embed=False``: records change all the time (every request moves a speed
@@ -272,32 +290,42 @@ class Memory:
         changed the records it then had to embed again, and it was never idle long enough to unload. Pending
         records are embedded when memory is searched instead, which needs the model anyway."""
         with self._lock:
-            current = self.collect()
+            current = self.collect(fresh=fresh)
             seen = {(s, k) for s, k, _, _ in current}
             have = {(r["source"], r["key"]): r for r in self.store._q("SELECT id, source, key, hash FROM memory_records")}
             added = changed = 0
             touched: list[tuple[str, str]] = []
-            for s, k, ts, text in current:
-                h = hashlib.sha1(text.encode()).hexdigest()
-                row = have.get((s, k))
-                if row is None:
-                    self.store._x("INSERT INTO memory_records (source, key, ts, text, hash) VALUES (?,?,?,?,?)", (s, k, ts, text, h))
-                    added += 1
-                    touched.append((s, k))
-                elif row["hash"] != h and s in self.STABLE_SOURCES:
-                    self.store._x("UPDATE memory_records SET ts=?, text=?, hash=?, vector=NULL, model='', dims=0 WHERE id=?", (ts, text, h, row["id"]))
-                    changed += 1
-                    touched.append((s, k))
-                elif row["hash"] != h:
-                    # its numbers moved: the vector it has still says what it is about, so it is kept (no
-                    # re-embedding on every request); a burst refreshes it once it is STALE_S old
-                    self.store._x("UPDATE memory_records SET ts=?, text=?, hash=? WHERE id=?", (ts, text, h, row["id"]))
-                    changed += 1
-                    touched.append((s, k))
-            gone = [r["id"] for key, r in have.items() if key not in seen]
-            for rid in gone:
-                self.store._x("DELETE FROM memory_records WHERE id=?", (rid,))
-                self.store._x("DELETE FROM memory_links WHERE record_id=?", (rid,))
+            try:
+                for s, k, ts, text in current:
+                    h = hashlib.sha1(text.encode()).hexdigest()
+                    row = have.get((s, k))
+                    if row is None:
+                        self.store._x("INSERT INTO memory_records (source, key, ts, text, hash) VALUES (?,?,?,?,?)",
+                                      (s, k, ts, text, h), commit=False)
+                        added += 1
+                        touched.append((s, k))
+                    elif row["hash"] != h and s in self.STABLE_SOURCES:
+                        self.store._x("UPDATE memory_records SET ts=?, text=?, hash=?, vector=NULL, model='', dims=0 WHERE id=?",
+                                      (ts, text, h, row["id"]), commit=False)
+                        changed += 1
+                        touched.append((s, k))
+                    elif row["hash"] != h:
+                        # its numbers moved: the vector it has still says what it is about, so it is kept (no
+                        # re-embedding on every request); a burst refreshes it once it is STALE_S old
+                        self.store._x("UPDATE memory_records SET ts=?, text=?, hash=? WHERE id=?",
+                                      (ts, text, h, row["id"]), commit=False)
+                        changed += 1
+                        touched.append((s, k))
+                gone = [r["id"] for key, r in have.items() if key not in seen]
+                for rid in gone:
+                    self.store._x("DELETE FROM memory_records WHERE id=?", (rid,), commit=False)
+                    self.store._x("DELETE FROM memory_links WHERE record_id=?", (rid,), commit=False)
+                # one commit for the pass, not one per record: every request moves a speed record, and a
+                # commit each was a disk flush each, every 15 seconds
+                self.store.commit()
+            except BaseException:
+                self.store.rollback()  # never leave the pass's writes open: that is a transaction held for good
+                raise
             if self.links_on():
                 if not self.store._q("SELECT 1 AS x FROM memory_links LIMIT 1"):
                     self.relink()  # a first run, or links just turned on: link every record

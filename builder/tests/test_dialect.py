@@ -128,3 +128,18 @@ def test_the_real_schema_translates_cleanly():
 def test_statement_count_counts_the_schema():
     assert dialect.statement_count("SELECT 1; SELECT 2;") == 2
     assert dialect.statement_count("  ;  ") == 0
+
+
+# ---------------------------------------------------------------- reads and writes
+
+@pytest.mark.parametrize("sql", ["SELECT 1", "  select * from t", "WITH x AS (SELECT 1) SELECT * FROM x",
+                                 "SHOW search_path", "\nSELECT COUNT(*) AS n FROM requests"])
+def test_reads_open_no_transaction(sql):
+    assert dialect.is_read(sql) is True
+
+
+@pytest.mark.parametrize("sql", ["INSERT INTO t VALUES (1)", "UPDATE t SET a=1", "DELETE FROM t",
+                                 "ALTER TABLE t SET (fillfactor = 90)", "ANALYZE requests",
+                                 "SELECT * FROM t WHERE id=1 FOR UPDATE", "CREATE INDEX i ON t (a)"])
+def test_writes_open_a_transaction(sql):
+    assert dialect.is_read(sql) is False

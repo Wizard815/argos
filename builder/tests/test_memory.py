@@ -5,6 +5,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 from .fakes import serve
+from src import memory as memory_module
 
 # a tiny "embedding model": words in the same group point the same way, so related words are close
 GROUPS = [{"crash", "crashed", "failed", "oom", "exited"},
@@ -120,6 +121,27 @@ def test_the_background_hook_keeps_it_current(app):
     hook = next(h for h in app.extensions["pb"].collector.hooks if h.__name__ == "watch_memory")
     hook()
     assert app.extensions["pb"].memory.status()["records"] >= 3
+
+
+def test_the_background_tick_reuses_the_request_history_records(app, monkeypatch):
+    """Building the speed and config records reads every model's request history. The 15-second tick did
+    that every time and kept Postgres busy; it now reuses them for DERIVED_TTL_S. A sync asked for directly
+    (a search, the Sync button) still reads them fresh."""
+    seed(app)
+    mem = app.extensions["pb"].memory
+    reads = []
+    real = mem.store.request_stats
+    monkeypatch.setattr(mem.store, "request_stats", lambda since: (reads.append(since), real(since))[1])
+    hook = next(h for h in app.extensions["pb"].collector.hooks if h.__name__ == "watch_memory")
+    hook()
+    hook()
+    hook()
+    assert len(reads) == 1, "three ticks, one read of the request history"
+    mem.sync(budget=0, embed=False)
+    assert len(reads) == 2, "a sync asked for directly is fresh"
+    monkeypatch.setattr(memory_module, "DERIVED_TTL_S", 0)
+    hook()
+    assert len(reads) == 3, "and the tick reads it again once the records are old"
 
 
 def test_outside_sources_join_and_cannot_break_it(app):

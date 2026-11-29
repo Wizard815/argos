@@ -195,6 +195,7 @@ CREATE TABLE IF NOT EXISTS requests (
     UNIQUE (source_id, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_requests_model_ts ON requests (model, ts DESC);
 
 CREATE TABLE IF NOT EXISTS downloads (
     id TEXT PRIMARY KEY, repo TEXT NOT NULL, files TEXT NOT NULL, dest TEXT NOT NULL,
@@ -340,8 +341,52 @@ class Store:
                                                  "color": "TEXT DEFAULT ''", "download_dir": "TEXT DEFAULT ''"})
             self._add_missing_columns("notes", {"x": "REAL", "y": "REAL", "w": "REAL", "h": "REAL", "collapsed": "INTEGER DEFAULT 0"})
             self._migrate_notes()
+            self._tune_postgres()
             self._conn.commit()
         self._warn_if_empty_postgres()
+        self._analyzed_at = 0.0
+
+    # The tables that grow all day. Postgres's defaults wait for a tenth of a table to change before it
+    # re-reads its statistics; on a table of 150,000 rows that is 15,000 rows. After a crash or a killed
+    # container it also forgets how much changed, and may not re-read them for days. Meanwhile the planner
+    # works from old row counts and can pass over the indexes.
+    BUSY_TABLES = ("requests", "gpu_samples", "cpu_samples", "memory_records", "memory_links", "events")
+    ANALYZE_EVERY_S = 6 * 3600
+
+    def _tune_postgres(self) -> None:
+        if not self.pg:
+            return
+        rows = self._conn.execute(
+            "SELECT c.relname AS name, array_to_string(c.reloptions, ',') AS opts FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r'"
+        ).fetchall()
+        opts = {r["name"]: r["opts"] or "" for r in rows}
+        for t in self.BUSY_TABLES:
+            if "autovacuum_analyze_scale_factor" in opts.get(t, ""):
+                continue  # set on an earlier start: an ALTER takes a lock, so only once
+            self._conn.execute(f"ALTER TABLE {t} SET (autovacuum_analyze_scale_factor = 0.02, "
+                               "autovacuum_vacuum_scale_factor = 0.05)")
+
+    def maintain(self, now: Optional[float] = None) -> bool:
+        """Refresh the planner's statistics on the busy tables, every ANALYZE_EVERY_S. Postgres only.
+
+        The first call after a start runs at once, because a restart after a crash is exactly when
+        autovacuum has lost track of what changed. ANALYZE reads a sample, not the table, so this costs well under a second.
+        """
+        now = now or time.time()
+        if not self.pg or now - self._analyzed_at < self.ANALYZE_EVERY_S:
+            return False
+        self._analyzed_at = now
+        have = self._tables()
+        # the engine's own tables, when it shares this database and schema
+        for t in (*self.BUSY_TABLES, "activity", "captures"):
+            if t not in have:
+                continue
+            try:
+                self._x(f"ANALYZE {t}")
+            except Exception as exc:  # noqa: BLE001 - not ours to analyze, or busy: the next pass tries again
+                log.warning("analyze %s: %s", t, exc)
+        return True
 
     def _warn_if_empty_postgres(self) -> None:
         """Postgres with nothing in it, next to a SQLite file that has something.
@@ -479,11 +524,30 @@ class Store:
         one is rolled back - one bad write would otherwise poison the thread's
         connection for good. SQLite has no such state and does not mind.
         """
+        if not self.pg:
+            return
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            return
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        if getattr(conn, "broken", False):
+            # The server closed it: a Postgres restart, or a timeout that ended an idle transaction. A
+            # thread keeps its connection for life, so without this every later call on the thread fails.
+            self._local.conn = None
+            self._release(conn)
+
+    def rollback(self) -> None:
+        """Drop a run of writes started with ``commit=False`` that could not finish."""
         if self.pg:
-            try:
-                self._conn.rollback()
-            except Exception:
-                pass
+            self._abort()
+            return
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
 
     def _q(self, sql: str, args: Iterable = ()) -> list[dict]:
         # No lock, and this thread's own connection: a slow call holds up its own request

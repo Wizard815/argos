@@ -269,6 +269,11 @@
                             "minimum": -1,
                             "default": 0,
                             "description": "How many persisted captures to keep, newest first. 0 uses the default of 10000; -1 keeps every capture."
+                        },
+                        "skipEmbeddings": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Leave embedding calls (/v1/embeddings, /embedding, /api/embed) out of the captures table. Their responses are vectors, often a megabyte a row. Their activity rows are still kept."
                         }
                     },
                     "additionalProperties": false,

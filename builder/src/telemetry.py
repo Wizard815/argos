@@ -468,6 +468,10 @@ class Collector:
             minutes = self.settings()["telemetry"].get("keep_minutes") or 120
             self.store.prune_gpu(now - minutes * 60)
             self.store.prune_requests(now - float(self.settings()["telemetry"].get("request_days") or 180) * 86400)
+            try:
+                self.store.maintain(now)  # Postgres: keep the planner's statistics current
+            except Exception as exc:  # noqa: BLE001
+                self._report(f"database maintenance: {exc}")
             self._last_rollup = now
 
     def sync_activity(self) -> int:

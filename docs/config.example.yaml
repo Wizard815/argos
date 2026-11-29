@@ -56,11 +56,14 @@ logToStdout: "proxy"
 # - sensitive headers (Authorization, cookies, *-token, *secret*, *api-key*)
 #   are redacted before a capture is written; bodies are stored as sent
 # - captures.maxRows: how many captures to keep, default 10000, -1 keeps all
+# - captures.skipEmbeddings: leave embedding calls out of the table (their
+#   responses are vectors, often a megabyte each); activity still records them
 # store:
 #   path: /path/to/file.sqlite
 #   captures:
 #     enabled: true
 #     maxRows: 10000
+#     skipEmbeddings: true
 
 # metricsMaxInMemory: maximum number of metrics to keep in memory
 # - optional, default: 1000

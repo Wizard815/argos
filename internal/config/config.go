@@ -130,6 +130,10 @@ type StoreCaptures struct {
 	// MaxRows is how many captures to keep, newest first. 0 means the default
 	// (DefaultStoreCaptureMaxRows) and -1 keeps every capture.
 	MaxRows int `yaml:"maxRows"`
+	// SkipEmbeddings leaves embedding calls out of the captures table. Their
+	// responses are long lists of numbers, often a megabyte a row, and are
+	// no use to read back. Their activity rows are still kept.
+	SkipEmbeddings bool `yaml:"skipEmbeddings"`
 }
 
 // DefaultStoreCaptureMaxRows is the capture retention used when

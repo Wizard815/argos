@@ -320,6 +320,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	}
 	if cfg.Store != nil && cfg.Store.Captures.Enabled {
 		s.metrics.enableCapturePersistence(cfg.Store.Captures.CaptureRetention())
+		s.metrics.captureSkipEmbeddings = cfg.Store.Captures.SkipEmbeddings
 	}
 	// Bring back the profile the operator last selected. Without this, a restart
 	// or a container recreate silently falls back to "no profile".

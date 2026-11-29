@@ -170,6 +170,9 @@ func New(path string) (*Store, error) {
 		db.SetMaxOpenConns(10)
 		db.SetMaxIdleConns(5)
 		db.SetConnMaxLifetime(time.Hour)
+		// An idle connection is a backend process on the server holding its own
+		// memory. Five of them parked between bursts is waste.
+		db.SetConnMaxIdleTime(5 * time.Minute)
 	} else {
 		db.SetMaxOpenConns(1)
 	}

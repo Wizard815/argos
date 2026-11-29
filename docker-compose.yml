@@ -56,6 +56,27 @@ services:
     image: postgres:17-alpine
     container_name: argos-postgres
     restart: unless-stopped
+    # pg_stat_statements: which queries take the time (SELECT * FROM
+    # pg_stat_statements ORDER BY total_exec_time DESC; after CREATE EXTENSION
+    # pg_stat_statements once). It has to be loaded at start, hence here.
+    #
+    # idle_in_transaction_session_timeout: a connection left inside a
+    # transaction stops vacuum cleaning up behind it, and the tables bloat.
+    # Argos no longer does that, but if anything ever does again, Postgres
+    # ends it after ten minutes instead of letting it sit for days.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - idle_in_transaction_session_timeout=10min
+    # After an unclean stop Postgres forgets how many rows changed since each
+    # table was last analyzed, so autovacuum stops noticing that the planner's
+    # statistics are out of date. Docker's default ten seconds can turn a stop
+    # into a kill on a busy box; this gives it time to finish.
+    stop_grace_period: 1m
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-argos}
       - POSTGRES_USER=${POSTGRES_USER:-argos}

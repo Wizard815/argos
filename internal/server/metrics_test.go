@@ -615,3 +615,22 @@ func TestMetrics_ActivitySourceIsTheClientBehindTheBuilder(t *testing.T) {
 	r.Header.Del("X-Forwarded-For")
 	assert.Equal(t, "ip:127.0.0.1", activitySource(r))
 }
+
+func TestProxy_IsEmbeddingPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/v1/embeddings":            true,
+		"/v1/embeddings/":           true,
+		"/upstream/m/v1/embeddings": true,
+		"/embedding":                true,
+		"/api/embed":                true,
+		"/api/embeddings":           true,
+		"/v1/embeddings?x=1":        true,
+		"/v1/chat/completions":      false,
+		"/v1/completions":           false,
+		"/api/embedder-status":      false,
+	} {
+		if got := isEmbeddingPath(path); got != want {
+			t.Errorf("isEmbeddingPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

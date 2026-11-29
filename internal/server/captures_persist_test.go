@@ -176,3 +176,31 @@ func TestServer_SensitiveHeaderPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestServer_CaptureSkipEmbeddings(t *testing.T) {
+	mm := newTestMetricsMonitor(t, logmon.NewWriter(io.Discard), 10, 0)
+	mm.enableCapturePersistence(0)
+	mm.captureSkipEmbeddings = true
+
+	r := httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil)
+	copier := newBodyCopier(httptest.NewRecorder())
+	copier.Header().Set("Content-Type", "application/json")
+	copier.WriteHeader(http.StatusOK)
+	copier.Write([]byte(`{"data":[{"embedding":[0.1,0.2,0.3]}],"usage":{"prompt_tokens":2}}`))
+	mm.record("e", r, copier, captureAll, []byte(`{"model":"e","input":"hello"}`), nil)
+	recordChat(mm, nil)
+
+	entries := metricsEntries(t, mm)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want both calls in activity", entries)
+	}
+	for _, e := range entries {
+		_, found, err := mm.store.GetCapture(t.Context(), e.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := e.ReqPath != "/v1/embeddings"; found != want {
+			t.Errorf("%s: capture stored = %v, want %v", e.ReqPath, found, want)
+		}
+	}
+}
