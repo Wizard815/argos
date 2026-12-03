@@ -103,8 +103,10 @@ with `{"enabled": false}`.
   the main Argos can reach.
 - **The node goes off:** after 20 seconds without a heartbeat its cards
   leave the pool. A model whose list names only offline nodes runs on this
-  machine instead. A model running on the node stops and Argos reports it
-  as a crash.
+  machine instead. A model running on the node is stopped within a few
+  seconds more, so its next request starts it on the next machine in its
+  list instead of waiting on a node that does not answer. A request
+  already sent to the node when it went quiet still fails.
 - **The node comes back:** a model that started somewhere else while the
   node was gone (or switched off), and lists the node first, is unloaded
   once it is idle. Its next request loads it on the node again, so it

@@ -60,6 +60,7 @@ func NewPool(conf config.Config, proxylog, upstreamlog *logmon.Monitor) (*Pool, 
 	r := &Pool{baseRouter: base, swapper: swapper}
 	go base.run()
 	go r.watchOutside(base.shutdownCtx)
+	go r.watchGone(base.shutdownCtx)
 	return r, nil
 }
 

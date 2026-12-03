@@ -154,3 +154,20 @@ func TestPool_HomewardSendsIdleModelsBackToTheirNode(t *testing.T) {
 	assert.Equal(t, []string{"pc2:0"}, start(p, "small", "big"), "unloaded, it loads on pc2 next time")
 	assert.Empty(t, p.homeward("pc2", []string{"small", "big"}), "already home")
 }
+
+func TestPool_StrandedModelsOnAGoneNode(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"small": 6, "a": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+	start(p, "a", "small")
+	assert.Empty(t, p.stranded([]string{"small", "a"}), "pc2 is answering")
+
+	reg.SetClock(func() time.Time { return time.Now().Add(time.Minute) })
+	assert.Equal(t, []string{"small"}, p.stranded([]string{"small", "a"}), "pc2 went quiet: small must move")
+
+	reg.SetClock(time.Now)
+	require.NoError(t, reg.SetDisabled("pc2", true))
+	assert.Equal(t, []string{"small"}, p.stranded([]string{"small", "a"}), "switched off")
+	assert.Empty(t, p.stranded([]string{"a"}), "not running: nothing to stop")
+}
