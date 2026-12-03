@@ -1,0 +1,102 @@
+---
+title: GPU nodes - use another PC's GPUs from one Argos
+summary: Run argos-node on a second PC and the pool plans with its GPUs too, placing each model on the first machine in its list where it fits.
+category: guides
+tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
+config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
+updated: 2026-12-03
+---
+
+# GPU nodes
+
+One Argos can use the GPUs of other PCs. Each other PC runs **argos-node**
+next to its own llama.cpp. The main Argos keeps the one `/v1` endpoint your
+apps use; it decides where each model runs and forwards to it.
+
+Without nodes, a llama.cpp container on another PC (a Server over SSH) only
+changes where `llama-server` starts. The pool still plans with this
+machine's cards, so the other PC's VRAM is never counted.
+
+## How it works
+
+- Every 5 seconds the node posts its GPUs (total and used VRAM) and the
+  `.gguf` files in its models folder to `/api/nodes/heartbeat`.
+- The pool adds its cards as `<node>:<id>`, e.g. `pc2:0`, and reads their
+  live use the same way it reads this machine's (other apps included).
+- A model may run on the machines in its list, in order. It goes to the
+  first one where it fits. A model that does not fit on this machine goes
+  to the node instead of unloading something here, if the node is in its
+  list. A model is never split across machines.
+- A node is only used for a model when it has the model's file (found by
+  file name, so the folders can differ) and it is online.
+- When the pool picks a node, Argos starts `argos-node run` in place of the
+  model's command. The node runs its own `llama-server` with the same flags,
+  on its own `127.0.0.1` only, and Argos forwards requests to it. Logs,
+  slots and prompt progress show as for a local model. Unloading the model
+  stops it on the node.
+
+## Set it up
+
+1. On the main Argos, put a long random string in `.env` and restart:
+
+   ```sh
+   ARGOS_NODE_TOKEN=3f9c...   # openssl rand -hex 32
+   ```
+
+2. On the second PC, from a copy of this repository:
+
+   ```sh
+   cp docker/node/.env.example docker/node/.env   # fill in ARGOS_URL, the same token, ARGOS_NODE_ADVERTISE
+   docker compose -f docker/node/compose.yaml --env-file docker/node/.env up -d --build
+   docker exec argos-node argos-node check          # GPUs, model files, and "Argos accepted this node"
+   ```
+
+   Build it on the llama.cpp image that already works on that PC
+   (`BASE_IMAGE`/`BASE_TAG`; for MI50s your gfx906 build).
+
+3. Tell Argos which models may use it, in the pool block:
+
+```yaml
+routing:
+  router:
+    use: pool
+    settings:
+      pool:
+        nodes:
+          default: ["local"]          # everything else stays on this machine
+          models:
+            qwen3-8b: ["pc2", "local"]       # the small box first
+            embed: ["local", "*"]            # here first, then any node
+          prefsFile: /app/config.d/nodes.json
+```
+
+Or pick it per model on **Servers -> GPU nodes**. A pick there wins over the
+config and is saved in `prefsFile`. It applies on the model's next load;
+unload it to move it now.
+
+A setup with two 32 GB MI50s here and one 16 GB MI50 on `pc2`: keep the big
+models on `local`, and give the small and medium ones `["local", "pc2"]` so
+they spill over instead of unloading what is loaded here.
+
+## What goes wrong
+
+- **The node never shows up:** `argos-node check` on it says why. "wrong
+  node token" means the two `ARGOS_NODE_TOKEN`s differ; "nodes are off"
+  means Argos has none set. Argos's port must be reachable from that PC.
+- **It shows up but nothing runs there:** the model's list does not name
+  it (the default is `local` only), or the node has no file with that
+  name. Servers -> GPU nodes shows "File on" for each model.
+- **A model on the node fails to start:** Argos's log shows the node's
+  answer, e.g. "model file x.gguf is not in /models on node pc2", or the
+  node's `llama-server` output. `ARGOS_NODE_ADVERTISE` must be an address
+  the main Argos can reach.
+- **The node goes off:** after 20 seconds without a heartbeat its cards
+  leave the pool. A model whose list names only offline nodes runs on this
+  machine instead. A model running on the node stops and Argos reports it
+  as a crash.
+- **Flags that name local devices** (`--device`, `-ts`) are passed as they
+  are; the pool picks the node's cards through `HIP_VISIBLE_DEVICES`, so
+  leave them out.
+
+The node token lets the holder start `llama-server` with any flags on the
+node, so treat it like a password and keep the node's port on your LAN.

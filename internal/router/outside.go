@@ -71,7 +71,7 @@ func (p *poolSwapper) sampleOutside(live map[string]float64, running map[string]
 	if len(p.cards) == 0 || len(live) == 0 {
 		return
 	}
-	for _, c := range p.cards {
+	for _, c := range p.allCards() {
 		used, ok := live[c.id]
 		if !ok {
 			continue
@@ -102,7 +102,11 @@ func (p *poolSwapper) sampleOutside(live map[string]float64, running map[string]
 // running models, beyond the reserve set aside for exactly that (the driver,
 // a desktop). Called with p.mu held.
 func (p *poolSwapper) outsideOn(c poolCard) float64 {
-	return max(p.outside[c.id]-p.reserveShare, 0)
+	reserve := c.reserve
+	if c.node == "" {
+		reserve = p.reserveShare
+	}
+	return max(p.outside[c.id]-reserve, 0)
 }
 
 // watchOutside reads the cards every outsideEvery until ctx ends.
@@ -114,7 +118,14 @@ func (r *Pool) watchOutside(ctx context.Context) {
 	defer t.Stop()
 	misses := 0
 	for {
-		if live := readCardUsed(); len(live) > 0 {
+		live := readCardUsed()
+		if r.swapper.nodes != nil && len(live) > 0 {
+			// the nodes' own readings, from their heartbeats
+			for id, used := range r.swapper.nodes.LiveUsed() {
+				live[id] = used
+			}
+		}
+		if len(live) > 0 {
 			r.swapper.sampleOutside(live, r.RunningModels())
 		} else if misses++; misses == 3 { // the performance monitor may not have read yet
 			r.swapper.logger.Warnf("pool: cannot read the VRAM in use on each card (no performance reading, rocm-smi or sysfs here), so memory other apps hold on the GPUs is not planned around")

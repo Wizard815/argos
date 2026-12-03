@@ -19,6 +19,8 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 WORKDIR /src
 COPY . .
 RUN make linux-amd64
+# argos-node: runs a model on another PC when the pool places it there (see docker/node)
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o build/argos-node ./cmd/argos-node
 
 # ---- runtime: your llama.cpp image plus Argos ----
 FROM ${BASE_IMAGE}:${BASE_TAG}
@@ -47,6 +49,7 @@ RUN UV_PYTHON_INSTALL_DIR=/opt/python uv venv --python 3.14 /opt/venv \
 ENV PATH="/opt/venv/bin:/app/bin:$PATH"
 
 COPY --from=engine /src/build/argos-linux-amd64 /app/argos
+COPY --from=engine /src/build/argos-node /app/bin/argos-node
 # The remote-llama wrapper ships in the image so /app/bin/remote-llama always
 # exists and is executable. A host mount can still shadow it -- that is how it
 # stays editable without a rebuild -- and the entrypoint re-asserts the mode on

@@ -816,6 +816,22 @@ routing:
         # - optional, default: empty list
         # cpuFallback: ["qwen3-0.6b"]
 
+        # nodes: other PCs that run argos-node (docker/node) and lend their
+        # GPUs to this Argos. A model runs on the first machine in its list
+        # where it fits, never split across machines. "local" is this
+        # machine, "*" every connected node. The node token is the
+        # ARGOS_NODE_TOKEN environment variable, on Argos and on each node.
+        # - optional, default: every model on this machine only
+        nodes:
+          # where a model not listed below may run, in order
+          default: ["local"]
+          # a model's own list, by ID or alias
+          models: {}
+          #   qwen3-8b: ["pc2", "local"]
+          # remembers the picks made on Servers -> GPU nodes; they win over
+          # the lists above. Empty keeps them until Argos restarts.
+          prefsFile: ""
+
         # shareGuard: two models on one GPU slow each other down. Argos learns
         # from their logs how much each slows beside the other; with this on,
         # a request for one waits while the other answers, if that one was

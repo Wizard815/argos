@@ -393,6 +393,40 @@ type PoolConfig struct {
 	// such as the assistant's chat and embedding models. They are started
 	// with every GPU hidden, so llama.cpp finds none and runs on the CPU.
 	CPUFallback []string `yaml:"cpuFallback"`
+
+	// Nodes says which machines each model may run on: this one ("local")
+	// and other PCs that run argos-node and connect to this Argos. A model
+	// runs on the first machine in its list where it fits, never split
+	// across machines. Default: every model on this machine only.
+	Nodes PoolNodesConfig `yaml:"nodes"`
+}
+
+// PoolNodesConfig is the pool's machine lists.
+type PoolNodesConfig struct {
+	// Default is the machines a model not listed in Models may use, in
+	// order: "local", a node's name, or "*" for every connected node.
+	// Default [local].
+	Default []string `yaml:"default"`
+
+	// Models gives a model (by ID or alias) its own list.
+	Models map[string][]string `yaml:"models"`
+
+	// PrefsFile remembers the picks made on the Nodes page (a JSON file in
+	// the -config-dir). A pick there wins over Models and Default. Empty
+	// keeps picks until the next restart.
+	PrefsFile string `yaml:"prefsFile"`
+}
+
+// MachinesFor is the configured list of machines for a model, before any
+// pick from the Nodes page.
+func (p PoolConfig) MachinesFor(model string) []string {
+	if m, ok := p.Nodes.Models[model]; ok && len(m) > 0 {
+		return m
+	}
+	if len(p.Nodes.Default) > 0 {
+		return p.Nodes.Default
+	}
+	return []string{"local"}
 }
 
 // ShareGuardConfig is the pool's share guard.

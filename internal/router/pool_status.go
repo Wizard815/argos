@@ -32,6 +32,7 @@ type PoolStatus struct {
 // not live VRAM, so it is the number the pool itself plans with.
 type PoolCardStatus struct {
 	ID      string  `json:"id"`
+	Node    string  `json:"node,omitempty"` // the argos-node it is on; empty for this machine
 	CapGiB  float64 `json:"cap_gib"`
 	UsedGiB float64 `json:"used_gib"`
 	FreeGiB float64 `json:"free_gib"`
@@ -167,8 +168,8 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 		out.Models = append(out.Models, m)
 	}
 
-	for _, c := range p.cards {
-		cs := PoolCardStatus{ID: c.id, CapGiB: c.cap, Models: []string{}}
+	for _, c := range p.allCards() {
+		cs := PoolCardStatus{ID: c.id, Node: c.node, CapGiB: c.cap, Models: []string{}}
 		for _, id := range ids {
 			if _, ok := running[id]; !ok {
 				continue

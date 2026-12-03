@@ -1,0 +1,138 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wizard815/Argos/internal/config"
+	"github.com/Wizard815/Argos/internal/nodes"
+	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// nodePlacingRouter is a reportingRouter that also places models on cards.
+type nodePlacingRouter struct {
+	*reportingRouter
+	placed map[string][]string
+}
+
+func (r *nodePlacingRouter) Placement(id string) []string { return r.placed[id] }
+
+// useNodes gives the test a fresh node registry with a token, and puts the
+// shared one back afterwards.
+func useNodes(t *testing.T, token string) *nodes.Registry {
+	t.Helper()
+	old := nodes.Default
+	reg := nodes.NewRegistry()
+	reg.SetToken(token)
+	nodes.Default = reg
+	t.Cleanup(func() { nodes.Default = old })
+	return reg
+}
+
+const heartbeat = `{"name":"pc2","url":"http://10.0.0.6:8089","reserve_gib":1,
+  "gpus":[{"id":"0","name":"MI50","total_gib":16,"used_gib":0.4}],
+  "files":[{"path":"small.gguf","bytes":4294967296}]}`
+
+func postHeartbeat(s *Server, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/nodes/heartbeat", strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w
+}
+
+func TestNodes_HeartbeatNeedsTheToken(t *testing.T) {
+	reg := useNodes(t, "")
+	s := newTestServer(&stubRouter{})
+	w := postHeartbeat(s, "anything", heartbeat)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "no token on Argos: nodes are off")
+	assert.Contains(t, w.Body.String(), nodes.TokenEnv)
+
+	reg.SetToken("secret")
+	assert.Equal(t, http.StatusUnauthorized, postHeartbeat(s, "wrong", heartbeat).Code)
+	assert.Equal(t, http.StatusUnauthorized, postHeartbeat(s, "", heartbeat).Code)
+	assert.Empty(t, reg.List())
+
+	assert.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	require.Len(t, reg.Online(), 1)
+	assert.Equal(t, "pc2", reg.Online()[0].Name)
+}
+
+func TestNodes_HeartbeatRejectsBadNames(t *testing.T) {
+	useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+	bad := strings.Replace(heartbeat, `"pc2"`, `"local"`, 1)
+	assert.Equal(t, http.StatusBadRequest, postHeartbeat(s, "secret", bad).Code)
+	bad = strings.Replace(heartbeat, `http://10.0.0.6:8089`, `file:///etc`, 1)
+	assert.Equal(t, http.StatusBadRequest, postHeartbeat(s, "secret", bad).Code)
+}
+
+func TestNodes_APIShowsMachinesAndPicks(t *testing.T) {
+	useNodes(t, "secret")
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"small": {Cmd: "llama-server --port ${PORT} -m /app/models/small.gguf"},
+	}}
+	cfg.Routing.Router.Settings.Pool.Nodes.Default = []string{"local", "*"}
+	local := &reportingRouter{stubRouter: &stubRouter{}, status: router.PoolStatus{
+		Router: "pool", Enabled: true, Placement: true,
+		Cards:  []router.PoolCardStatus{{ID: "0", CapGiB: 31}, {ID: "pc2:0", Node: "pc2", CapGiB: 15, Models: []string{"small"}}},
+		Models: []router.PoolModelStatus{{ID: "small", State: "ready", SizeGiB: 6, Cards: []string{"pc2:0"}}},
+	}}
+	s := newTestServerWithConfig(cfg, local)
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var got nodesView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.True(t, got.Enabled)
+	require.Len(t, got.Local, 1)
+	require.Len(t, got.Nodes, 1)
+	assert.True(t, got.Nodes[0].Online)
+	require.Len(t, got.Nodes[0].Cards, 1)
+	assert.Equal(t, []string{"small"}, got.Nodes[0].Cards[0].Models)
+	require.Len(t, got.Models, 1)
+	assert.Equal(t, "pc2", got.Models[0].Machine)
+	assert.Equal(t, []string{"pc2"}, got.Models[0].FileOn)
+	assert.Equal(t, []string{"local", "*"}, got.Models[0].Configured)
+
+	put := httptest.NewRequest(http.MethodPut, "/api/nodes/models/small", strings.NewReader(`{"machines":["pc2","local"]}`))
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, put)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"pc2", "local"}, nodes.Default.Pref("small"))
+
+	put = httptest.NewRequest(http.MethodPut, "/api/nodes/models/nope", strings.NewReader(`{"machines":["pc2"]}`))
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, put)
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestNodes_LaunchEnvForANodePlacement(t *testing.T) {
+	useNodes(t, "secret")
+	local := &nodePlacingRouter{reportingRouter: &reportingRouter{stubRouter: &stubRouter{}},
+		placed: map[string][]string{"small": {"pc2:0", "pc2:1"}, "big": {"0", "1"}}}
+	s := newTestServer(local)
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+
+	env := s.placedEnv("small", nil)
+	assert.Contains(t, env, "ARGOS_NODE=pc2")
+	assert.Contains(t, env, "ARGOS_NODE_URL=http://10.0.0.6:8089")
+	assert.Contains(t, env, "ARGOS_NODE_MODEL=small")
+	assert.Contains(t, env, "HIP_VISIBLE_DEVICES=0,1", "the node's own card numbers")
+
+	env = s.placedEnv("big", nil)
+	assert.Equal(t, []string{"HIP_VISIBLE_DEVICES=0,1"}, env, "a local placement is unchanged")
+	for _, e := range env {
+		assert.NotContains(t, e, process.NodeEnv)
+	}
+}

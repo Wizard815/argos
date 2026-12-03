@@ -1,0 +1,190 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wizard815/Argos/internal/nodes"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The test binary doubles as a fake llama-server: with FAKE_LLAMA=1 it
+// serves /info on --host:--port, telling what it was started with.
+func TestMain(m *testing.M) {
+	if os.Getenv("FAKE_LLAMA") == "1" {
+		fakeLlama(os.Args[1:])
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func fakeLlama(args []string) {
+	host, port, model := "", "", ""
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--host":
+			host = args[i+1]
+		case "--port":
+			port = args[i+1]
+		case "-m":
+			model = args[i+1]
+		}
+	}
+	fmt.Println("fake llama-server listening on", host, port)
+	http.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"host": host, "model": model,
+			"gpus": os.Getenv("HIP_VISIBLE_DEVICES"), "token": r.Header.Get("X-Argos-Node-Token"), "path": r.URL.Path})
+	})
+	http.ListenAndServe(net.JoinHostPort(host, port), nil)
+}
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func testAgent(t *testing.T) (*agent, *httptest.Server) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "qwen"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "qwen", "small.gguf"), []byte("gguf"), 0o644))
+	a := newAgent(settings{token: "tok", name: "pc2", llama: os.Args[0], models: []string{dir}, advertise: "http://x", bind: "127.0.0.1"})
+	a.gpus = func() []nodes.GPU { return []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16}} }
+	srv := httptest.NewServer(a.handler())
+	t.Cleanup(srv.Close)
+	return a, srv
+}
+
+func TestNode_RunsAModelForArgosAndStopsIt(t *testing.T) {
+	a, srv := testAgent(t)
+	t.Setenv("FAKE_LLAMA", "1")
+	t.Setenv("ARGOS_NODE", "pc2")
+	t.Setenv("ARGOS_NODE_URL", srv.URL)
+	t.Setenv("ARGOS_NODE_MODEL", "small")
+	t.Setenv(nodes.TokenEnv, "tok")
+	t.Setenv("HIP_VISIBLE_DEVICES", "0")
+	port := freePort(t)
+	// Argos and the node share this machine here, so the node's llama-server
+	// listens on another loopback address than Argos's end of the port.
+	a.s.bind = "127.0.0.2"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out bytes.Buffer
+	var mu sync.Mutex
+	done := make(chan int, 1)
+	go func() {
+		// Mode 3's launcher words in front are dropped; the node runs its own llama-server
+		done <- runCtx(ctx, []string{"--", "/app/bin/remote-llama", "rocm", "--port", fmt.Sprint(port),
+			"-m", "/app/models/qwen/small.gguf", "--host", "0.0.0.0"}, lockedWriter{&mu, &out})
+	}()
+
+	var got map[string]string
+	require.Eventually(t, func() bool {
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/info", port))
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&got) == nil
+	}, 10*time.Second, 50*time.Millisecond)
+
+	assert.Equal(t, "127.0.0.2", got["host"], "llama-server only listens on the node itself")
+	assert.Equal(t, filepath.Join(a.s.models[0], "qwen", "small.gguf"), got["model"], "found in the node's own folder")
+	assert.Equal(t, "0", got["gpus"])
+	assert.Empty(t, got["token"], "the node token is not passed on to llama-server")
+	assert.Equal(t, "/info", got["path"])
+	require.Len(t, a.info().Runs, 1)
+	assert.Equal(t, "small", a.info().Runs[0].Model)
+	mu.Lock()
+	assert.Contains(t, out.String(), "fake llama-server listening", "its output reaches Argos")
+	mu.Unlock()
+
+	cancel()
+	select {
+	case code := <-done:
+		assert.Equal(t, 0, code)
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not end")
+	}
+	require.Eventually(t, func() bool { return len(a.info().Runs) == 0 }, 20*time.Second, 50*time.Millisecond,
+		"the node stops llama-server when Argos hangs up")
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func TestNode_RefusesAWrongToken(t *testing.T) {
+	_, srv := testAgent(t)
+	for _, path := range []string{"/node/info", "/node/proxy/5800/v1/models"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set("X-Argos-Node-Token", "nope")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, path)
+	}
+	resp, err := http.Post(srv.URL+"/node/run", "application/json", strings.NewReader(`{"args":["--port","5800"]}`))
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+func TestNode_ProxiesOnlyItsOwnRuns(t *testing.T) {
+	_, srv := testAgent(t)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/node/proxy/22/", nil)
+	req.Header.Set("X-Argos-Node-Token", "tok")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "no reaching other ports on the node")
+}
+
+func TestNode_MissingModelFileSaysWhere(t *testing.T) {
+	a, _ := testAgent(t)
+	_, _, err := a.prepare(runRequest{Args: []string{"--port", "5800", "-m", "/app/models/nope.gguf"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nope.gguf is not in")
+	assert.Contains(t, err.Error(), "pc2")
+}
+
+func TestNode_PrepareForcesLocalHost(t *testing.T) {
+	a, _ := testAgent(t)
+	args, port, err := a.prepare(runRequest{Args: []string{"--host=0.0.0.0", "--port=5801", "--model=/x/small.gguf", "-c", "4096"}})
+	require.NoError(t, err)
+	assert.Equal(t, 5801, port)
+	assert.Equal(t, []string{"--port=5801", "--model=" + filepath.Join(a.s.models[0], "qwen", "small.gguf"), "-c", "4096", "--host", "127.0.0.1"}, args)
+}
+
+func TestNode_InfoListsFiles(t *testing.T) {
+	a, _ := testAgent(t)
+	info := a.info()
+	assert.Equal(t, []nodes.File{{Path: "qwen/small.gguf", Bytes: 4}}, info.Files)
+	assert.Equal(t, "pc2", info.Name)
+}
+
+func TestNode_LlamaFlagsDropLaunchers(t *testing.T) {
+	assert.Equal(t, []string{"-m", "x"}, llamaFlags([]string{"llama-server", "-m", "x"}))
+	assert.Equal(t, []string{"--port", "1"}, llamaFlags([]string{"/app/bin/docker-llama", "rocm", "--port", "1"}))
+	assert.Equal(t, 5802, portOf([]string{"--port=5802"}))
+}

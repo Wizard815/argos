@@ -1,0 +1,128 @@
+package router
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Wizard815/Argos/internal/nodes"
+	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router/scheduler"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// newNodePool is the main box (two 31 GiB cards) plus a node "pc2" with one
+// 15 GiB card that has small.gguf and big.gguf but not other.gguf.
+func newNodePool(t *testing.T, sizes map[string]float64, files map[string]string, machines map[string][]string) (*poolSwapper, *nodes.Registry) {
+	t.Helper()
+	p, _ := newTestCardPool([]float64{31, 31}, sizes)
+	reg := nodes.NewRegistry()
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", ReserveGiB: 1,
+		GPUs:  []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16, UsedGiB: 0.3}},
+		Files: []nodes.File{{Path: "small.gguf", Bytes: 4 << 30}, {Path: "qwen/big.gguf", Bytes: 20 << 30}}}))
+	p.nodes = reg
+	p.modelFile = files
+	p.machines = machines
+	p.defMachines = []string{nodes.Local}
+	return p, reg
+}
+
+func TestPool_NodeTakesAModelInsteadOfAnEviction(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"a": 30, "b": 30, "small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"local", "pc2"}})
+	start(p, "a")
+	start(p, "b", "a")
+
+	assert.Empty(t, p.EvictionFor("small", []string{"a", "b"}), "the main box is full, pc2 has room")
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small", "a", "b"))
+}
+
+func TestPool_NodeOrderIsFollowed(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"), "pc2 first even with the main box empty")
+}
+
+func TestPool_DefaultKeepsModelsOnThisMachine(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"a": 30, "b": 30, "small": 6},
+		map[string]string{"small": "/app/models/small.gguf"}, nil)
+	start(p, "a")
+	start(p, "b", "a")
+
+	assert.NotEmpty(t, p.EvictionFor("small", []string{"a", "b"}), "not opted in: the node is not used")
+}
+
+func TestPool_NodeWithoutTheFileIsSkipped(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"a": 30, "b": 30, "other": 6},
+		map[string]string{"other": "/app/models/other.gguf"},
+		map[string][]string{"other": {"local", "*"}})
+	start(p, "a")
+	start(p, "b", "a")
+
+	assert.NotEmpty(t, p.EvictionFor("other", []string{"a", "b"}), "pc2 does not have other.gguf")
+}
+
+func TestPool_NodeTooSmallIsSkipped(t *testing.T) {
+	// big.gguf is on pc2 (found in its qwen/ folder) but 22 GiB do not fit on 15
+	p, _ := newNodePool(t, map[string]float64{"big": 22},
+		map[string]string{"big": "/app/models/qwen/big.gguf"},
+		map[string][]string{"big": {"pc2", "local"}})
+
+	assert.Equal(t, []string{"0"}, start(p, "big"))
+}
+
+func TestPool_NodeOfflineFallsBackToThisMachine(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2"}})
+	reg.SetClock(func() time.Time { return time.Now().Add(time.Minute) })
+
+	assert.Equal(t, []string{"0"}, start(p, "small"), "pc2 is off: run it here rather than not at all")
+}
+
+func TestPool_NodePickWinsOverConfig(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"local"}})
+	require.NoError(t, reg.SetPref("small", []string{"pc2"}))
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+}
+
+func TestPool_NodeSizeFromItsFile(t *testing.T) {
+	// no vram and no local file: the node's copy gives the size (4 GiB * 1.2 + 1)
+	p, _ := newNodePool(t, map[string]float64{"small": 0},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2"}})
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+	assert.InDelta(t, 5.8, p.usage("small", poolCard{id: "pc2:0", node: "pc2", cap: 15}), 0.01)
+}
+
+func TestPool_NodeModelsCountOnTheirOwnCards(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"s1": 8, "s2": 8},
+		map[string]string{"s1": "/m/small.gguf", "s2": "/m/small.gguf"},
+		map[string][]string{"s1": {"pc2"}, "s2": {"pc2", "local"}})
+	start(p, "s1")
+
+	// 8 + 8 > 15 on pc2: s2 goes to the main box, nothing is evicted
+	assert.Empty(t, p.EvictionFor("s2", []string{"s1"}))
+	assert.Equal(t, []string{"0"}, start(p, "s2", "s1"))
+}
+
+func TestPool_StatusListsNodeCards(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2"}})
+	start(p, "small")
+	st := p.status(map[string]process.ProcessState{"small": process.StateReady}, scheduler.Status{})
+
+	require.Len(t, st.Cards, 3)
+	assert.Equal(t, "pc2:0", st.Cards[2].ID)
+	assert.Equal(t, "pc2", st.Cards[2].Node)
+	assert.Equal(t, []string{"small"}, st.Cards[2].Models)
+	assert.InDelta(t, 15, st.Cards[2].CapGiB, 0.01)
+}

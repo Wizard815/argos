@@ -1,0 +1,82 @@
+package nodes
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNodes_FindFileMatchesNameAndFolders(t *testing.T) {
+	files := []File{{Path: "a/model.gguf", Bytes: 1}, {Path: "qwen/model.gguf", Bytes: 2}, {Path: "other.gguf", Bytes: 3}}
+	f, ok := FindFile(files, "/app/models/qwen/model.gguf")
+	require.True(t, ok)
+	assert.Equal(t, int64(2), f.Bytes, "the copy in the same folder wins")
+	_, ok = FindFile(files, "/app/models/missing.gguf")
+	assert.False(t, ok)
+}
+
+func TestNodes_GoOfflineWithoutHeartbeats(t *testing.T) {
+	r := NewRegistry()
+	now := time.Now()
+	r.SetClock(func() time.Time { return now })
+	require.NoError(t, r.Update(Info{Name: "pc2", URL: "http://pc2:8089/", GPUs: []GPU{{TotalGiB: 16, UsedGiB: 2}}, ReserveGiB: 1}))
+	cards := r.Cards()
+	require.Len(t, cards, 1)
+	assert.Equal(t, "pc2:0", cards[0].ID)
+	assert.Equal(t, "http://pc2:8089", r.URL("pc2"))
+	assert.Equal(t, map[string]float64{"pc2:0": 2}, r.LiveUsed())
+
+	now = now.Add(OfflineAfter + time.Second)
+	assert.Empty(t, r.Cards())
+	assert.Empty(t, r.URL("pc2"))
+	require.Len(t, r.List(), 1, "still listed, as offline")
+	assert.False(t, r.List()[0].Online)
+}
+
+func TestNodes_RejectsBadNodes(t *testing.T) {
+	r := NewRegistry()
+	assert.Error(t, r.Update(Info{Name: "local", URL: "http://x"}))
+	assert.Error(t, r.Update(Info{Name: "PC 2", URL: "http://x"}))
+	assert.Error(t, r.Update(Info{Name: "pc2", URL: "ftp://x"}))
+}
+
+func TestNodes_TokenIsRequired(t *testing.T) {
+	r := NewRegistry()
+	r.SetToken("")
+	assert.False(t, r.CheckToken(""))
+	assert.False(t, r.CheckToken("x"))
+	r.SetToken("s3cret")
+	assert.False(t, r.CheckToken("s3cre"))
+	assert.True(t, r.CheckToken("s3cret"))
+}
+
+func TestNodes_PicksAreSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	require.NoError(t, r.SetPref("qwen", []string{"PC2", "local", "pc2", "bad name"}))
+	assert.Equal(t, []string{"pc2", "local"}, r.Pref("qwen"))
+	assert.Error(t, r.SetPref("qwen", []string{"bad name"}))
+
+	again := NewRegistry()
+	require.NoError(t, again.LoadPrefs(path))
+	assert.Equal(t, []string{"pc2", "local"}, again.Pref("qwen"))
+
+	require.NoError(t, again.SetPref("qwen", nil))
+	assert.Nil(t, again.Pref("qwen"))
+	data, _ := os.ReadFile(path)
+	assert.NotContains(t, string(data), "qwen")
+}
+
+func TestNodes_ExpandAny(t *testing.T) {
+	r := NewRegistry()
+	for _, n := range []string{"pc3", "pc2"} {
+		require.NoError(t, r.Update(Info{Name: n, URL: "http://" + n}))
+	}
+	assert.Equal(t, []string{"local", "pc2", "pc3"}, r.Expand([]string{"local", "*"}))
+	assert.Equal(t, []string{"pc3", "local", "pc2"}, r.Expand([]string{"pc3", "local", "*"}))
+}

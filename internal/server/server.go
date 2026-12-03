@@ -18,6 +18,7 @@ import (
 	"github.com/Wizard815/Argos/internal/logmon"
 	"github.com/Wizard815/Argos/internal/mcptools"
 	"github.com/Wizard815/Argos/internal/modelctl"
+	"github.com/Wizard815/Argos/internal/nodes"
 	"github.com/Wizard815/Argos/internal/odysseus"
 	"github.com/Wizard815/Argos/internal/perf"
 	"github.com/Wizard815/Argos/internal/process"
@@ -366,6 +367,9 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
 	process.SetLaunchEnvPolicy(s.launchEnv)
+	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
+		proxylog.Warnf("nodes: %v", err)
+	}
 
 	s.routes()
 	s.startPreload()
@@ -509,6 +513,11 @@ func (s *Server) routes() {
 
 	// API group (API-key protected) consumed by the UI.
 	mux.Handle("GET /api/pool", apiChain.ThenFunc(s.handleAPIPool))
+	// nodes: the heartbeat carries the node token, not an API key
+	mux.HandleFunc("POST /api/nodes/heartbeat", s.handleNodeHeartbeat)
+	mux.Handle("GET /api/nodes", apiChain.ThenFunc(s.handleAPINodes))
+	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
+	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))
 	mux.Handle("POST /api/crashes/clear/{model...}", apiChain.ThenFunc(s.handleAPIClearCrashes))
 	mux.Handle("POST /api/models/unload", apiChain.ThenFunc(s.handleAPIUnloadAll))

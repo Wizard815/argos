@@ -612,11 +612,14 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	// teardown path killProcess sends the stop signal directly instead, so
 	// cmd.WaitDelay only acts as the inherited-pipe backstop measured from
 	// process exit (see killProcess).
+	launchEnv := applyLaunchEnvPolicy(p.id, args, p.config.Env)
+	// Placed on another machine: argos-node runs it there and forwards the port.
+	args = nodeRunArgs(args, launchEnv)
+
 	cmdCtx, cmdCancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(cmdCtx, args[0], args[1:]...)
 	cmd.Stderr = p.processLogger
 	cmd.Stdout = p.processLogger
-	launchEnv := applyLaunchEnvPolicy(p.id, args, p.config.Env)
 	cmd.Env = append(cmd.Environ(), launchEnv...)
 	cmd.Dir = p.config.Cwd
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }

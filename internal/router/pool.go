@@ -15,6 +15,7 @@ import (
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/gpumem"
 	"github.com/Wizard815/Argos/internal/logmon"
+	"github.com/Wizard815/Argos/internal/nodes"
 	"github.com/Wizard815/Argos/internal/process"
 )
 
@@ -37,6 +38,7 @@ type Pool struct {
 
 func NewPool(conf config.Config, proxylog, upstreamlog *logmon.Monitor) (*Pool, error) {
 	swapper := newPoolSwapper(conf, proxylog, gpumem.Detect)
+	swapper.nodes = nodes.Default
 
 	processes := make(map[string]process.Process, len(conf.Models))
 	base, err := newBaseRouter("pool", conf, processes, proxylog, swapper)
@@ -105,7 +107,7 @@ func (p *poolSwapper) restore(placed map[string][]string) {
 		return
 	}
 	have := make(map[string]bool, len(p.cards))
-	for _, c := range p.cards {
+	for _, c := range p.allCards() {
 		have[c.id] = true
 	}
 	for id, cards := range placed {
@@ -123,8 +125,10 @@ func (p *poolSwapper) restore(placed map[string][]string) {
 
 // poolCard is one GPU in the pool.
 type poolCard struct {
-	id  string
-	cap float64 // GiB a model may use: the card's VRAM minus its share of the reserve
+	id      string
+	cap     float64 // GiB a model may use: the card's VRAM minus its share of the reserve
+	node    string  // "" on this machine, else the argos-node it belongs to
+	reserve float64 // the part of the card's use the reserve covers
 }
 
 // poolSwapper is the pool's eviction and placement policy. It implements
@@ -147,8 +151,17 @@ type poolSwapper struct {
 	even       map[string]bool // ...and divided into equal shares, as --split-mode tensor does
 
 	// cards is empty when per-card sizes are unknown; the pool then plans by
-	// budget alone and never places.
+	// budget alone and never places. They are this machine's cards; the
+	// cards of connected nodes come from nodes (see allCards).
 	cards []poolCard
+
+	// nodes is the registry of other machines (argos-node); nil plans with
+	// this machine only. machines is each model's configured list of
+	// machines, modelFile its -m path, used to check a node has the file.
+	nodes       *nodes.Registry
+	machines    map[string][]string
+	defMachines []string
+	modelFile   map[string]string
 
 	mu     sync.RWMutex
 	placed map[string][]string // model -> card ids chosen at its last swap
@@ -235,6 +248,9 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		lastUsed:    make(map[string]time.Time),
 		loadTime:    make(map[string]time.Duration),
 		now:         time.Now,
+		machines:    make(map[string][]string),
+		modelFile:   make(map[string]string),
+		defMachines: pc.MachinesFor(""),
 	}
 	p.protectWaits = pc.ProtectWaits == nil || *pc.ProtectWaits
 	p.protectWait = config.PoolDefaultProtectWait
@@ -247,7 +263,8 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 	}
 	if pc.Placement != "off" {
 		for _, c := range cards {
-			p.cards = append(p.cards, poolCard{id: c.ID, cap: max(c.TotalGiB-pc.ReserveGiB/float64(len(cards)), 0)})
+			share := pc.ReserveGiB / float64(len(cards))
+			p.cards = append(p.cards, poolCard{id: c.ID, cap: max(c.TotalGiB-share, 0), reserve: share})
 		}
 		if len(cards) > 0 {
 			p.reserveShare = pc.ReserveGiB / float64(len(cards))
@@ -265,6 +282,10 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.cpuFallback[id] = true
 	}
 	for id, mc := range conf.Models {
+		p.machines[id] = pc.MachinesFor(id)
+		if argv, err := mc.SanitizedCommand(); err == nil {
+			p.modelFile[id] = modelFileArg(argv)
+		}
 		p.sizes[id] = modelVRAMGiB(mc)
 		if mc.VRAM <= 0 && pc.Sizes[id] > 0 {
 			p.sizes[id] = pc.Sizes[id]
@@ -436,6 +457,10 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 
 // fits reports whether target can run next to the others, and on which cards.
 // The card list is nil when the pool has no per-card sizes.
+//
+// With nodes connected the machines are tried in the order the model lists
+// them (machinesFor), and the model goes to the first one where it fits. It
+// is never split across machines: llama.cpp runs on one of them.
 func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 	if len(p.cards) == 0 {
 		used := 0.0
@@ -445,16 +470,11 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 		return used+p.size(target) <= p.budget, nil
 	}
 
-	allowed := p.allowedCards(target)
-	if p.sizes[target] == 0 {
-		// Unknown size: it takes every card, so it needs the pool to itself.
-		return len(others) == 0, cardIDs(allowed)
-	}
-
-	used := make(map[string]float64, len(p.cards))
-	models := make(map[string]int, len(p.cards))
+	all := p.allCards()
+	used := make(map[string]float64, len(all))
+	models := make(map[string]int, len(all))
 	for _, id := range others {
-		for _, c := range p.cards {
+		for _, c := range all {
 			if u := p.usage(id, c); u > 0 {
 				used[c.id] += u
 				models[c.id]++
@@ -462,11 +482,55 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 		}
 	}
 	free := func(c poolCard) float64 { return c.cap - used[c.id] - p.outsideOn(c) }
-	need := p.sizes[target]
 
+	for _, m := range p.machinesFor(target) {
+		if m == nodes.Local {
+			if ok, ids := p.fitsLocal(target, others, free, models); ok {
+				return true, ids
+			}
+			continue
+		}
+		need := p.sizeOn(target, m)
+		if need == 0 {
+			continue // no such file there, or a size the pool cannot know
+		}
+		var cards []poolCard
+		for _, c := range all {
+			if c.node == m {
+				cards = append(cards, c)
+			}
+		}
+		if ok, ids := fitsOnCards(cards, need, p.spread[target], p.even[target], free, models); ok {
+			return true, ids
+		}
+	}
+	return false, nil
+}
+
+// fitsLocal is fits on this machine's cards, where a model's
+// HIP_VISIBLE_DEVICES pin and an unknown size apply.
+func (p *poolSwapper) fitsLocal(target string, others []string, free func(poolCard) float64, models map[string]int) (bool, []string) {
+	allowed := p.allowedCards(target)
+	if p.sizes[target] == 0 {
+		// Unknown size: it takes every card, so it needs this machine to itself.
+		for _, id := range others {
+			if !p.onNode(id) && !p.onCPU[id] && !p.cpuOnly[id] {
+				return false, cardIDs(allowed)
+			}
+		}
+		return true, cardIDs(allowed)
+	}
+	return fitsOnCards(allowed, p.sizes[target], p.spread[target], p.even[target], free, models)
+}
+
+// fitsOnCards picks the cards of one machine for a model of need GiB.
+func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(poolCard) float64, models map[string]int) (bool, []string) {
+	if len(allowed) == 0 {
+		return false, nil
+	}
 	// Meant for several cards: all the cards it may use.
-	if p.spread[target] && len(allowed) > 1 {
-		if p.even[target] {
+	if spread && len(allowed) > 1 {
+		if even {
 			// --split-mode tensor divides the model evenly, so every card has
 			// to hold its exact share. Nothing to weigh: it is a hard number.
 			share := need / float64(len(allowed))
@@ -535,6 +599,82 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 	return false, nil
 }
 
+// allCards is this machine's cards and every card of a connected node.
+func (p *poolSwapper) allCards() []poolCard {
+	if p.nodes == nil || len(p.cards) == 0 {
+		return p.cards
+	}
+	out := slices.Clone(p.cards)
+	for _, c := range p.nodes.Cards() {
+		out = append(out, poolCard{id: c.ID, node: c.Node, cap: max(c.TotalGiB-c.Reserve, 0), reserve: c.Reserve})
+	}
+	return out
+}
+
+// machinesFor is where target may run, in order: the pick from the Nodes
+// page, else its configured list. "*" is every connected node.
+func (p *poolSwapper) machinesFor(target string) []string {
+	list := p.machines[target]
+	if len(list) == 0 {
+		list = p.defMachines
+	}
+	if p.nodes == nil {
+		return []string{nodes.Local}
+	}
+	if pick := p.nodes.Pref(target); len(pick) > 0 {
+		list = pick
+	}
+	if len(list) == 0 {
+		return []string{nodes.Local}
+	}
+	out := p.nodes.Expand(list)
+	if slices.Contains(out, nodes.Local) {
+		return out
+	}
+	for _, m := range out {
+		if p.sizeOn(target, m) > 0 {
+			return out
+		}
+	}
+	// None of its machines is connected with the model file: run it here
+	// rather than not at all (the second PC is off, say).
+	return append(out, nodes.Local)
+}
+
+// sizeOn is the GiB target needs on node m: its configured or estimated
+// size, else an estimate from the node's copy of the file. 0 when the node
+// does not have the file, so the model cannot run there.
+func (p *poolSwapper) sizeOn(target, m string) float64 {
+	if p.nodes == nil || p.cpuOnly[target] {
+		return 0
+	}
+	file := p.modelFile[target]
+	if file == "" {
+		return 0
+	}
+	bytes, ok := p.nodes.HasFile(m, file)
+	if !ok {
+		return 0
+	}
+	if s := p.sizes[target]; s > 0 {
+		return s
+	}
+	if bytes <= 0 {
+		return 0
+	}
+	return float64(bytes)/(1<<30)*1.2 + 1
+}
+
+// onNode reports whether id was placed on another machine.
+func (p *poolSwapper) onNode(id string) bool {
+	for _, c := range p.placed[id] {
+		if n, _ := nodes.SplitCard(c); n != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // allowedCards is the cards target may use: the ones its HIP_VISIBLE_DEVICES
 // pin names, or every card.
 func (p *poolSwapper) allowedCards(target string) []poolCard {
@@ -561,17 +701,27 @@ func (p *poolSwapper) usage(id string, c poolCard) float64 {
 	if p.onCPU[id] || p.cpuOnly[id] {
 		return 0
 	}
-	if p.sizes[id] == 0 {
-		return c.cap
-	}
 	cards := p.placed[id]
 	if len(cards) == 0 {
+		if c.node != "" {
+			return 0 // a model with no placement runs here, not on a node
+		}
+		if p.sizes[id] == 0 {
+			return c.cap
+		}
 		return p.sizes[id] / float64(len(p.cards))
 	}
 	if !slices.Contains(cards, c.id) {
 		return 0
 	}
-	return p.sizes[id] / float64(len(cards))
+	size := p.sizes[id]
+	if c.node != "" {
+		size = p.sizeOn(id, c.node)
+	}
+	if size == 0 {
+		return c.cap
+	}
+	return size / float64(len(cards))
 }
 
 // runsOnCPU reports whether id was started on the CPU (cpu fallback).
@@ -596,12 +746,31 @@ func cardIDs(cards []poolCard) []string {
 	return ids
 }
 
+// sortIDs orders card ids by machine (this one first), then by number.
 func sortIDs(ids []string) {
 	sort.Slice(ids, func(i, j int) bool {
-		a, _ := strconv.Atoi(ids[i])
-		b, _ := strconv.Atoi(ids[j])
+		ni, gi := nodes.SplitCard(ids[i])
+		nj, gj := nodes.SplitCard(ids[j])
+		if ni != nj {
+			return ni < nj
+		}
+		a, _ := strconv.Atoi(gi)
+		b, _ := strconv.Atoi(gj)
 		return a < b
 	})
+}
+
+// modelFileArg returns the -m / --model path in argv, "" when there is none.
+func modelFileArg(argv []string) string {
+	for i, t := range argv {
+		if (t == "-m" || t == "--model") && i+1 < len(argv) {
+			return argv[i+1]
+		}
+		if v, ok := strings.CutPrefix(t, "--model="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // size returns a model's VRAM in GiB. Unknown sizes count as the whole pool.
@@ -708,6 +877,10 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 			}
 		}
 		cardNote = " on GPU " + strings.Join(cards, ",")
+		if p.onNode(target) {
+			n, _ := nodes.SplitCard(cards[0])
+			cardNote = " on node " + n + " GPU " + strings.Join(cards, ",")
+		}
 	}
 
 	if len(evict) == 0 {

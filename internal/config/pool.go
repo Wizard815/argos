@@ -1,6 +1,11 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
 
 // validatePool checks routing.router.settings.pool, fills in its defaults and
 // resolves persistent aliases to real model IDs.
@@ -107,6 +112,10 @@ func validatePool(config *Config) error {
 	}
 	pool.CPUFallback = cpu
 
+	if err := validatePoolNodes(&pool.Nodes, config); err != nil {
+		return err
+	}
+
 	sg := &pool.ShareGuard
 	if sg.MaxSlowdownPercent < 0 || sg.MaxSlowdownPercent > 99 || sg.MaxWaitSeconds < 0 {
 		return fmt.Errorf("routing.router.settings.pool.shareGuard: maxSlowdownPercent must be 0-99 and maxWaitSeconds >= 0")
@@ -117,5 +126,49 @@ func validatePool(config *Config) error {
 	if sg.MaxWaitSeconds == 0 {
 		sg.MaxWaitSeconds = ShareGuardDefaultMaxWaitSeconds
 	}
+	return nil
+}
+
+// machineName matches a node name as argos-node accepts it.
+var machineName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+func validMachines(where string, list []string) ([]string, error) {
+	var out []string
+	for _, m := range list {
+		m = strings.TrimSpace(m)
+		if m != "local" && m != "*" && !machineName.MatchString(m) {
+			return nil, fmt.Errorf("%s: %q is not a machine: use local, * or a node name (lower case letters, digits, - and _)", where, m)
+		}
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func validatePoolNodes(n *PoolNodesConfig, config *Config) error {
+	def, err := validMachines("routing.router.settings.pool.nodes.default", n.Default)
+	if err != nil {
+		return err
+	}
+	if len(def) == 0 {
+		def = []string{"local"}
+	}
+	n.Default = def
+	models := make(map[string][]string, len(n.Models))
+	for id, list := range n.Models {
+		real, found := config.RealModelName(id)
+		if !found {
+			return fmt.Errorf("routing.router.settings.pool.nodes.models references unknown model %q", id)
+		}
+		clean, err := validMachines("routing.router.settings.pool.nodes.models."+id, list)
+		if err != nil {
+			return err
+		}
+		if len(clean) > 0 {
+			models[real] = clean
+		}
+	}
+	n.Models = models
 	return nil
 }

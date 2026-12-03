@@ -930,6 +930,39 @@
                                             },
                                             "description": "Models that run on the CPU when they do not fit on the GPUs beside what is loaded, instead of unloading it (started with every GPU hidden). For small helpers such as the assistant's chat and embedding models."
                                         },
+                                        "nodes": {
+                                            "type": "object",
+                                            "description": "Other PCs that run argos-node and lend their GPUs to this Argos. A model runs on the first machine in its list where it fits, never split across machines. The node token is the ARGOS_NODE_TOKEN environment variable.",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "default": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "string",
+                                                        "pattern": "^(local|\\*|[a-z0-9][a-z0-9_-]{0,31})$"
+                                                    },
+                                                    "default": ["local"],
+                                                    "description": "Machines a model not listed in models may use, in order: local (this machine), a node's name, or * for every connected node."
+                                                },
+                                                "models": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "string",
+                                                            "pattern": "^(local|\\*|[a-z0-9][a-z0-9_-]{0,31})$"
+                                                        }
+                                                    },
+                                                    "default": {},
+                                                    "description": "A model's own list of machines, by ID or alias."
+                                                },
+                                                "prefsFile": {
+                                                    "type": "string",
+                                                    "default": "",
+                                                    "description": "JSON file (in the -config-dir) that remembers the machines picked on Servers -> GPU nodes. A pick wins over models and default. Empty keeps picks until Argos restarts."
+                                                }
+                                            }
+                                        },
                                         "shareGuard": {
                                             "type": "object",
                                             "description": "Hold a model's new request while another model on the same GPU is answering, when that model was seen (from its log) to slow down a lot beside it.",

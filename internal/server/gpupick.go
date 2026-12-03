@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wizard815/Argos/internal/nodes"
 	"github.com/Wizard815/Argos/internal/perf"
+	"github.com/Wizard815/Argos/internal/process"
 	"github.com/Wizard815/Argos/internal/router"
 )
 
@@ -303,8 +305,29 @@ func (s *Server) placedEnv(modelID string, env []string) []string {
 	if len(cards) == 0 {
 		return env
 	}
+	if node, _ := nodes.SplitCard(cards[0]); node != "" {
+		return s.nodeEnv(modelID, node, cards, env)
+	}
 	s.proxylog.Infof("gpu placement: binding %s to GPU %s (pool)", modelID, strings.Join(cards, ","))
 	return setEnvValue(env, "HIP_VISIBLE_DEVICES", strings.Join(cards, ","))
+}
+
+// nodeEnv is the launch environment of a model the pool placed on another
+// machine: which node, where to reach it, and its GPUs as that machine
+// numbers them. The process then starts it through argos-node run.
+func (s *Server) nodeEnv(modelID, node string, cards, env []string) []string {
+	var gpus []string
+	for _, c := range cards {
+		if _, g := nodes.SplitCard(c); g != "" {
+			gpus = append(gpus, g)
+		}
+	}
+	url := nodes.Default.URL(node)
+	s.proxylog.Infof("gpu placement: running %s on node %s, GPU %s (pool)", modelID, node, strings.Join(gpus, ","))
+	env = setEnvValue(env, process.NodeEnv, node)
+	env = setEnvValue(env, "ARGOS_NODE_URL", url)
+	env = setEnvValue(env, "ARGOS_NODE_MODEL", modelID)
+	return setEnvValue(env, "HIP_VISIBLE_DEVICES", strings.Join(gpus, ","))
 }
 
 // liveCardUsed is the VRAM in use on each GPU (GiB, by card id) from the

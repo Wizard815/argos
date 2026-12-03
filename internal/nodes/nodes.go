@@ -1,0 +1,436 @@
+// Package nodes lets one Argos use the GPUs of other machines.
+//
+// A node is another PC running argos-node next to its own llama.cpp. It dials
+// in: every few seconds it posts its GPUs (total and used VRAM) and the .gguf
+// files it has to /api/nodes/heartbeat on the main Argos. The pool then plans
+// with the node's cards as well as its own, named "<node>:<id>" (pc2:0), and
+// when it places a model there the model is started through the node instead
+// of on this machine. Clients still talk to the main Argos only.
+//
+// The registry is process wide, like the pool's reading of other apps' VRAM:
+// a config reload builds a new router and server, and the nodes must not
+// disappear and reappear when it does.
+package nodes
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Local is the name of this machine in a model's list of machines.
+const Local = "local"
+
+// Any in a model's list stands for every connected node, in name order.
+const Any = "*"
+
+// TokenEnv names the environment variable that holds the shared node token,
+// on Argos and on every node. Without it nodes are refused.
+const TokenEnv = "ARGOS_NODE_TOKEN"
+
+// OfflineAfter is how long a node may go without a heartbeat before the pool
+// stops placing models on it.
+const OfflineAfter = 20 * time.Second
+
+// GPU is one card on a node. ID is what HIP_VISIBLE_DEVICES takes there.
+type GPU struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name,omitempty"`
+	TotalGiB float64 `json:"total_gib"`
+	UsedGiB  float64 `json:"used_gib"`
+}
+
+// File is one model file on a node, path relative to its models folder.
+type File struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
+}
+
+// Run is a llama-server the node started for Argos.
+type Run struct {
+	Port    int       `json:"port"`
+	Model   string    `json:"model,omitempty"`
+	GPUs    string    `json:"gpus,omitempty"`
+	Started time.Time `json:"started"`
+}
+
+// Info is what a node reports in each heartbeat.
+type Info struct {
+	Name       string  `json:"name"`
+	URL        string  `json:"url"` // where Argos reaches the node
+	Version    string  `json:"version,omitempty"`
+	Host       string  `json:"host,omitempty"`
+	Backend    string  `json:"backend,omitempty"` // rocm, cuda
+	ReserveGiB float64 `json:"reserve_gib"`       // kept free on each card
+	GPUs       []GPU   `json:"gpus"`
+	Files      []File  `json:"files"`
+	Runs       []Run   `json:"runs"`
+	Problem    string  `json:"problem,omitempty"` // e.g. llama-server not found
+}
+
+// Node is a node as the registry knows it.
+type Node struct {
+	Info
+	LastSeen time.Time `json:"last_seen"`
+	Online   bool      `json:"online"`
+}
+
+// Card is one node GPU as the pool sees it.
+type Card struct {
+	ID       string // "<node>:<gpu id>"
+	Node     string
+	GPU      string
+	TotalGiB float64
+	UsedGiB  float64
+	Reserve  float64
+}
+
+var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// ValidName reports whether s can name a node: lower case letters, digits,
+// - and _, and not "local".
+func ValidName(s string) bool {
+	return validName.MatchString(s) && s != Local
+}
+
+// CardID is the pool's id for GPU gpu on node.
+func CardID(node, gpu string) string { return node + ":" + gpu }
+
+// SplitCard splits a pool card id. A plain id ("0") is a card on this machine
+// and returns node "".
+func SplitCard(id string) (node, gpu string) {
+	if n, g, ok := strings.Cut(id, ":"); ok {
+		return n, g
+	}
+	return "", id
+}
+
+// Registry holds the connected nodes and the machine each model was set to
+// run on from the Nodes page.
+type Registry struct {
+	mu    sync.RWMutex
+	nodes map[string]*Node
+	now   func() time.Time
+
+	prefsPath string
+	prefs     map[string][]string // model -> machines, set on the Nodes page
+
+	token func() string
+}
+
+// NewRegistry returns an empty registry reading its token from the
+// environment.
+func NewRegistry() *Registry {
+	return &Registry{
+		nodes: map[string]*Node{},
+		prefs: map[string][]string{},
+		now:   time.Now,
+		token: func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
+	}
+}
+
+// Default is the registry Argos uses.
+var Default = NewRegistry()
+
+// SetClock replaces the clock, for tests.
+func (r *Registry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	r.now = now
+	r.mu.Unlock()
+}
+
+// SetToken replaces the token source, for tests.
+func (r *Registry) SetToken(tok string) {
+	r.mu.Lock()
+	r.token = func() string { return tok }
+	r.mu.Unlock()
+}
+
+// Token is the shared node token, "" when nodes are off.
+func (r *Registry) Token() string {
+	r.mu.RLock()
+	f := r.token
+	r.mu.RUnlock()
+	return f()
+}
+
+// CheckToken compares a sent token with the configured one in constant time.
+// An unset token refuses everyone.
+func (r *Registry) CheckToken(sent string) bool {
+	want := r.Token()
+	if want == "" || sent == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(sent), []byte(want)) == 1
+}
+
+// ErrBadInfo is returned for a heartbeat that cannot be used.
+var ErrBadInfo = errors.New("bad node heartbeat")
+
+// Update records a heartbeat.
+func (r *Registry) Update(info Info) error {
+	info.Name = strings.TrimSpace(info.Name)
+	if !ValidName(info.Name) {
+		return fmt.Errorf("%w: name %q must be lower case letters, digits, - or _ (and not %q)", ErrBadInfo, info.Name, Local)
+	}
+	if !strings.HasPrefix(info.URL, "http://") && !strings.HasPrefix(info.URL, "https://") {
+		return fmt.Errorf("%w: url %q must start with http:// or https://", ErrBadInfo, info.URL)
+	}
+	info.URL = strings.TrimRight(info.URL, "/")
+	if info.ReserveGiB < 0 {
+		info.ReserveGiB = 0
+	}
+	for i := range info.GPUs {
+		if info.GPUs[i].ID == "" {
+			info.GPUs[i].ID = strconv.Itoa(i)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nodes[info.Name] = &Node{Info: info, LastSeen: r.now()}
+	return nil
+}
+
+// Forget removes a node; it comes back with its next heartbeat.
+func (r *Registry) Forget(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.nodes[name]
+	delete(r.nodes, name)
+	return ok
+}
+
+// List returns every node seen since Argos started, by name, with Online set.
+func (r *Registry) List() []Node {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	now := r.now()
+	out := make([]Node, 0, len(r.nodes))
+	for _, n := range r.nodes {
+		c := *n
+		c.Online = now.Sub(n.LastSeen) <= OfflineAfter
+		c.GPUs = slices.Clone(n.GPUs)
+		c.Files = slices.Clone(n.Files)
+		c.Runs = slices.Clone(n.Runs)
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Online returns the nodes that sent a heartbeat recently, by name.
+func (r *Registry) Online() []Node {
+	var out []Node
+	for _, n := range r.List() {
+		if n.Online {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Get returns one node, online or not.
+func (r *Registry) Get(name string) (Node, bool) {
+	for _, n := range r.List() {
+		if n.Name == name {
+			return n, true
+		}
+	}
+	return Node{}, false
+}
+
+// Cards returns every GPU of every online node.
+func (r *Registry) Cards() []Card {
+	var out []Card
+	for _, n := range r.Online() {
+		for _, g := range n.GPUs {
+			out = append(out, Card{ID: CardID(n.Name, g.ID), Node: n.Name, GPU: g.ID,
+				TotalGiB: g.TotalGiB, UsedGiB: g.UsedGiB, Reserve: n.ReserveGiB})
+		}
+	}
+	return out
+}
+
+// LiveUsed is the VRAM in use on each online node card, keyed by pool card id.
+func (r *Registry) LiveUsed() map[string]float64 {
+	out := map[string]float64{}
+	for _, c := range r.Cards() {
+		out[c.ID] = c.UsedGiB
+	}
+	return out
+}
+
+// FindFile looks for the model file argosPath on a node by its name and
+// returns its size. A file in a subfolder matches on as much of its path as
+// the two sides share, so models/qwen/x.gguf finds qwen/x.gguf.
+func FindFile(files []File, argosPath string) (File, bool) {
+	base := filepath.Base(argosPath)
+	if base == "" || base == "." || base == "/" {
+		return File{}, false
+	}
+	var best File
+	bestScore := -1
+	for _, f := range files {
+		if filepath.Base(f.Path) != base {
+			continue
+		}
+		if s := sharedTail(f.Path, argosPath); s > bestScore {
+			best, bestScore = f, s
+		}
+	}
+	return best, bestScore >= 0
+}
+
+// sharedTail counts the path parts two paths share at their end.
+func sharedTail(a, b string) int {
+	pa := strings.Split(filepath.ToSlash(filepath.Clean(a)), "/")
+	pb := strings.Split(filepath.ToSlash(filepath.Clean(b)), "/")
+	n := 0
+	for n < len(pa) && n < len(pb) && pa[len(pa)-1-n] == pb[len(pb)-1-n] {
+		n++
+	}
+	return n
+}
+
+// HasFile reports whether the online node has the model file, and its size.
+func (r *Registry) HasFile(node, argosPath string) (int64, bool) {
+	n, ok := r.Get(node)
+	if !ok || !n.Online {
+		return 0, false
+	}
+	f, ok := FindFile(n.Files, argosPath)
+	return f.Bytes, ok
+}
+
+// URL is where Argos reaches a node, "" when it is not online.
+func (r *Registry) URL(node string) string {
+	n, ok := r.Get(node)
+	if !ok || !n.Online {
+		return ""
+	}
+	return n.URL
+}
+
+// ----- where each model runs ------------------------------------------------
+
+// LoadPrefs reads the picks made on the Nodes page from path (JSON, model ->
+// machines). A missing file is no picks. An empty path keeps picks in memory.
+func (r *Registry) LoadPrefs(path string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if path == "" {
+		r.prefsPath = "" // picks stay in memory, across a reload too
+		return nil
+	}
+	r.prefsPath = path
+	r.prefs = map[string][]string{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var saved struct {
+		Models map[string][]string `json:"models"`
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	for m, where := range saved.Models {
+		if clean := CleanMachines(where); len(clean) > 0 {
+			r.prefs[m] = clean
+		}
+	}
+	return nil
+}
+
+// Pref is the machines a model was set to on the Nodes page, nil when it
+// follows the config.
+func (r *Registry) Pref(model string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.prefs[model])
+}
+
+// Prefs returns every pick.
+func (r *Registry) Prefs() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string][]string, len(r.prefs))
+	for k, v := range r.prefs {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+// SetPref sets where a model runs; nil or empty goes back to the config. It is
+// saved to the prefs file when there is one.
+func (r *Registry) SetPref(model string, machines []string) error {
+	clean := CleanMachines(machines)
+	if len(machines) > 0 && len(clean) == 0 {
+		return fmt.Errorf("no valid machine in %v: use %q, %q or a node name", machines, Local, Any)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(clean) == 0 {
+		delete(r.prefs, model)
+	} else {
+		r.prefs[model] = clean
+	}
+	if r.prefsPath == "" {
+		return nil
+	}
+	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs}, "", "  ")
+	tmp := r.prefsPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, r.prefsPath)
+}
+
+// CleanMachines drops invalid and repeated entries from a list of machines.
+func CleanMachines(in []string) []string {
+	var out []string
+	for _, m := range in {
+		m = strings.TrimSpace(strings.ToLower(m))
+		if m != Local && m != Any && !ValidName(m) {
+			continue
+		}
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Expand turns a list of machines into names in order: "*" becomes every
+// online node not already listed, in name order. Nodes that are not online
+// are kept (the caller skips them); Local stays Local.
+func (r *Registry) Expand(machines []string) []string {
+	var out []string
+	for _, m := range machines {
+		if m != Any {
+			if !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+			continue
+		}
+		for _, n := range r.Online() {
+			if !slices.Contains(machines, n.Name) && !slices.Contains(out, n.Name) {
+				out = append(out, n.Name)
+			}
+		}
+	}
+	return out
+}

@@ -165,3 +165,11 @@ def test_Security_mcp_is_never_open_once_a_guard_is_on(app, client, outside):
     assert outside.post("/mcp", json=ping, headers={"Authorization": f"Bearer {key}"}).status_code != 401
     assert outside.post("/login", data={"password": "hunter22!"}).status_code == 302
     assert outside.post("/mcp", json=ping).status_code != 401, "a logged-in browser"
+
+
+def test_Security_a_gpu_node_reaches_the_engine_past_the_login(app, client, outside):
+    """argos-node posts its heartbeat with the node token, not a login: the engine checks that token itself."""
+    assert client.put("/api/security/password", json={"new": "hunter22!"}).status_code == 200
+    assert outside.get("/api/nodes").status_code == 401, "the Nodes page's data still needs the login"
+    beat = outside.post("/api/nodes/heartbeat", json={"name": "pc2"}, headers={"Authorization": "Bearer node-token"})
+    assert beat.status_code != 401 or "login" not in (beat.get_json() or {}), "past the gate (the engine is not running here)"

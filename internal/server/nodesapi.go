@@ -1,0 +1,199 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/Wizard815/Argos/internal/nodes"
+	"github.com/Wizard815/Argos/internal/router"
+)
+
+// Nodes: other PCs that run argos-node and lend their GPUs to this Argos.
+//
+//	POST   /api/nodes/heartbeat      a node reports itself (node token, not a key)
+//	GET    /api/nodes                machines, their GPUs, and where each model may run
+//	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
+//	DELETE /api/nodes/{name}         forget a node until its next heartbeat
+
+const maxHeartbeatBytes = 4 << 20 // a node with thousands of model files is still well under this
+
+func bearer(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if v, ok := strings.CutPrefix(auth, "Bearer "); ok {
+		return strings.TrimSpace(v)
+	}
+	return strings.TrimSpace(r.Header.Get("X-Argos-Node-Token"))
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// handleNodeHeartbeat takes a node's report. It is not behind the API key
+// chain: a node proves itself with the shared node token instead.
+func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if nodes.Default.Token() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false,
+			"error": "nodes are off on this Argos: set " + nodes.TokenEnv + " on Argos and on the node to the same value"})
+		return
+	}
+	if !nodes.Default.CheckToken(bearer(r)) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false,
+			"error": "wrong node token: " + nodes.TokenEnv + " must be the same on Argos and the node"})
+		return
+	}
+	var info nodes.Info
+	body := http.MaxBytesReader(w, r.Body, maxHeartbeatBytes)
+	if err := json.NewDecoder(body).Decode(&info); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "reading the heartbeat: " + err.Error()})
+		return
+	}
+	_, known := nodes.Default.Get(info.Name)
+	if err := nodes.Default.Update(info); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if !known {
+		s.proxylog.Infof("nodes: %s connected from %s with %d GPU(s) and %d model file(s)", info.Name, info.URL, len(info.GPUs), len(info.Files))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.build.Version})
+}
+
+// nodeModel is one model on the Nodes page.
+type nodeModel struct {
+	ID         string   `json:"id"`
+	Configured []string `json:"configured"`     // from the config
+	Pick       []string `json:"pick,omitempty"` // set on the Nodes page
+	File       string   `json:"file,omitempty"`
+	FileOn     []string `json:"file_on"` // connected nodes that have its file
+	State      string   `json:"state"`
+	Cards      []string `json:"cards"`
+	Machine    string   `json:"machine,omitempty"` // where it runs now
+	SizeGiB    float64  `json:"size_gib"`
+}
+
+type nodesView struct {
+	Enabled   bool                    `json:"enabled"`    // a node token is set
+	Placement bool                    `json:"placement"`  // the pool places models on cards
+	PicksSave bool                    `json:"picks_save"` // picks survive a restart
+	Local     []router.PoolCardStatus `json:"local"`
+	Nodes     []nodeView              `json:"nodes"`
+	Models    []nodeModel             `json:"models"`
+}
+
+type nodeView struct {
+	nodes.Node
+	Cards []router.PoolCardStatus `json:"cards"`
+}
+
+func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
+	pc := s.cfg.Routing.Router.Settings.Pool
+	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
+		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{}}
+
+	var st router.PoolStatus
+	if reporter, ok := s.local.(router.PoolReporter); ok {
+		st = s.poolStatus(reporter)
+		view.Placement = st.Placement
+	}
+	byNode := map[string][]router.PoolCardStatus{}
+	for _, c := range st.Cards {
+		if c.Node == "" {
+			view.Local = append(view.Local, c)
+		} else {
+			byNode[c.Node] = append(byNode[c.Node], c)
+		}
+	}
+	all := nodes.Default.List()
+	for _, n := range all {
+		cards := byNode[n.Name]
+		if cards == nil {
+			cards = []router.PoolCardStatus{}
+		}
+		n.Files = nil // the list can be long; the models below say who has what
+		view.Nodes = append(view.Nodes, nodeView{Node: n, Cards: cards})
+	}
+
+	picks := nodes.Default.Prefs()
+	for _, m := range st.Models {
+		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
+			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}}
+		if mc, ok := s.cfg.Models[m.ID]; ok {
+			if argv, err := mc.SanitizedCommand(); err == nil {
+				nm.File = modelArg(argv)
+			}
+		}
+		if nm.File != "" {
+			for _, n := range all {
+				if _, ok := nodes.Default.HasFile(n.Name, nm.File); ok {
+					nm.FileOn = append(nm.FileOn, n.Name)
+				}
+			}
+		}
+		if m.State != "stopped" && len(m.Cards) > 0 {
+			nm.Machine = nodes.Local
+			if n, _ := nodes.SplitCard(m.Cards[0]); n != "" {
+				nm.Machine = n
+			}
+		}
+		view.Models = append(view.Models, nm)
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// modelArg is the -m path of a command.
+func modelArg(argv []string) string {
+	for i, t := range argv {
+		if (t == "-m" || t == "--model") && i+1 < len(argv) {
+			return argv[i+1]
+		}
+		if v, ok := strings.CutPrefix(t, "--model="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
+	model := strings.TrimPrefix(r.PathValue("model"), "/")
+	if real, ok := s.cfg.RealModelName(model); ok {
+		model = real
+	}
+	if _, ok := s.cfg.Models[model]; !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "no model " + model})
+		return
+	}
+	var body struct {
+		Machines []string `json:"machines"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := nodes.Default.SetPref(model, body.Machines); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	pick := nodes.Default.Pref(model)
+	if len(pick) == 0 {
+		s.proxylog.Infof("nodes: %s follows the config again (%s)", model, strings.Join(s.cfg.Routing.Router.Settings.Pool.MachinesFor(model), ", "))
+	} else {
+		s.proxylog.Infof("nodes: %s runs on %s from its next load", model, strings.Join(pick, ", "))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": pick,
+		"note": "applies the next time the model loads; unload it to move it now"})
+}
+
+func (s *Server) handleAPINodeForget(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !nodes.Default.Forget(name) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "no node " + name})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

@@ -429,7 +429,7 @@ const onShow = {
   serverlogs: () => { loadServerLogs(true); loadGpuProcs(); },
   assistant: () => loadAssistant(),
   env: () => loadEnv(),
-  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); },
+  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
   integrations: () => loadIntegrations(),
   settings: () => loadSettings().then(renderSettings).then(loadIntegrations).then(() => {
     const pane = $(".tabs[data-tabs=settings] button.on")?.dataset.pane;
@@ -6080,6 +6080,93 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+// ── GPU nodes ────────────────────────────────────────────────
+// Other PCs running argos-node lend their GPUs to this Argos. The pool plans with their cards too and runs a model
+// on the first machine in its list where it fits; this tab shows each machine's cards and lets you pick the list.
+const ND = { data: null, timer: null };
+
+async function loadNodes() {
+  try {
+    ND.data = await api("GET", "/api/nodes");
+    const on = ND.data.nodes.filter((n) => n.online).length;
+    $("#navNodes").textContent = ND.data.nodes.length ? ` ${on}/${ND.data.nodes.length}` : "";
+    renderNodes();
+  } catch (e) { fail(e); }
+  clearTimeout(ND.timer);
+  // keep it live while the tab is open
+  if (S.view === "servers" && $(".tabs[data-tabs=servers] button.on")?.dataset.pane === "nodes") ND.timer = setTimeout(loadNodes, 5000);
+}
+
+const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
+
+function ndMachine(title, sub, cards, extra) {
+  return h("div", { class: "card" },
+    h("div", { class: "sv-head" }, h("span", { class: "sv-title" }, title), sub, h("span", { class: "spacer" }), extra),
+    cards.length ? cardBars(cards, ndShare) : h("p", { class: "hint" }, "No GPU cards reported."));
+}
+
+/** The choices for one model: follow the config, or a list of machines in order. */
+function ndChoices(m, names) {
+  const opts = [{ v: "", l: `Follow config (${m.configured.join(" → ")})` }, { v: "local", l: "This machine only" }];
+  for (const n of names) {
+    opts.push({ v: `${n},local`, l: `${n} first, else this machine` });
+    opts.push({ v: `local,${n}`, l: `This machine first, else ${n}` });
+    opts.push({ v: n, l: `Only ${n}` });
+  }
+  if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
+  return opts;
+}
+
+function ndModelRow(m, names) {
+  const cur = (m.pick || []).join(",");
+  const sel = h("select", { "aria-label": `Where ${m.id} runs` });
+  const opts = ndChoices(m, names);
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.pick || []).join(" → ") });
+  opts.forEach((o) => sel.append(h("option", { value: o.v }, o.l)));
+  sel.value = cur;
+  sel.addEventListener("change", async () => {
+    try {
+      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: sel.value ? sel.value.split(",") : [] });
+      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.join(" → ") : "follows the config"}. ${r.note}.`, "ok");
+      loadNodes();
+    } catch (e) { fail(e); }
+  });
+  const where = m.machine ? h("span", { class: "pill ok" }, m.machine === "local" ? "this machine" : m.machine)
+    : h("span", { class: "muted" }, m.state);
+  const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
+  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
+}
+
+function renderNodes() {
+  const d = ND.data;
+  if (!d) return;
+  const out = [];
+  if (!d.enabled) {
+    out.push(h("div", { class: "card" }, h("h2", {}, "Nodes are off"),
+      h("p", { class: "hint" }, "Set ARGOS_NODE_TOKEN in Argos's .env (any long random string) and restart Argos. "
+        + "Then run argos-node on the other PC with the same token, ARGOS_URL pointing here and ARGOS_NODE_ADVERTISE set to that PC's address. "
+        + "The guide is in Help → GPU nodes (docs/kb/guides/routing/gpu-nodes.md).")));
+  }
+  if (!d.placement) out.push(h("p", { class: "hint" }, "The pool does not place models on cards (no pool router, or placement: off), so nodes are not used."));
+  out.push(ndMachine("This machine", h("span", { class: "pill ok" }, "main"), d.local));
+  for (const n of d.nodes) {
+    const sub = [h("span", { class: `pill ${n.online ? "ok" : "bad"}` }, n.online ? "online" : `offline · last seen ${ago(Date.parse(n.last_seen) / 1000)}`),
+      svSmall(`${n.url}${n.backend ? ` · ${n.backend}` : ""}${n.version ? ` · argos-node ${n.version}` : ""}`),
+      n.problem ? h("span", { class: "pill bad", title: n.problem }, n.problem) : null];
+    const forget = btn("Forget", async () => { try { await api("DELETE", `/api/nodes/${encodeURIComponent(n.name)}`); loadNodes(); } catch (e) { fail(e); } }, "sm");
+    const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
+    out.push(ndMachine(n.name, sub, cards, n.online ? null : forget));
+  }
+  if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
+  const names = d.nodes.filter((n) => n.online).map((n) => n.name);
+  out.push(h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
+  fill($("#ndList"), out);
+}
+
 // ── Inventory ────────────────────────────────────────────────
 // Long-term history. New quants, cache types, flags and models are recorded as "new" and shown under New & unknown.
 const IV = { pane: "models", data: null, sessions: [], traits: [], showAll: false, suggestions: null, assistNote: "", busy: false,
@@ -7969,6 +8056,7 @@ function initTabs() {
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
+    else if (bar.dataset.tabs === "servers" && b.dataset.pane === "nodes") loadNodes();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "defaults") loadServed();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "moe") loadMoe();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();

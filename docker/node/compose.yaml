@@ -1,0 +1,35 @@
+# argos-node on the second PC. Copy this folder's .env.example to .env, fill it
+# in, then from the root of the Argos repository:
+#
+#   docker compose -f docker/node/compose.yaml --env-file docker/node/.env up -d --build
+#
+# The main Argos needs the same ARGOS_NODE_TOKEN in its own .env.
+services:
+  argos-node:
+    build:
+      context: ../..
+      dockerfile: docker/node/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp}
+        BASE_TAG: ${BASE_TAG:-server-rocm}
+    container_name: argos-node
+    restart: unless-stopped
+    ports:
+      # Argos calls back here. Only Argos needs to reach it; every call carries the node token.
+      - "${NODE_PORT:-8089}:8089"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "${VIDEO_GID:-44}"
+    volumes:
+      # the .gguf files this PC can run. Argos finds them by file name, so the folder
+      # layout may differ from the main box.
+      - ${MODELS_DIR:-./models}:/models:ro
+    environment:
+      - ARGOS_URL=${ARGOS_URL:?set ARGOS_URL to the main Argos, e.g. http://192.168.20.5:8081}
+      - ARGOS_NODE_TOKEN=${ARGOS_NODE_TOKEN:?set ARGOS_NODE_TOKEN, the same as on the main Argos}
+      - ARGOS_NODE_NAME=${ARGOS_NODE_NAME:-pc2}
+      - ARGOS_NODE_ADVERTISE=${ARGOS_NODE_ADVERTISE:?set ARGOS_NODE_ADVERTISE to http://<this PC's LAN IP>:8089}
+      - ARGOS_NODE_LLAMA_SERVER=${ARGOS_NODE_LLAMA_SERVER:-/app/llama-server}
+      - ARGOS_NODE_RESERVE_GIB=${ARGOS_NODE_RESERVE_GIB:-1}

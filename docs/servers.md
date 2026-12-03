@@ -2,7 +2,9 @@
 
 The **Servers** page lists the machines your models run on. **Local** is the Argos container itself. Add the others over SSH, the same way you do in Odysseus.
 
-Profiles launch on the **default** server (★). **Local** runs the `llama-server` path set on it, or `llama-server` on the `PATH` when it is blank.
+Profiles launch on the **default** server (★).
+
+A server over SSH only changes where `llama-server` starts: the GPU pool still plans with this machine's cards. To use another PC's GPUs as part of the pool (its VRAM counted, models placed there when they fit), run **argos-node** on it instead: **GPU nodes** tab, and [GPU nodes](kb/guides/routing/gpu-nodes.md). **Local** runs the `llama-server` path set on it, or `llama-server` on the `PATH` when it is blank.
 
 ## Added by setup.sh
 

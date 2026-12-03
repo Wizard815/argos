@@ -66,6 +66,7 @@ It also asks for the **backend** (ROCm, CUDA or both), the **scheduler** (the GP
 
 - **Odysseus:** open **Odysseus** in the sidebar, paste its URL and an API token, **Save & connect**.
 - **Scheduler rules:** [VRAM pool guide](docs/kb/guides/routing/vram-pool.md).
+- **A second PC's GPUs:** run `argos-node` there and one Argos plans with both machines' cards. [GPU nodes guide](docs/kb/guides/routing/gpu-nodes.md).
 - **Settings:** [docs/configuration.md](docs/configuration.md). **Servers over SSH:** [docs/servers.md](docs/servers.md). **Without Docker:** [docs/development.md](docs/development.md).
 - **Postgres** (optional, for many writers at once): set `POSTGRES_PASSWORD` in `.env`, run `docker compose exec argos argos-migrate`, then set `ARGOS_DATABASE_URL`. Step by step in [docs/postgres.md](docs/postgres.md).
 
