@@ -105,6 +105,11 @@ with `{"enabled": false}`.
   leave the pool. A model whose list names only offline nodes runs on this
   machine instead. A model running on the node stops and Argos reports it
   as a crash.
+- **The node comes back:** a model that started somewhere else while the
+  node was gone (or switched off), and lists the node first, is unloaded
+  once it is idle. Its next request loads it on the node again, so it
+  does not keep holding this machine's VRAM. A model in use, or listed in
+  `persistent`, stays where it is.
 - **Flags that name local devices** (`--device`, `-ts`) are passed as they
   are; the pool picks the node's cards through `HIP_VISIBLE_DEVICES`, so
   leave them out.

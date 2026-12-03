@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/nodes"
@@ -183,4 +184,42 @@ func TestNodes_SwitchOffUnloadsItsModels(t *testing.T) {
 	assert.Len(t, nodes.Default.Cards(), 1)
 	assert.Equal(t, http.StatusBadRequest, put("pc2", `{}`).Code)
 	assert.Equal(t, http.StatusBadRequest, put("local", `{"enabled":false}`).Code)
+}
+
+// homeRouter is a pool that has a model to send home, and says what unloads.
+type homeRouter struct {
+	*reportingRouter
+	asked    chan string
+	unloaded chan []string
+}
+
+func (h *homeRouter) Homeward(node string, running []string) []string {
+	h.asked <- node
+	return []string{"small"}
+}
+
+func (h *homeRouter) Unload(_ time.Duration, models ...string) { h.unloaded <- models }
+
+func TestNodes_ABackNodeGetsItsModelsBack(t *testing.T) {
+	reg := useNodes(t, "secret")
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"small": {Cmd: "llama-server --port ${PORT} -m /app/models/small.gguf"},
+	}}
+	local := &homeRouter{reportingRouter: &reportingRouter{stubRouter: &stubRouter{}, status: router.PoolStatus{
+		Router: "pool", Enabled: true, Placement: true,
+		Models: []router.PoolModelStatus{{ID: "small", State: "ready", SizeGiB: 6, Cards: []string{"0"}}},
+	}}, asked: make(chan string, 4), unloaded: make(chan []string, 4)}
+	s := newTestServerWithConfig(cfg, local)
+
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	assert.Equal(t, "pc2", <-local.asked, "a node that connects is asked about")
+	assert.Equal(t, []string{"small"}, <-local.unloaded)
+
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	assert.Empty(t, local.asked, "a node that was online all along: nothing moves")
+
+	reg.SetClock(func() time.Time { return time.Now().Add(time.Minute) })
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	assert.Equal(t, "pc2", <-local.asked, "a node that comes back is asked about")
+	assert.Equal(t, []string{"small"}, <-local.unloaded)
 }

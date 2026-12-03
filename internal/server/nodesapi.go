@@ -54,13 +54,18 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "reading the heartbeat: " + err.Error()})
 		return
 	}
-	_, known := nodes.Default.Get(info.Name)
+	before, known := nodes.Default.Get(info.Name)
 	if err := nodes.Default.Update(info); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	if !known {
 		s.proxylog.Infof("nodes: %s connected from %s with %d GPU(s) and %d model file(s)", info.Name, info.URL, len(info.GPUs), len(info.Files))
+	} else if !before.Online {
+		s.proxylog.Infof("nodes: %s is back", info.Name)
+	}
+	if !known || !before.Online {
+		s.sendHome(info.Name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.build.Version})
 }
@@ -227,6 +232,7 @@ func (s *Server) handleAPINodeEnabled(w http.ResponseWriter, r *http.Request) {
 		s.proxylog.Infof("nodes: %s switched off; unloaded %d model(s) running there", name, len(unloaded))
 	} else {
 		s.proxylog.Infof("nodes: %s switched back on", name)
+		s.sendHome(name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "enabled": *body.Enabled,
 		"unloaded": unloaded, "saved": s.cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile != ""})
@@ -239,4 +245,36 @@ func (s *Server) handleAPINodeForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// homeward is the pool's list of idle models to send back to a node.
+type homeward interface {
+	Homeward(node string, running []string) []string
+}
+
+// sendHome unloads the idle models that run here (or on another node) only
+// because node was gone or off when they were asked for, now that node is
+// back: their next request loads them on node, their first pick, and the
+// room they held here is free again. A model in use is left alone.
+func (s *Server) sendHome(node string) {
+	reporter, ok := s.local.(router.PoolReporter)
+	if !ok {
+		return
+	}
+	hw, ok := s.local.(homeward)
+	if !ok {
+		return
+	}
+	var running []string
+	for _, m := range s.poolStatus(reporter).Models {
+		if m.State != "stopped" {
+			running = append(running, m.ID)
+		}
+	}
+	ids := hw.Homeward(node, running)
+	if len(ids) == 0 {
+		return
+	}
+	s.proxylog.Infof("nodes: %s is back; unloading %v so they load there next time", node, ids)
+	go s.local.Unload(0, ids...)
 }

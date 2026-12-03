@@ -1040,3 +1040,40 @@ func detectVRAMGiB(root string) float64 {
 	}
 	return float64(total) / (1 << 30)
 }
+
+// Homeward lists the running models that should go back to node: node is
+// the first machine in their list, it has their file, and they run somewhere
+// else now (they were started there while node was off or gone). Only idle,
+// non-persistent models are listed, so unloading them interrupts no one; the
+// next request loads them on node again and frees the room they held here.
+func (r *Pool) Homeward(node string, running []string) []string {
+	return r.swapper.homeward(node, running)
+}
+
+func (p *poolSwapper) homeward(node string, running []string) []string {
+	if p.nodes == nil || node == "" || node == nodes.Local {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var out []string
+	for _, id := range running {
+		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] {
+			continue
+		}
+		cards := p.placed[id]
+		if len(cards) == 0 {
+			continue
+		}
+		if n, _ := nodes.SplitCard(cards[0]); n == node {
+			continue // already there
+		}
+		ms := p.machinesFor(id)
+		if len(ms) == 0 || ms[0] != node || p.sizeOn(id, node) <= 0 {
+			continue
+		}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}

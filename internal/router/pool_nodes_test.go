@@ -126,3 +126,31 @@ func TestPool_StatusListsNodeCards(t *testing.T) {
 	assert.Equal(t, []string{"small"}, st.Cards[2].Models)
 	assert.InDelta(t, 15, st.Cards[2].CapGiB, 0.01)
 }
+
+func TestPool_HomewardSendsIdleModelsBackToTheirNode(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"small": 6, "big": 20},
+		map[string]string{"small": "/app/models/small.gguf", "big": "/app/models/qwen/big.gguf"},
+		map[string][]string{"small": {"pc2", "local"}, "big": {"local", "pc2"}})
+	off := time.Now().Add(time.Minute)
+	reg.SetClock(func() time.Time { return off })
+	assert.Equal(t, []string{"0"}, start(p, "small"), "pc2 is gone: small runs here")
+	start(p, "big", "small")
+
+	reg.SetClock(time.Now)
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", ReserveGiB: 1,
+		GPUs:  []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16}},
+		Files: []nodes.File{{Path: "small.gguf", Bytes: 4 << 30}, {Path: "qwen/big.gguf", Bytes: 20 << 30}}}))
+	assert.Equal(t, []string{"small"}, p.homeward("pc2", []string{"small", "big"}), "big's first pick is this machine")
+	assert.Empty(t, p.homeward("local", []string{"small", "big"}))
+
+	p.OnServeStart("small")
+	assert.Empty(t, p.homeward("pc2", []string{"small"}), "in use: left alone")
+	p.OnServeDone("small")
+
+	p.persistent["small"] = true
+	assert.Empty(t, p.homeward("pc2", []string{"small"}), "persistent: left alone")
+	p.persistent["small"] = false
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small", "big"), "unloaded, it loads on pc2 next time")
+	assert.Empty(t, p.homeward("pc2", []string{"small", "big"}), "already home")
+}
