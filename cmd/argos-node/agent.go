@@ -137,6 +137,7 @@ type agent struct {
 
 type nodeRun struct {
 	nodes.Run
+	local  int // the port llama-server really listens on here (see handleRun)
 	cancel context.CancelFunc
 }
 
@@ -349,6 +350,33 @@ func (a *agent) prepare(req runRequest) ([]string, int, error) {
 	return out, port, nil
 }
 
+// freePort asks the system for a port llama-server can listen on here.
+func (a *agent) freePort() (int, error) {
+	l, err := net.Listen("tcp", net.JoinHostPort(a.s.bind, "0"))
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// withPort sets the --port of a prepared llama-server command.
+func withPort(args []string, port int) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch t := args[i]; {
+		case (t == "--port" || t == "-p") && i+1 < len(args):
+			out = append(out, t, strconv.Itoa(port))
+			i++
+		case strings.HasPrefix(t, "--port="):
+			out = append(out, "--port="+strconv.Itoa(port))
+		default:
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // resolve finds a model file on this node: the same path if it exists in a
 // model folder, else the file with the same name (and as much of the same
 // folder path as possible) in the model folders.
@@ -402,7 +430,18 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("port %d is already used here by %s", port, old.Model), http.StatusConflict)
 		return
 	}
-	run := &nodeRun{Run: nodes.Run{Port: port, Model: req.Model, GPUs: req.Env["HIP_VISIBLE_DEVICES"], Started: time.Now()}, cancel: cancel}
+	// llama-server gets a port of its own here, not Argos's: Argos numbers
+	// ports for its own machine, and on this one the same number may be
+	// taken (another Argos, a llama.cpp of this PC's own), which made
+	// llama-server stop at once with only "HTTP server error".
+	local, err := a.freePort()
+	if err != nil {
+		a.mu.Unlock()
+		http.Error(w, "no free port on this node for llama-server: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	args = withPort(args, local)
+	run := &nodeRun{Run: nodes.Run{Port: port, Model: req.Model, GPUs: req.Env["HIP_VISIBLE_DEVICES"], Started: time.Now()}, local: local, cancel: cancel}
 	a.runs[port] = run
 	a.mu.Unlock()
 	defer func() {
@@ -429,7 +468,7 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "starting "+a.s.llama+": "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	log("run: %s on port %d, GPU %s", req.Model, port, run.GPUs)
+	log("run: %s on port %d (here %d), GPU %s", req.Model, port, local, run.GPUs)
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
@@ -464,13 +503,13 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 func (a *agent) handleProxy(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(r.PathValue("port"))
 	a.mu.Lock()
-	_, ok := a.runs[port]
+	run, ok := a.runs[port]
 	a.mu.Unlock()
 	if err != nil || !ok {
 		http.Error(w, "no model running on that port here", http.StatusNotFound)
 		return
 	}
-	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(a.s.bind, strconv.Itoa(port))}
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(a.s.bind, strconv.Itoa(run.local))}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)

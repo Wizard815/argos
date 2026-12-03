@@ -44,7 +44,7 @@ func fakeLlama(args []string) {
 	}
 	fmt.Println("fake llama-server listening on", host, port)
 	http.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"host": host, "model": model,
+		json.NewEncoder(w).Encode(map[string]string{"host": host, "port": port, "model": model,
 			"gpus": os.Getenv("HIP_VISIBLE_DEVICES"), "token": r.Header.Get("X-Argos-Node-Token"), "path": r.URL.Path})
 	})
 	http.ListenAndServe(net.JoinHostPort(host, port), nil)
@@ -77,9 +77,8 @@ func TestNode_RunsAModelForArgosAndStopsIt(t *testing.T) {
 	t.Setenv(nodes.TokenEnv, "tok")
 	t.Setenv("HIP_VISIBLE_DEVICES", "0")
 	port := freePort(t)
-	// Argos and the node share this machine here, so the node's llama-server
-	// listens on another loopback address than Argos's end of the port.
-	a.s.bind = "127.0.0.2"
+	// Argos and the node share this machine here, as Argos and a PC's own
+	// llama.cpp can: the node's llama-server must not take Argos's port.
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var out bytes.Buffer
@@ -101,7 +100,8 @@ func TestNode_RunsAModelForArgosAndStopsIt(t *testing.T) {
 		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&got) == nil
 	}, 10*time.Second, 50*time.Millisecond)
 
-	assert.Equal(t, "127.0.0.2", got["host"], "llama-server only listens on the node itself")
+	assert.Equal(t, "127.0.0.1", got["host"], "llama-server only listens on the node itself")
+	assert.NotEqual(t, fmt.Sprint(port), got["port"], "llama-server has a port of its own on the node")
 	assert.Equal(t, filepath.Join(a.s.models[0], "qwen", "small.gguf"), got["model"], "found in the node's own folder")
 	assert.Equal(t, "0", got["gpus"])
 	assert.Empty(t, got["token"], "the node token is not passed on to llama-server")
@@ -181,6 +181,12 @@ func TestNode_InfoListsFiles(t *testing.T) {
 	info := a.info()
 	assert.Equal(t, []nodes.File{{Path: "qwen/small.gguf", Bytes: 4}}, info.Files)
 	assert.Equal(t, "pc2", info.Name)
+}
+
+func TestNode_WithPortReplacesEveryForm(t *testing.T) {
+	assert.Equal(t, []string{"-m", "x", "--port", "7001"}, withPort([]string{"-m", "x", "--port", "10001"}, 7001))
+	assert.Equal(t, []string{"--port=7001", "-c", "4"}, withPort([]string{"--port=10001", "-c", "4"}, 7001))
+	assert.Equal(t, []string{"-p", "7001"}, withPort([]string{"-p", "10001"}, 7001))
 }
 
 func TestNode_LlamaFlagsDropLaunchers(t *testing.T) {

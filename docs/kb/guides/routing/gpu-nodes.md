@@ -31,7 +31,9 @@ machine's cards, so the other PC's VRAM is never counted.
   file name, so the folders can differ) and it is online.
 - When the pool picks a node, Argos starts `argos-node run` in place of the
   model's command. The node runs its own `llama-server` with the same flags,
-  on its own `127.0.0.1` only, and Argos forwards requests to it. Logs,
+  on its own `127.0.0.1` only and on a port of its own (so a llama.cpp or
+  another Argos already on that PC can keep its ports), and Argos forwards
+  requests to it. Logs,
   slots and prompt progress show as for a local model. Unloading the model
   stops it on the node.
 
