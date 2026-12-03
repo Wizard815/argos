@@ -83,7 +83,13 @@ type Node struct {
 	Info
 	LastSeen time.Time `json:"last_seen"`
 	Online   bool      `json:"online"`
+	// Disabled is set from the GPU nodes page: the pool places nothing on the
+	// node while it is set, even when the node is online.
+	Disabled bool `json:"disabled"`
 }
+
+// usable reports whether the pool may place models on the node.
+func (n Node) usable() bool { return n.Online && !n.Disabled }
 
 // Card is one node GPU as the pool sees it.
 type Card struct {
@@ -124,6 +130,7 @@ type Registry struct {
 
 	prefsPath string
 	prefs     map[string][]string // model -> machines, set on the Nodes page
+	off       map[string]bool     // nodes switched off on the Nodes page
 
 	token func() string
 }
@@ -134,6 +141,7 @@ func NewRegistry() *Registry {
 	return &Registry{
 		nodes: map[string]*Node{},
 		prefs: map[string][]string{},
+		off:   map[string]bool{},
 		now:   time.Now,
 		token: func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
@@ -219,6 +227,7 @@ func (r *Registry) List() []Node {
 	for _, n := range r.nodes {
 		c := *n
 		c.Online = now.Sub(n.LastSeen) <= OfflineAfter
+		c.Disabled = r.off[n.Name]
 		c.GPUs = slices.Clone(n.GPUs)
 		c.Files = slices.Clone(n.Files)
 		c.Runs = slices.Clone(n.Runs)
@@ -228,11 +237,12 @@ func (r *Registry) List() []Node {
 	return out
 }
 
-// Online returns the nodes that sent a heartbeat recently, by name.
+// Online returns the nodes the pool may use, by name: the ones that sent a
+// heartbeat recently and are not switched off.
 func (r *Registry) Online() []Node {
 	var out []Node
 	for _, n := range r.List() {
-		if n.Online {
+		if n.usable() {
 			out = append(out, n)
 		}
 	}
@@ -303,19 +313,20 @@ func sharedTail(a, b string) int {
 }
 
 // HasFile reports whether the online node has the model file, and its size.
+// A switched-off node has none.
 func (r *Registry) HasFile(node, argosPath string) (int64, bool) {
 	n, ok := r.Get(node)
-	if !ok || !n.Online {
+	if !ok || !n.usable() {
 		return 0, false
 	}
 	f, ok := FindFile(n.Files, argosPath)
 	return f.Bytes, ok
 }
 
-// URL is where Argos reaches a node, "" when it is not online.
+// URL is where Argos reaches a node, "" when it is not online or switched off.
 func (r *Registry) URL(node string) string {
 	n, ok := r.Get(node)
-	if !ok || !n.Online {
+	if !ok || !n.usable() {
 		return ""
 	}
 	return n.URL
@@ -334,6 +345,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	}
 	r.prefsPath = path
 	r.prefs = map[string][]string{}
+	r.off = map[string]bool{}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -343,9 +355,15 @@ func (r *Registry) LoadPrefs(path string) error {
 	}
 	var saved struct {
 		Models map[string][]string `json:"models"`
+		Off    []string            `json:"off"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	for _, n := range saved.Off {
+		if ValidName(n) {
+			r.off[n] = true
+		}
 	}
 	for m, where := range saved.Models {
 		if clean := CleanMachines(where); len(clean) > 0 {
@@ -388,15 +406,50 @@ func (r *Registry) SetPref(model string, machines []string) error {
 	} else {
 		r.prefs[model] = clean
 	}
+	return r.saveLocked()
+}
+
+// saveLocked writes the picks and switched-off nodes to the prefs file, when
+// there is one. r.mu must be held.
+func (r *Registry) saveLocked() error {
 	if r.prefsPath == "" {
 		return nil
 	}
-	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs}, "", "  ")
+	off := make([]string, 0, len(r.off))
+	for n := range r.off {
+		off = append(off, n)
+	}
+	sort.Strings(off)
+	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs, "off": off}, "", "  ")
 	tmp := r.prefsPath + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, r.prefsPath)
+}
+
+// SetDisabled switches a node off (or back on). A switched-off node keeps
+// sending heartbeats and stays listed, but the pool places nothing on it and
+// models that list it run elsewhere. Saved with the picks.
+func (r *Registry) SetDisabled(name string, off bool) error {
+	if !ValidName(name) {
+		return fmt.Errorf("%q cannot name a node", name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if off {
+		r.off[name] = true
+	} else {
+		delete(r.off, name)
+	}
+	return r.saveLocked()
+}
+
+// Disabled reports whether a node is switched off.
+func (r *Registry) Disabled(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.off[name]
 }
 
 // CleanMachines drops invalid and repeated entries from a list of machines.

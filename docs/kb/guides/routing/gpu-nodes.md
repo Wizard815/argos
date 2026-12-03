@@ -78,6 +78,15 @@ A setup with two 32 GB MI50s here and one 16 GB MI50 on `pc2`: keep the big
 models on `local`, and give the small and medium ones `["local", "pc2"]` so
 they spill over instead of unloading what is loaded here.
 
+## Switch a node off
+
+**Servers -> GPU nodes -> Switch off** stops using a node without stopping
+it. Models running there unload, and their next request runs on this
+machine (or another node in their list). The node keeps sending heartbeats
+and stays listed as "switched off". The switch is saved in `prefsFile`;
+without one it lasts until Argos restarts. API: `PUT /api/nodes/<name>`
+with `{"enabled": false}`.
+
 ## What goes wrong
 
 - **The node never shows up:** `argos-node check` on it says why. "wrong

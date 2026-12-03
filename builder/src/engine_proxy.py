@@ -24,6 +24,7 @@ import urllib.request
 
 from flask import Blueprint, Response, abort, current_app, g, request
 
+from . import callers
 from . import gateway
 from . import features
 
@@ -340,6 +341,13 @@ def _convert_plan(engine_path: str) -> tuple[str, str, dict | None]:
 def _forward(engine_path: str) -> Response:
     """Forward a request (``_forward_inner``), and trace the model requests answered here rather than streamed."""
     t0 = time.time()
+    if current_app.config.get("ENGINE_URL") and callers.is_model_call(request.method, engine_path):
+        # the serving switch, the endpoint switches and blocked machines (callers.py): refused before anything runs
+        pb = current_app.extensions.get("pb")
+        no = callers.refusal(pb.store if pb is not None else None, engine_path, request.remote_addr or "")
+        if no:
+            g.argos_refused = no[1]
+            return _api_error(no[2], no[0], no[1])
     kind, why, parsed = _convert_plan(engine_path)
     if kind and kind != "maybe":
         resp = _converted(engine_path, kind, parsed, why)
@@ -742,6 +750,42 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
         if slot or app_slot:
             done(0)
         act_end()
+
+
+def log_caller(resp: Response) -> Response:
+    """after_request: put a model request in the caller log (callers.py), answered or refused, with who sent it."""
+    try:
+        path = request.path
+        if (request.endpoint or "").startswith("engine_proxy.") and path.startswith("/engine/"):
+            path = path[len("/engine"):]
+        if not callers.is_model_call(request.method, path):
+            return resp
+        pb = current_app.extensions.get("pb")
+        if pb is None:
+            return resp
+        trace = getattr(g, "argos_trace", None) or {}
+        model = trace.get("model") or ""
+        if not model and request.method == "POST" and (request.content_length or 0) <= 4 << 20:
+            body = request.get_data(cache=True)
+            parsed = None
+            if body[:1] == b"{":
+                try:
+                    parsed = json.loads(body)
+                except ValueError:
+                    parsed = None
+            model = _model_of(body, parsed)
+        if not model and path.startswith("/upstream/"):
+            model = urllib.parse.unquote(path[len("/upstream/"):].split("/", 1)[0])
+        outcome = getattr(g, "argos_refused", "") or ("bad_key" if resp.status_code == 401 else "")
+        key = getattr(g, "api_key", None)
+        from . import apps as apps_mod
+        app = trace.get("app") or (apps_mod.identify(request.headers)[0] or "")
+        callers.log_call(pb.store, request.remote_addr or "", request.method, path, model, resp.status_code,
+                         key_name=key["name"] if key else "", app=app,
+                         agent=request.headers.get("User-Agent", ""), outcome=outcome)
+    except Exception:  # noqa: BLE001 - a log line never breaks an answer
+        pass
+    return resp
 
 
 @bp.route("/engine/<path:subpath>", methods=METHODS)

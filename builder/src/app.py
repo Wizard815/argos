@@ -540,12 +540,14 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)
+    # every model request, answered or refused (a wrong key too), goes in the caller log (callers.py)
+    app.after_request(engine_proxy.log_caller)
     # In front of everything, including the proxy: a repeated read is answered from
     # memory so the polling cannot queue up behind the database's single lock.
     readcache.install(app)

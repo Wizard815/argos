@@ -40,6 +40,8 @@ const ICONS = {
   server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
   key: '<path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
 };
 
 function icon(name) {
@@ -408,7 +410,7 @@ const S = {
   lastBench: {},        // launch id -> last recorded run
 };
 const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
-  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Servers", integrations: "Odysseus", settings: "Settings" };
+  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Servers", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
 function once(key, fn) {
@@ -431,6 +433,7 @@ const onShow = {
   env: () => loadEnv(),
   servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
   integrations: () => loadIntegrations(),
+  callers: () => loadCallers(),
   settings: () => loadSettings().then(renderSettings).then(loadIntegrations).then(() => {
     const pane = $(".tabs[data-tabs=settings] button.on")?.dataset.pane;
     if (pane === "assistant") loadSettingsAssistant();
@@ -6088,7 +6091,7 @@ const ND = { data: null, timer: null };
 async function loadNodes() {
   try {
     ND.data = await api("GET", "/api/nodes");
-    const on = ND.data.nodes.filter((n) => n.online).length;
+    const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
     $("#navNodes").textContent = ND.data.nodes.length ? ` ${on}/${ND.data.nodes.length}` : "";
     renderNodes();
   } catch (e) { fail(e); }
@@ -6154,17 +6157,184 @@ function renderNodes() {
       svSmall(`${n.url}${n.backend ? ` · ${n.backend}` : ""}${n.version ? ` · argos-node ${n.version}` : ""}`),
       n.problem ? h("span", { class: "pill bad", title: n.problem }, n.problem) : null];
     const forget = btn("Forget", async () => { try { await api("DELETE", `/api/nodes/${encodeURIComponent(n.name)}`); loadNodes(); } catch (e) { fail(e); } }, "sm");
+    const sw = btn(n.disabled ? "Switch on" : "Switch off", async () => {
+      if (!n.disabled && !(await confirmBox(`Stop using ${n.name}? Models running there unload, and their next request runs on this machine (or another node in their list).`, "Switch off"))) return;
+      try {
+        const r = await api("PUT", `/api/nodes/${encodeURIComponent(n.name)}`, { enabled: !!n.disabled });
+        toast(r.enabled ? `${n.name} is in use again.` : `${n.name} is switched off${r.unloaded && r.unloaded.length ? `; unloaded ${r.unloaded.join(", ")}` : ""}${r.saved ? "" : " until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`, "ok");
+        loadNodes();
+      } catch (e) { fail(e); }
+    }, n.disabled ? "sm primary" : "sm danger", "power");
+    if (n.disabled) sub.unshift(h("span", { class: "pill bad" }, "switched off"));
     const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
-    out.push(ndMachine(n.name, sub, cards, n.online ? null : forget));
+    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget)));
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
-  const names = d.nodes.filter((n) => n.online).map((n) => n.name);
+  const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
       h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
     h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
   fill($("#ndList"), out);
+}
+
+// ── Serving switch and Callers ───────────────────────────────
+// The sidebar switch stops Argos answering model requests without stopping the container: apps get a clear
+// refusal (503 argos_paused) until it is switched back on. The Callers page lists every machine that asked for a
+// model, with endpoint and per-machine switches (callers.py).
+const CL = { state: null, data: null, busy: false };
+
+function renderServing() {
+  const st = CL.state;
+  if (!st) return;
+  const on = st.serving.on;
+  const t = $("#serveToggle");
+  t.setAttribute("aria-checked", on ? "true" : "false");
+  $("#serveBox").classList.toggle("off", !on);
+  $("#serveLabel").textContent = on ? "Serving models" : "Serving is OFF";
+  const offEps = st.endpoints.filter((e) => !e.on).length;
+  $("#serveSub").textContent = on
+    ? (offEps ? `${offEps} endpoint${offEps > 1 ? "s" : ""} off` : st.blocked.length ? `${st.blocked.length} machine${st.blocked.length > 1 ? "s" : ""} blocked` : "apps get answers")
+    : `requests refused · ${ago(st.serving.since)}`;
+  if (S.view === "callers") renderCallerBanner();
+}
+
+async function loadServing() {
+  try { CL.state = await api("GET", "/api/serving"); renderServing(); } catch (e) { /* the switch shows its last state */ }
+}
+
+async function setServing(on) {
+  if (CL.busy) return;
+  let unload = false;
+  if (!on) {
+    const box = h("input", { type: "checkbox", id: "serveUnload" });
+    const yes = await new Promise((resolve) => {
+      let ok = false;
+      modal("Switch off model serving?", h("div", {},
+        h("p", { style: "margin:0 0 10px" }, "Every model request on Argos's port gets a clear refusal (503, argos_paused) until you switch it back on. "
+          + "Requests already running finish. This page, the API and GPU nodes keep working."),
+        h("label", { class: "row", style: "gap:8px" }, box, "Also unload the loaded models (frees the GPUs; the next request after switching on loads them again)")), [
+        { label: "Cancel", run: (close) => close() },
+        { label: "Switch off", cls: "danger", icon: "power", run: (close) => { ok = true; unload = box.checked; close(); } },
+      ], () => resolve(ok));
+    });
+    if (!yes) return;
+  }
+  CL.busy = true;
+  $("#serveToggle").disabled = true;
+  try {
+    const r = await api("PUT", "/api/serving", { on, unload }, 150000);
+    CL.state = r;
+    renderServing();
+    if (r.unload_problem) toast(`Serving is off, but unloading failed: ${r.unload_problem}`, "err");
+    else toast(on ? "Serving models again." : `Model serving is off${unload ? " and models are unloaded" : ""}. Requests are refused.`, on ? "ok" : "");
+    if (S.view === "callers") loadCallers();
+  } catch (e) { fail(e); }
+  CL.busy = false;
+  $("#serveToggle").disabled = false;
+}
+
+function renderCallerBanner() {
+  const st = CL.state;
+  fill($("#clBanner"), st && !st.serving.on
+    ? h("div", { class: "card cl-banner", role: "status" }, h("div", { class: "card-head" },
+      h("span", { class: "pill bad" }, "serving off"),
+      h("span", {}, `Model requests have been refused since ${new Date(st.serving.since * 1000).toLocaleString()}.`),
+      h("span", { class: "spacer" }), btn("Switch serving on", () => setServing(true), "primary sm", "power")))
+    : null);
+}
+
+async function loadCallers() {
+  try {
+    const days = $("#clDays").value || 7;
+    CL.data = await api("GET", `/api/callers?days=${encodeURIComponent(days)}&limit=300`);
+    CL.state = { serving: CL.data.serving, endpoints: CL.data.endpoints, blocked: CL.data.blocked };
+    renderServing();
+    $("#navCallers").textContent = CL.data.machines.length ? String(CL.data.machines.length) : "";
+    renderCallers();
+  } catch (e) { fail(e); }
+}
+
+const clWhy = { argos_paused: "serving off", endpoint_off: "endpoint off", caller_blocked: "machine blocked", bad_key: "wrong key" };
+function clWho(addr, name, host) {
+  return h("span", {}, name ? h("b", {}, name) : null, name ? " " : null, h("span", { class: name ? "muted" : "" }, addr),
+    host && host !== name ? h("span", { class: "muted" }, ` · ${host}`) : null);
+}
+function clStatus(r) {
+  if (r.outcome) return h("span", { class: "pill bad", title: `refused: ${r.outcome}` }, clWhy[r.outcome] || r.outcome);
+  return h("span", { class: `pill ${r.status < 400 ? "ok" : "warn"}` }, String(r.status));
+}
+
+function clMachineRow(m) {
+  const name = h("input", { type: "text", value: m.name, placeholder: "Name this machine", "aria-label": `Name for ${m.addr}`, style: "width:14em" });
+  name.addEventListener("change", async () => {
+    try { await api("PUT", `/api/callers/${encodeURIComponent(m.addr)}`, { name: name.value }); toast("Saved.", "ok"); loadCallers(); } catch (e) { fail(e); }
+  });
+  const block = btn(m.blocked ? "Unblock" : "Block", async () => {
+    if (!m.blocked && !(await confirmBox(`Refuse every model request from ${m.name || m.addr}? Other machines keep working.`, "Block"))) return;
+    try { await api("PUT", `/api/callers/${encodeURIComponent(m.addr)}`, { blocked: !m.blocked }); loadCallers(); } catch (e) { fail(e); }
+  }, m.blocked ? "sm primary" : "sm danger");
+  const models = m.models.slice(0, 4).map((x) => `${x.model} (${x.requests})`).join(", ") + (m.models.length > 4 ? ` +${m.models.length - 4}` : "");
+  const show = btn("Requests", () => { CL.addr = m.addr; $(".tabs[data-tabs=callers] button[data-pane=requests]").click(); }, "sm ghost");
+  return h("tr", {},
+    h("td", {}, h("div", {}, m.addr, m.host ? h("span", { class: "muted" }, ` · ${m.host}`) : null), m.blocked ? h("span", { class: "pill bad" }, "blocked") : null),
+    h("td", {}, name),
+    h("td", {}, models || DASH),
+    h("td", {}, [...m.keys.map((k) => `key ${k}`), ...m.apps].join(", ") || DASH),
+    h("td", { class: "num" }, num(m.requests, 0), m.refused ? h("span", { class: "muted" }, ` (${num(m.refused, 0)} refused)`) : null),
+    h("td", { title: m.last_ts ? new Date(m.last_ts * 1000).toLocaleString() : "" }, ago(m.last_ts)),
+    h("td", {}, h("div", { class: "row", style: "gap:6px" }, show, block)));
+}
+
+function renderCallers() {
+  const d = CL.data;
+  if (!d) return;
+  renderCallerBanner();
+  fill($("#clMachines"), h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Machines"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, "Grouped by the address the request came from. Apps behind one proxy share its address; their key and app name tell them apart.")),
+    d.machines.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, ["Address", "Name", "Models", "Keys and apps", "Requests", "Last", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, d.machines.map(clMachineRow))))
+      : h("p", { class: "hint" }, "No machine has asked for a model in this time.")));
+
+  const rows = CL.addr ? d.requests.filter((r) => r.addr === CL.addr) : d.requests;
+  const filterNote = CL.addr ? h("span", { class: "row", style: "gap:6px" }, h("span", { class: "pill accent" }, CL.addr),
+    btn("Show all", () => { CL.addr = ""; renderCallers(); }, "sm ghost")) : null;
+  fill($("#clRequests"), h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Newest requests"), filterNote, h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, `The newest ${num(d.keep, 0)} are kept. A refused request never reached a model.`)),
+    rows.length ? h("div", { class: "table-wrap capped" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, ["When", "Machine", "Model", "Endpoint", "Key / app", "Result"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.map((r) => h("tr", {},
+        h("td", { title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)),
+        h("td", {}, clWho(r.addr, r.name, "")),
+        h("td", {}, r.model || DASH),
+        h("td", { title: r.agent || "" }, `${r.method} ${r.path}`),
+        h("td", {}, [r.key_name && `key ${r.key_name}`, r.app].filter(Boolean).join(" · ") || DASH),
+        h("td", {}, clStatus(r)))))))
+      : h("p", { class: "hint" }, "No requests logged yet.")));
+
+  fill($("#clEndpoints"), h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Endpoints"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, "Off, requests to that endpoint get 503 endpoint_off and never reach a model. The sidebar switch stops all of them at once.")),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("tbody", {}, d.endpoints.map((e) => {
+      const sw = h("button", { class: "switch sm", role: "switch", "aria-checked": e.on ? "true" : "false", "aria-label": `${e.label}: ${e.on ? "on" : "off"}` }, h("span", { class: "knob" }));
+      sw.addEventListener("click", async () => {
+        sw.disabled = true;
+        try { CL.state = await api("PUT", `/api/serving/endpoints/${encodeURIComponent(e.id)}`, { on: !e.on }); loadCallers(); } catch (err) { fail(err); sw.disabled = false; }
+      });
+      return h("tr", {}, h("td", {}, sw), h("td", {}, e.label), h("td", {}, h("span", { class: `pill ${e.on ? "ok" : "bad"}` }, e.on ? "on" : "off")));
+    }))))));
+}
+
+function initCallers() {
+  $("#serveToggle").addEventListener("click", () => setServing(!(CL.state ? CL.state.serving.on : true)));
+  $("#clRefresh").onclick = loadCallers;
+  $("#clDays").addEventListener("change", loadCallers);
+  loadServing();
+  setInterval(() => { if (!document.hidden) { if (S.view === "callers") loadCallers(); else loadServing(); } }, 10000);
 }
 
 // ── Inventory ────────────────────────────────────────────────
@@ -8157,6 +8327,7 @@ function boot() {
   initBuilder();
   initPlayground();
   initServerLogs();
+  initCallers();
   initAssistant();
   fillImportSelect();
   loadSettings().then((st) => { B.format = st.builder.command_format; }).catch(() => {})

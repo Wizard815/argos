@@ -136,3 +136,51 @@ func TestNodes_LaunchEnvForANodePlacement(t *testing.T) {
 		assert.NotContains(t, e, process.NodeEnv)
 	}
 }
+
+func TestNodes_SwitchOffUnloadsItsModels(t *testing.T) {
+	useNodes(t, "secret")
+	cfg := config.Config{Models: map[string]config.ModelConfig{
+		"small": {Cmd: "llama-server --port ${PORT} -m /app/models/small.gguf"},
+		"big":   {Cmd: "llama-server --port ${PORT} -m /app/models/big.gguf"},
+	}}
+	stub := &stubRouter{}
+	local := &reportingRouter{stubRouter: stub, status: router.PoolStatus{
+		Router: "pool", Enabled: true, Placement: true,
+		Cards: []router.PoolCardStatus{{ID: "0", CapGiB: 31}, {ID: "pc2:0", Node: "pc2", CapGiB: 15}},
+		Models: []router.PoolModelStatus{
+			{ID: "small", State: "ready", SizeGiB: 6, Cards: []string{"pc2:0"}},
+			{ID: "big", State: "ready", SizeGiB: 20, Cards: []string{"0"}},
+		},
+	}}
+	s := newTestServerWithConfig(cfg, local)
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	require.Len(t, nodes.Default.Online(), 1)
+
+	put := func(name, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/"+name, strings.NewReader(body)))
+		return w
+	}
+	w := put("pc2", `{"enabled":false}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"small"}, stub.unloadModels, "only the model on pc2 unloads")
+	assert.True(t, nodes.Default.Disabled("pc2"))
+	assert.Empty(t, nodes.Default.Online(), "the pool no longer sees pc2")
+	assert.Empty(t, nodes.Default.Cards())
+	assert.Empty(t, nodes.Default.URL("pc2"))
+
+	// still listed, online and switched off, and its heartbeats keep coming
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var got nodesView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Len(t, got.Nodes, 1)
+	assert.True(t, got.Nodes[0].Online)
+	assert.True(t, got.Nodes[0].Disabled)
+
+	require.Equal(t, http.StatusOK, put("pc2", `{"enabled":true}`).Code)
+	assert.Len(t, nodes.Default.Cards(), 1)
+	assert.Equal(t, http.StatusBadRequest, put("pc2", `{}`).Code)
+	assert.Equal(t, http.StatusBadRequest, put("local", `{"enabled":false}`).Code)
+}

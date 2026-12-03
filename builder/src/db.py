@@ -256,6 +256,14 @@ CREATE TABLE IF NOT EXISTS mcp_calls (
     ms INTEGER DEFAULT 0, error TEXT DEFAULT '', args TEXT DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS model_callers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, addr TEXT DEFAULT '', method TEXT DEFAULT '',
+    path TEXT DEFAULT '', model TEXT DEFAULT '', status INTEGER DEFAULT 0, key_name TEXT DEFAULT '', app TEXT DEFAULT '',
+    agent TEXT DEFAULT '', outcome TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_model_callers_ts ON model_callers (ts);
+CREATE INDEX IF NOT EXISTS idx_model_callers_addr ON model_callers (addr, id);
+
 CREATE TABLE IF NOT EXISTS key_apps (
     key_id INTEGER NOT NULL, app TEXT NOT NULL, how TEXT DEFAULT '', requests INTEGER DEFAULT 0,
     input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, first_seen REAL, last_seen REAL,

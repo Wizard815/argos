@@ -16,6 +16,7 @@ import (
 //	POST   /api/nodes/heartbeat      a node reports itself (node token, not a key)
 //	GET    /api/nodes                machines, their GPUs, and where each model may run
 //	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
+//	PUT    /api/nodes/{name}         {"enabled": false} switches a node off (its models unload)
 //	DELETE /api/nodes/{name}         forget a node until its next heartbeat
 
 const maxHeartbeatBytes = 4 << 20 // a node with thousands of model files is still well under this
@@ -187,6 +188,48 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": pick,
 		"note": "applies the next time the model loads; unload it to move it now"})
+}
+
+// handleAPINodeEnabled switches a node off or back on. Off, the pool places
+// nothing on it and the models running there are unloaded, so their next
+// request starts them on another machine in their list (or this one).
+func (s *Server) handleAPINodeEnabled(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": `send {"enabled": true} or {"enabled": false}`})
+		return
+	}
+	if err := nodes.Default.SetDisabled(name, !*body.Enabled); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	var unloaded []string
+	if !*body.Enabled {
+		if reporter, ok := s.local.(router.PoolReporter); ok {
+			for _, m := range s.poolStatus(reporter).Models {
+				if m.State == "stopped" {
+					continue
+				}
+				for _, c := range m.Cards {
+					if n, _ := nodes.SplitCard(c); n == name {
+						unloaded = append(unloaded, m.ID)
+						break
+					}
+				}
+			}
+		}
+		if len(unloaded) > 0 {
+			s.local.Unload(0, unloaded...)
+		}
+		s.proxylog.Infof("nodes: %s switched off; unloaded %d model(s) running there", name, len(unloaded))
+	} else {
+		s.proxylog.Infof("nodes: %s switched back on", name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "enabled": *body.Enabled,
+		"unloaded": unloaded, "saved": s.cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile != ""})
 }
 
 func (s *Server) handleAPINodeForget(w http.ResponseWriter, r *http.Request) {

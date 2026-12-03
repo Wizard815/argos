@@ -15,6 +15,10 @@
 
 <aside class="sidebar" id="sidebar">
   <div class="brand"><span class="name"><i data-icon="gauge"></i>Argos</span></div>
+  <div class="serve-switch" id="serveBox" title="Model serving: on, apps get answers. Off, every model request on Argos's port is refused with a clear message, without stopping the container.">
+    <button class="switch" id="serveToggle" role="switch" aria-checked="true" aria-describedby="serveSub"><span class="knob"></span><span class="sr-only">Serve model requests</span></button>
+    <div class="serve-text"><b id="serveLabel">Serving models</b><span id="serveSub">apps get answers</span></div>
+  </div>
   <nav class="nav" aria-label="Main">
     <button class="nav-item" data-action="new"><i data-icon="plus"></i>New profile</button>
     <div class="nav-sep"></div>
@@ -30,6 +34,7 @@
     <button class="nav-item" data-view="assistant"><i data-icon="message"></i>Assistant<span class="meta" id="navAssistant"></span></button>
     <div class="nav-sep"></div>
     <button class="nav-item" data-view="servers"><i data-icon="server"></i>Servers<span class="meta" id="navServers"></span></button>
+    <button class="nav-item" data-view="callers"><i data-icon="users"></i>Callers<span class="meta" id="navCallers"></span></button>
     <button class="nav-item" data-view="env"><i data-icon="braces"></i>Flags</button>
     <button class="nav-item" data-view="integrations"><i data-icon="plug"></i>Odysseus<span class="meta" id="navIntegrations"></span></button>
     <button class="nav-item" data-view="settings"><i data-icon="cog"></i>Settings</button>
@@ -525,6 +530,23 @@
       </div>
       <div class="pane" data-pane="local"><div id="lcList"></div></div>
       <div class="pane" data-pane="nodes"><div id="ndList"></div></div>
+    </section>
+
+    <!-- CALLERS -->
+    <section class="view" id="view-callers">
+      <div class="view-head">
+        <div><h1>Callers</h1><p class="sub">Every machine that asks Argos for a model: who (address, API key, app), which model and when, answered or refused. Switch off model serving, single endpoints or single machines here; GPU nodes are switched off under Servers → GPU nodes.</p></div>
+        <span class="spacer"></span>
+        <label class="field"><span>Machines seen in</span><select id="clDays" aria-label="Machines seen in the last"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option></select></label>
+        <button class="btn" id="clRefresh"><i data-icon="refresh"></i>Refresh</button>
+      </div>
+      <div id="clBanner"></div>
+      <div class="tabs" data-tabs="callers">
+        <button data-pane="machines" class="on">Machines</button><button data-pane="requests">Requests</button><button data-pane="endpoints">Endpoints</button>
+      </div>
+      <div class="pane on" data-pane="machines"><div id="clMachines"></div></div>
+      <div class="pane" data-pane="requests"><div id="clRequests"></div></div>
+      <div class="pane" data-pane="endpoints"><div id="clEndpoints"></div></div>
     </section>
 
     <!-- INTEGRATIONS -->

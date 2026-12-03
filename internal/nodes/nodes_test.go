@@ -80,3 +80,26 @@ func TestNodes_ExpandAny(t *testing.T) {
 	assert.Equal(t, []string{"local", "pc2", "pc3"}, r.Expand([]string{"local", "*"}))
 	assert.Equal(t, []string{"pc3", "local", "pc2"}, r.Expand([]string{"pc3", "local", "*"}))
 }
+
+func TestNodes_SwitchedOffNodeIsSkippedAndSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	require.NoError(t, r.Update(Info{Name: "pc2", URL: "http://pc2:8089", GPUs: []GPU{{TotalGiB: 16}},
+		Files: []File{{Path: "m.gguf", Bytes: 1}}}))
+	require.NoError(t, r.SetDisabled("pc2", true))
+	assert.Empty(t, r.Cards())
+	assert.Empty(t, r.URL("pc2"))
+	_, ok := r.HasFile("pc2", "/app/models/m.gguf")
+	assert.False(t, ok)
+	assert.Equal(t, []string{"local"}, r.Expand([]string{"local", Any}))
+	require.Len(t, r.List(), 1)
+	assert.True(t, r.List()[0].Online && r.List()[0].Disabled)
+
+	again := NewRegistry()
+	require.NoError(t, again.LoadPrefs(path))
+	assert.True(t, again.Disabled("pc2"), "kept across a restart")
+	require.NoError(t, again.SetDisabled("pc2", false))
+	assert.False(t, again.Disabled("pc2"))
+	assert.Error(t, again.SetDisabled("local", true))
+}
