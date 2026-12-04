@@ -107,6 +107,11 @@ with `{"enabled": false}`.
   seconds more, so its next request starts it on the next machine in its
   list instead of waiting on a node that does not answer. A request
   already sent to the node when it went quiet still fails.
+  Losing the node is not counted as the model crashing: the model log
+  says "lost node", and three of those do not stop Argos starting it
+  (three real crashes in ten minutes still do). Run the same argos-node
+  version as Argos: an older node does not report a clean llama-server
+  exit, so that one reads as "lost node".
 - **The node comes back:** a model that started somewhere else while the
   node was gone (or switched off), and lists the node first, is unloaded
   once it is idle. Its next request loads it on the node again, so it

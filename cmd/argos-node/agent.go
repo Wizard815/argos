@@ -494,8 +494,14 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 	io.Copy(io.Discard, pr)
 	err = <-done
 	log("run: %s on port %d ended: %v", req.Model, port, err)
-	if err != nil && ctx.Err() == nil {
-		fmt.Fprintf(w, "argos-node: llama-server exited: %v\n", err)
+	if ctx.Err() == nil {
+		// always the last line: without it, Argos's side knows the node, not
+		// the model, went away (run.go)
+		if err == nil {
+			fmt.Fprintf(w, "%s exit status 0\n", exitedLine)
+		} else {
+			fmt.Fprintf(w, "%s %v\n", exitedLine, err)
+		}
 	}
 }
 

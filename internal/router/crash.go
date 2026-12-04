@@ -20,6 +20,12 @@ var reFatal = regexp.MustCompile(`(?i)GGML_ASSERT|ggml_abort|segmentation fault|
 	`No such file or directory|Permission denied|is not set|cannot (open|find|connect)|Connection refused|` +
 	`^usage:|\bfatal\b|panic:|Traceback`)
 
+// reNodeLost marks an exit that was the node's fault, not the model's: the
+// node stopped answering, or was not connected (cmd/argos-node/run.go). Such
+// exits are shown but not counted towards crashLimit, so a model that lived
+// on a node that went away still starts on another machine.
+var reNodeLost = regexp.MustCompile(`argos-node run: (lost node|cannot reach node|node "[^"]*" is not connected)`)
+
 // crashTailLines is how many of a model's last log lines a crash keeps, so a
 // failure no pattern above knows still says what the process last printed.
 const crashTailLines = 6
@@ -126,6 +132,10 @@ func (c *CrashWatch) State(model, from, to string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
+	if t := c.tail[model]; len(t) > 0 && reNodeLost.MatchString(t[len(t)-1]) {
+		c.last[model] = Crash{At: now, Line: t[len(t)-1], Recent: len(c.times[model]), Tail: append([]string(nil), t...)}
+		return
+	}
 	recent := []time.Time{now}
 	for _, t := range c.times[model] {
 		if now.Sub(t) < crashWindow {

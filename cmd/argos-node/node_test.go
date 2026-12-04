@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -193,4 +194,30 @@ func TestNode_LlamaFlagsDropLaunchers(t *testing.T) {
 	assert.Equal(t, []string{"-m", "x"}, llamaFlags([]string{"llama-server", "-m", "x"}))
 	assert.Equal(t, []string{"--port", "1"}, llamaFlags([]string{"/app/bin/docker-llama", "rocm", "--port", "1"}))
 	assert.Equal(t, 5802, portOf([]string{"--port=5802"}))
+}
+
+// When the stream ends without the node saying llama-server exited, the node
+// went away, and run says so in words Argos does not count as a crash.
+func TestNode_RunTellsALostNodeFromACrash(t *testing.T) {
+	for _, tc := range []struct {
+		stream, want string
+	}{
+		{"model loaded\n", "lost node pc2"},
+		{"model loaded\n" + exitedLine + " exit status 1\n", "the model on node pc2 stopped"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.stream) }))
+		t.Setenv("ARGOS_NODE", "pc2")
+		t.Setenv("ARGOS_NODE_URL", srv.URL)
+		t.Setenv(nodes.TokenEnv, "tok")
+		r, w, _ := os.Pipe()
+		old := os.Stderr
+		os.Stderr = w
+		code := runCtx(context.Background(), []string{"--port", fmt.Sprint(freePort(t)), "-m", "x.gguf"}, io.Discard)
+		os.Stderr = old
+		w.Close()
+		said, _ := io.ReadAll(r)
+		srv.Close()
+		assert.Equal(t, 1, code)
+		assert.Contains(t, string(said), tc.want)
+	}
 }

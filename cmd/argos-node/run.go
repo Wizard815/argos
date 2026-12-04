@@ -109,15 +109,27 @@ func runCtx(ctx context.Context, argv []string, stdout io.Writer) int {
 	fmt.Fprintf(os.Stderr, "argos-node run: running on node %s (GPU %s)\n", node, env["HIP_VISIBLE_DEVICES"])
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	exited := false
 	for sc.Scan() {
+		exited = exited || strings.HasPrefix(sc.Text(), exitedLine)
 		stdout.Write(append(sc.Bytes(), '\n'))
 	}
 	if ctx.Err() != nil {
 		return 0 // Argos stopped it
 	}
+	if !exited {
+		// The node never said llama-server exited: the node itself stopped or
+		// the network dropped. Argos does not count this as the model crashing
+		// (router/crash.go), so the model can start on another machine.
+		fmt.Fprintf(os.Stderr, "argos-node run: lost node %s: it stopped answering while the model ran\n", node)
+		return 1
+	}
 	fmt.Fprintf(os.Stderr, "argos-node run: the model on node %s stopped\n", node)
 	return 1
 }
+
+// exitedLine starts the node's last line when its llama-server exits.
+const exitedLine = "argos-node: llama-server exited:"
 
 // llamaFlags drops the program and any launcher words in front of the first
 // flag: "llama-server -m x" and "/app/bin/remote-llama rocm -m x" both run as

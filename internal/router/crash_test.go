@@ -100,3 +100,38 @@ func TestCrash_KeepsTheLastLinesItPrinted(t *testing.T) {
 	cr, _ = c.Get("n")
 	assert.Equal(t, "some odd last words", cr.Line, "no known error line: the last thing it said")
 }
+
+// A model on a node that went away did not crash: found in the hive lab,
+// where three node restarts blocked Qwen3 0.6B on every machine.
+func TestCrash_ALostNodeIsNotTheModelsCrash(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := newCrashWatch(func() time.Time { return now }, nil)
+	for _, last := range []string{
+		"argos-node run: lost node pc2: it stopped answering while the model ran",
+		`argos-node run: cannot reach node pc2 at http://10.0.0.6:8089: connection refused`,
+		`argos-node run: node "pc2" is not connected to Argos right now (no ARGOS_NODE_URL)`,
+		"argos-node run: lost node pc2: it stopped answering while the model ran",
+	} {
+		c.State("m", "stopped", "starting")
+		c.line("m", []byte("argos-node run: running on node pc2 (GPU 0)"))
+		c.line("m", []byte(last))
+		c.State("m", "starting", "ready")
+		c.State("m", "ready", "stopped")
+		now = now.Add(time.Minute)
+	}
+	cr, ok := c.Get("m")
+	require.True(t, ok, "still shown")
+	assert.Contains(t, cr.Line, "lost node pc2")
+	_, blocked := c.Blocked("m")
+	assert.False(t, blocked, "four lost nodes are not four crashes")
+
+	// the model itself dying on the node still counts
+	for i := 0; i < 3; i++ {
+		c.State("m", "stopped", "starting")
+		c.line("m", []byte("argos-node: llama-server exited: exit status 1"))
+		c.line("m", []byte("argos-node run: the model on node pc2 stopped"))
+		c.State("m", "starting", "stopped")
+	}
+	_, blocked = c.Blocked("m")
+	assert.True(t, blocked)
+}
