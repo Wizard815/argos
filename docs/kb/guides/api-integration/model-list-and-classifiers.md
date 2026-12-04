@@ -1,10 +1,10 @@
 ---
 title: What apps see in the model list, and calling classifiers
-summary: Apps see your profiles by their own names, not the base models on disk; how to show one anyway, and how to call a decision model at /v1/systemone.
+summary: Apps see your profiles by their own names, not base models; grouping them by server and family as folders; showing a base model anyway; calling a decision model at /v1/systemone.
 category: guides
-tags: [models, v1-models, profiles, aliases, classifier, decision, systemone, openjev]
+tags: [models, v1-models, profiles, aliases, groups, folders, servers, classifier, decision, systemone, openjev]
 config_keys: [modelTogglesFile]
-updated: 2026-11-25
+updated: 2026-12-04
 ---
 
 # What apps see in the model list
@@ -46,15 +46,47 @@ break an app that saved the other one. A proxy in front of Argos such as
 LiteLLM keeps its copy of the list for a few minutes: restart it to see a
 change at once.
 
-## Grouped by family
+## Grouped by server and family
 
-The list apps get is sorted by family (Qwen, Gemma, GLM, gpt-oss...), local
-models first and each cloud provider after them, and `owned_by` holds the
-family or the provider. Tick **family/ in front (qwen/...)** under What apps
-see and each local name starts with its family, `qwen/qwen3.8-27b-uncen-mtp-2chat-512k`:
-Open WebUI, Cline and LiteLLM-style pickers show a group per prefix. The name
-without the prefix keeps working, so a saved app setting does not break.
-`?all=1` is the engine's own list, unsorted.
+OpenAI's `/v1/models` is a flat list. Each row has `id`, `object`, `created`
+and `owned_by`, and the spec has no field for folders, so apps cannot show
+"llamacpp-rocm → gemma → my profile" from it on their own. Argos gives the
+grouping two ways:
+
+- Every row carries `meta.argos.server` (llamacpp-rocm, llamacpp-cuda,
+  bonsai-rocm, vllm...), `meta.argos.family` (qwen, gemma...) and
+  `meta.argos.group` (`server/family`). A profile also carries
+  `meta.argos.base_model` and `meta.argos.profile`, and its `name` is the
+  profile's own name. The list is sorted by server, family, then name, with
+  cloud providers last. `owned_by` is the family.
+- The names can carry the grouping, because pickers group by the parts before
+  a `/`. Models → Library → What apps see has three choices:
+
+| choice | a profile is listed as |
+| --- | --- |
+| plain names (default) | `chat` |
+| family/ in front | `gemma/chat` (Open WebUI, Cline, LiteLLM group by the first part) |
+| server/family/model/profile | `llamacpp-rocm/gemma/gemma-4-e4b/chat` |
+
+With the last choice Odysseus shows server, family and model as folders and
+the profile's name as the row, and Hermes Studio shows
+`llamacpp-rocm › gemma › gemma-4-e4b` above the profiles. A model with no
+profile is `server/family/model`. Every older name keeps working: Argos takes
+the folders off before the engine sees the request.
+
+The server is read from the model's command:
+
+| command starts with | server |
+| --- | --- |
+| `docker-llama rocm` / `remote-llama cuda` | `llamacpp-rocm` / `llamacpp-cuda` |
+| `remote-llama rocm_srv3` (a server on Servers) | `llamacpp-rocm-<its name>` |
+| `llama-server` | `llamacpp-local` (or `llamacpp-rocm` when its path says rocm) |
+| a path with `bonsai` in it | `bonsai-rocm` (`bonsai` with no GPU in the path) |
+| anything else | its program name (`vllm`, `sglang`, `whisper`...) |
+
+Rename any of them under **server names** next to the choice, for example
+`llamacpp-custom` → `bonsai-rocm`. `?all=1` is the engine's own list,
+unsorted and unchanged.
 
 ## Showing a base model anyway
 
@@ -68,6 +100,12 @@ modes, so it survives a restart. **Hide the base model from apps** undoes it.
   profile (Models → Prefab → save), give it a default, or show the base model.
 - **An old app setting still uses the long id.** It keeps working; the label
   is only an extra name.
+- **Apps see base models and `model--profile` names.** What apps see is set
+  to show every model or full names, or the base models were shown by hand
+  (⋯ menu). A profile label that two models share also keeps its full id;
+  the server/family/model/profile names avoid that.
+- **A GPU node does not get a folder of its own.** The pool picks a node when
+  the model loads, so the list cannot know it ahead of time.
 - **The engine's own page or the builder shows everything.** That is
   expected: they ask from inside the container (or with `?all=1`).
 

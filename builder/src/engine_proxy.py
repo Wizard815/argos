@@ -689,8 +689,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), key["rules"], groups)]
                 if arules and arules.get("models"):
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), arules, groups)]
-                prefix = bool(store.get_settings().get(model_groups.PREFIX_KEY)) if store is not None else False
-                listing["data"] = model_groups.arrange(rows, pnames, prefix)
+                listing["data"] = model_groups.arrange_for(store, rows, pnames)
                 data = json.dumps(listing).encode()
             except (ValueError, AttributeError):
                 pass

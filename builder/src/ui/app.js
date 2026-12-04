@@ -3094,7 +3094,7 @@ async function loadLibrary() {
   try { ML.groups = (await api("GET", "/api/library/groups")).groups; } catch (e) { /* groups are optional */ }
   try { ML.listed = new Set((await api("GET", "/api/library/listed")).listed); } catch (e) { ML.listed = new Set(); }
   try { ML.publicList = await api("GET", "/api/library/public-list"); } catch (e) { ML.publicList = null; }
-  try { ML.familyPrefix = (await api("GET", "/api/library/family-prefix")).on; } catch (e) { ML.familyPrefix = false; }
+  try { ML.listNames = await api("GET", "/api/library/list-names"); } catch (e) { ML.listNames = null; }
   renderPublicList();
   $("#navModels").textContent = S.library.models.length || "";
   fillProfileSelect();
@@ -3119,14 +3119,31 @@ function renderPublicList() {
       "How a profile is named in the list apps get. Either name works when an app calls it."),
     pick("bases", [["profiles", "only profiles (hide models)"], ["unprofiled", "profiles, plus models with no profile"], ["all", "profiles and every model"]],
       "Which base models apps see. Models without a profile shown here can also be called. A single model can also be shown from its ⋯ menu."),
-    (() => {
-      const box = h("input", { type: "checkbox", checked: !!ML.familyPrefix });
-      box.addEventListener("change", async () => {
-        try { ML.familyPrefix = (await api("PUT", "/api/library/family-prefix", { on: box.checked })).on; toast(box.checked ? "Names now start with their family, e.g. qwen/… (the plain name still works)." : "Plain names again.", "ok"); }
-        catch (e) { box.checked = !box.checked; fail(e); }
+    listNamesPicker());
+}
+// how names in /v1/models carry their grouping: plain, family/name, or server/family/model/profile (a tree)
+function listNamesPicker() {
+  const L = ML.listNames;
+  if (!L) return null;
+  const sel = h("select", { "aria-label": "Grouping in names", title: "OpenAI's /v1/models list is flat: there is no field for folders. Apps group by the parts before a /, so the grouping goes in the name. The plain name still works either way." },
+    [["plain", "plain names"], ["family", "family/ in front (qwen/…)"], ["tree", "server/family/model/profile (folders)"]].map(([v, l]) => h("option", { value: v, selected: L.mode === v }, l)));
+  sel.addEventListener("change", async () => {
+    try { ML.listNames = { ...L, ...(await api("PUT", "/api/library/list-names", { mode: sel.value })) }; renderPublicList();
+      toast(sel.value === "tree" ? "Names are now folders: llamacpp-rocm/gemma/<model>/<profile>. Odysseus shows them as folders; the old names still work." : "Saved. The old names still work.", "ok"); }
+    catch (e) { fail(e); }
+  });
+  const rename = L.mode === "plain" || !(L.found || []).length ? null : h("details", { class: "inline" },
+    h("summary", { class: "hint" }, "server names"),
+    ...(L.found || []).map((name) => {
+      const input = h("input", { type: "text", value: (L.servers || {})[name] || "", placeholder: name, "aria-label": `Name apps see for ${name}`, style: "width:14em" });
+      input.addEventListener("change", async () => {
+        const servers = { ...(L.servers || {}), [name]: input.value.trim() };
+        try { ML.listNames = { ...L, ...(await api("PUT", "/api/library/list-names", { servers })) }; toast("Saved.", "ok"); renderPublicList(); }
+        catch (e) { fail(e); }
       });
-      return h("label", { class: "check", title: "Open WebUI, Cline and LiteLLM-style pickers group models by the part before the /. The list is always sorted by family, with cloud models last, either way." }, box, "family/ in front (qwen/…)");
-    })());
+      return h("label", { class: "mono-sm", style: "display:block" }, `${name} → `, input);
+    }));
+  return h("span", {}, sel, rename);
 }
 async function editModel(m) {
   if (!(await leaveOk())) return;

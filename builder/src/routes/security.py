@@ -536,5 +536,57 @@ def family_prefix_set():
     from ..model_groups import PREFIX_KEY
     on = bool(body().get("on"))
     current_app.extensions["pb"].store.set_setting(PREFIX_KEY, on)
+    from ..model_groups import MODE_KEY
+    current_app.extensions["pb"].store.set_setting(MODE_KEY, "family" if on else "plain")
     current_app.extensions["pb"].event("settings", "apps' model list: family in front of names " + ("on" if on else "off"))
     return ok(on=on)
+
+
+@bp.get("/api/library/list-names")
+def list_names_get():
+    """How names in the list apps see carry their grouping, the server names, and the servers found now."""
+    from .. import model_groups
+    from ..integrations import engine_api
+    store = current_app.extensions["pb"].store
+    settings = store.get_settings()
+    names = settings.get(model_groups.SERVER_NAMES_KEY)
+    names = names if isinstance(names, dict) else {}
+    found: list[str] = []
+    url = current_app.extensions["pb"].settings.get("integrations").get("engine_url")
+    if url:
+        try:
+            rows = (engine_api._get(url.rstrip("/") + "/v1/models", 3.0) or {}).get("data") or []
+            found = sorted({model_groups.server_of(r) for r in rows if isinstance(r, dict)})
+        except Exception:  # noqa: BLE001 - the list of servers is a help, not the point
+            found = []
+    return ok(mode=model_groups.mode_of(settings), servers=names, found=found)
+
+
+@bp.put("/api/library/list-names")
+def list_names_set():
+    """Body: {mode: plain|family|tree, servers: {found name: name apps see}}. Either may be left out."""
+    if not _may_change():
+        return err("log in to change this", 401)
+    from .. import model_groups
+    store = current_app.extensions["pb"].store
+    d = body()
+    mode = d.get("mode")
+    if mode is not None:
+        if mode not in model_groups.MODES:
+            return err("mode is plain, family or tree")
+        store.set_setting(model_groups.MODE_KEY, mode)
+        store.set_setting(model_groups.PREFIX_KEY, mode == "family")
+    servers = d.get("servers")
+    if servers is not None:
+        if not isinstance(servers, dict) or len(servers) > 100:
+            return err("servers is an object of found name -> name")
+        clean = {}
+        for k, v in servers.items():
+            k, v = model_groups._slug(k), model_groups._slug(v) if str(v or "").strip() else ""
+            if k and v and v != k:
+                clean[k] = v
+        store.set_setting(model_groups.SERVER_NAMES_KEY, clean)
+    settings = store.get_settings()
+    current_app.extensions["pb"].event("settings", f"apps' model list: names {model_groups.mode_of(settings)}")
+    names = settings.get(model_groups.SERVER_NAMES_KEY)
+    return ok(mode=model_groups.mode_of(settings), servers=names if isinstance(names, dict) else {})

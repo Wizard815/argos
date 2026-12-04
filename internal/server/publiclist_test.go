@@ -207,3 +207,36 @@ func TestPublicList_UpstreamTakesTheShortName(t *testing.T) {
 		t.Fatalf("status=%d %s (path %q)", w.Code, w.Body.String(), path)
 	}
 }
+
+func TestPublicList_ProfilesCarryTheirModelAndLabel(t *testing.T) {
+	s, _ := publicListServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("X-Forwarded-For", "192.168.20.7")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	var out struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Meta struct {
+				Argos map[string]any `json:"argos"`
+			} `json:"meta"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, d := range out.Data {
+		if d.ID != "gemma-3-12b--fast" {
+			continue
+		}
+		found = true
+		if d.Name != "fast" || d.Meta.Argos["base_model"] != "gemma-3-12b" || d.Meta.Argos["profile"] != "fast" {
+			t.Fatalf("profile row = name %q meta %v, want name fast, base gemma-3-12b, profile fast", d.Name, d.Meta.Argos)
+		}
+	}
+	if !found {
+		t.Fatal("gemma-3-12b--fast not listed")
+	}
+}

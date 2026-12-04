@@ -250,6 +250,18 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			}
 			name = fmt.Sprintf("%s (default: %s)", name, strings.TrimPrefix(target, id+"--"))
 		}
+		// a profile <base>--<label>: say which model and which profile it is,
+		// so a client can group profiles under their model and show the
+		// profile's own name; an outside client gets that name alone
+		if base, label, ok := strings.Cut(id, "--"); ok && label != "" && !isGeneratedCopy(id) {
+			if _, known := s.cfg.Models[base]; known {
+				internalMetadata["base_model"] = base
+				internalMetadata["profile"] = label
+				if outside {
+					name = label
+				}
+			}
+		}
 		listedAs := id
 		if outside {
 			if listedAs = publicName(id, short, names); listedAs != id {

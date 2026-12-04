@@ -383,3 +383,24 @@ def test_Gateway_family_prefix_is_optional_and_both_names_work(gw):
 def test_Gateway_upstream_takes_the_family_prefix_off(gw):
     c = gw.test_client()
     assert c.get("/upstream/gemma/gemma--big/health").status_code == c.get("/upstream/gemma--big/health").status_code
+
+
+def test_Gateway_tree_names_group_by_server_and_family_and_both_names_work(gw):
+    c = gw.test_client()
+    r = c.put("/api/library/list-names", json={"mode": "tree"}).get_json()
+    assert r["mode"] == "tree"
+    rows = c.get("/v1/models").get_json()["data"]
+    ids = [m["id"] for m in rows]
+    assert "argos/gemma/gemma--big" in ids and "argos/other/fast" in ids, ids
+    big = next(m for m in rows if m["id"] == "argos/gemma/gemma--big")
+    assert big["meta"]["argos"]["group"] == "argos/gemma" and big["meta"]["argos"]["model_id"] == "gemma--big"
+    c.post("/v1/chat/completions", json={"model": "argos/gemma/gemma--big", "messages": []}).get_data()
+    assert CALLS[-1]["model"] == "gemma--big", "the folders are taken off before the engine"
+    c.post("/v1/chat/completions", json={"model": "argos/gemma/gemma/big", "messages": []}).get_data()
+    assert CALLS[-1]["model"] == "gemma--big", "server/family/model/profile is model--profile"
+    assert c.put("/api/library/list-names", json={"servers": {"argos": "Llama CPP rocm"}}).get_json()["servers"] == {"argos": "llama-cpp-rocm"}
+    assert "llama-cpp-rocm/other/fast" in [m["id"] for m in c.get("/v1/models").get_json()["data"]]
+    assert c.get("/api/library/family-prefix").get_json()["on"] is False
+    assert c.put("/api/library/list-names", json={"mode": "x"}).status_code == 400
+    c.put("/api/library/list-names", json={"mode": "plain"})
+    assert "fast" in [m["id"] for m in c.get("/v1/models").get_json()["data"]]
