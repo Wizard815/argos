@@ -4,7 +4,7 @@ summary: Use logs, metrics, captures and the Activity view to diagnose requests 
 category: guides
 tags: [operations, logs, metrics, activity, captures]
 config_keys: [logLevel, logToStdout, metricsMaxInMemory, captureBuffer, store.path, store.captures.enabled, store.captures.maxRows, store.captures.skipEmbeddings]
-updated: 2026-11-29
+updated: 2026-12-06
 ---
 
 # Observability, storage and Activity
@@ -78,3 +78,22 @@ written, so Activity and the token counts do not change.
 On Postgres, deleting rows does not give the disk back. After turning this on,
 `VACUUM FULL captures;` rewrites the table at its new size. It locks the table
 while it runs, so captures wait until it finishes.
+
+## GPU history in the Builder's Usage view
+
+The Builder (Settings → Telemetry) keeps two kinds of GPU history:
+
+- **Raw readings**, every few seconds, for `keep_minutes` (default 120). The
+  short ranges (30s to 1h) and anything up to that window draw from these.
+- **Hourly summaries** (average and peak busy, memory, heat, power per card),
+  written every hour and kept for `hourly_days` (default 365, 0 = forever).
+  The 24h, 7d, 30d, 90d and 1y ranges draw from these, plus the current hour
+  from the raw readings. That is 24 rows a day per card, so a year is small.
+
+Before 2026-12-06 the hourly summaries were never written, so long ranges and
+the Assistant's "GPU over the last week" were empty. History starts filling
+from the first hour after updating; older hours can't be recovered.
+
+Inventory → Loads shows 100 loads at a time, newest first. Pick From/To dates
+to look at a period, and "Load older loads" to page back. The CSV export uses
+the same filters (up to 5000 rows).

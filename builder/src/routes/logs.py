@@ -37,8 +37,17 @@ def gpu_series():
     # the page keeps what it has and asks only for what is newer, in buckets of its choosing
     if request.args.get("since"):
         since = max(since, request.args.get("since", type=float) or since)
-    bucket = max(1, min(request.args.get("bucket", bucket, type=int), 3600))
-    rows, source = c.store.gpu_series(since, bucket), "raw"
+    bucket = max(1, min(request.args.get("bucket", bucket, type=int), 86400))
+    keep_s = int(c.settings.get("telemetry").get("keep_minutes") or 120) * 60
+    if span > keep_s:
+        # past the raw readings: the hourly summaries, then this hour so far from the raw ones
+        bucket = max(bucket, 3600)
+        hour = int(time.time() // 3600) * 3600
+        rows = [r for r in c.store.gpu_rollup_series(since, bucket) if r["t"] < hour]
+        rows += [{**r, "t": hour} for r in c.store.gpu_series(hour, 3600)]
+        source = "hourly"
+    else:
+        rows, source = c.store.gpu_series(since, bucket), "raw"
     cpu_models = []  # what runs on the CPU now: Usage shows the CPU while there is any
     url = c.settings.get("integrations")["engine_url"]
     if url:

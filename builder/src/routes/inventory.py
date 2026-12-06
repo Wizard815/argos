@@ -103,11 +103,27 @@ def inventory_get():
               last_refresh=last, open_sessions=c.store.count_sessions(open_only=True))
 
 
-def _sessions():
+def _day(value, end=False):
+    """A date (YYYY-MM-DD, local time) or epoch seconds; an end date covers that whole day."""
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    t = time.mktime(time.strptime(value, "%Y-%m-%d"))
+    return t + 86400 if end else t
+
+
+def _sessions(limit=500):
+    """Loads in the asked range: ``from``/``to`` dates win over ``days``; ``before`` pages back."""
     a = request.args
-    since = time.time() - a.get("days", 30, type=float) * 86400
+    since = _day(a.get("from")) or time.time() - a.get("days", 30, type=float) * 86400
+    until = _day(a.get("to"), end=True)
+    cursor = a.get("before", type=float)
+    ends = [x for x in (until, cursor) if x]
     rows = ctx().store.list_sessions(model=a.get("model") or None, since=since,
-                                     limit=max(1, min(a.get("limit", 500, type=int), 5000)))
+                                     before=min(ends) if ends else None, limit=limit)
     return ctx().inventory.session_stats(rows)
 
 
@@ -157,18 +173,29 @@ def similar_models(model_id):
 
 @bp.get("/api/inventory/sessions")
 def sessions_get():
-    return ok(sessions=_sessions())
+    """One page of loads (``limit``, default 100). ``more`` says an older page exists: ask again with
+    ``before`` set to the last row's started_at."""
+    try:
+        limit = max(1, min(request.args.get("limit", 100, type=int), 1000))
+        rows = _sessions(limit + 1)
+    except ValueError:
+        return err("from and to are dates like 2026-12-06")
+    return ok(sessions=rows[:limit], more=len(rows) > limit)
 
 
 @bp.get("/api/inventory/sessions.csv")
 def sessions_csv():
     """One row per load, ready for a spreadsheet."""
+    try:
+        rows = _sessions(max(1, min(request.args.get("limit", 5000, type=int), 5000)))
+    except ValueError:
+        return err("from and to are dates like 2026-12-06")
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["started", "ended", "duration_s", "model", "gpus", "vram_gib_planned", "vram_gib_measured", "quant", "arch", "ctx",
                 "cache_k", "cache_v", "split_mode", "spec_type", "load_mode", "parallel", "gpu_util_avg", "gpu_vram_peak_gib",
                 "requests", "tokens_per_second_avg", "command"])
-    for s in _sessions():
+    for s in rows:
         gs = s["gpu_stats"]
         w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(s["started_at"])),
                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(s["ended_at"])) if s["ended_at"] else "",

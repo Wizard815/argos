@@ -211,6 +211,23 @@ def test_sessions_csv(app, client):
     assert lines[0].startswith("started,ended,duration_s,model,gpus") and "turbov3" in lines[1] and ",a," in lines[1]
 
 
+def test_loads_page_back_and_filter_by_date(app, client):
+    c = app.extensions["pb"]
+    day = time.mktime(time.strptime("2026-11-10", "%Y-%m-%d"))
+    for i in range(5):  # one closed load a day, 10 to 14 November
+        sid = c.store.open_session({"model_id": f"m{i}", "started_at": day + i * 86400 + 3600, "last_seen": day, "gpus": ["0"]})
+        c.store.update_session(sid, ended_at=day + i * 86400 + 7200, open=0)
+    r = client.get("/api/inventory/sessions?days=3650&limit=2").get_json()
+    assert [s["model_id"] for s in r["sessions"]] == ["m4", "m3"] and r["more"]
+    r = client.get(f"/api/inventory/sessions?days=3650&limit=2&before={r['sessions'][-1]['started_at']}").get_json()
+    assert [s["model_id"] for s in r["sessions"]] == ["m2", "m1"] and r["more"]
+    r = client.get("/api/inventory/sessions?from=2026-11-11&to=2026-11-12").get_json()
+    assert [s["model_id"] for s in r["sessions"]] == ["m2", "m1"] and not r["more"], "to covers that whole day"
+    assert client.get("/api/inventory/sessions?from=11/11/2026").status_code == 400
+    csv_text = client.get("/api/inventory/sessions.csv?from=2026-11-13").get_data(as_text=True)
+    assert ",m4," in csv_text and ",m3," in csv_text and ",m2," not in csv_text
+
+
 # ----- refresh --------------------------------------------------------------------------------
 def make_gguf(app, name, ftype=None, arch="llama", size=1000):
     path = os.path.join(app.config["MODELS_DIR"], f"{name}.gguf")

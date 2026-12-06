@@ -82,7 +82,9 @@ NEEDS_BIG = re.compile(
     r"\b(why|when did|what happened|last (time|week|month|night)|yesterday|history|historical|earlier|before|remember|ever|"
     r"recommend|suggest|should i|advice|best (settings?|profile|config|way)|compare|comparison|versus|vs\.?|difference|"
     r"explain|how (do|can|should|would) i|tune|tuning|optimi[sz]e|improve|similar|trend|over time|"
-    r"(will|would|does|can) (it|this|that) fit|make (it|this) fit|so (it|that it) fits|less vram|use less)\b", re.I)
+    r"(will|would|does|can) (it|this|that) fit|make (it|this) fit|so (it|that it) fits|less vram|use less|"
+    r"(does not|doesn't|won't|will not|did not|didn't) (start|load|run)|fails? to (start|load)|"
+    r"invalid argument|exiting due to|out of memory|exceeds|request failed|faster)\b", re.I)
 
 _NUM_UNIT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(t/s|tokens? per second|tok/s|GiB|GB|MiB|MB|%|°C|W\b)", re.I)
 _UNIT_KIND = {"t/s": "speed", "tokens per second": "speed", "token per second": "speed", "tok/s": "speed",
@@ -131,6 +133,7 @@ ESCALATE_RE = re.compile(r"^\s*ESCALATE\s*[.!]?\s*$", re.MULTILINE | re.IGNORECA
 # answer is free text and this one ends up in a command line: a model that writes
 # "ACTION set $(curl ...) x" must not produce a button.
 ACTION_EDIT_RE = re.compile(r"ACTION\s+(set|unset|describe)\s+(\S+)(?:\s+(.*))?\s*$", re.IGNORECASE)
+BARE_FLAG_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)+$")  # ctx-size, gpu-layer: a flag name with no dashes in front
 FLAG_NAME_RE = re.compile(r"^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{1,127}$")  # an environment variable, upper case as they are written
 ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@-]{0,200}$")  # what may follow it: no quotes, spaces or $()
@@ -148,6 +151,70 @@ def _known_spelling(flag: str) -> str:
         if other in _SPELLING:
             return other
     return flag
+
+
+_QUANT_CACHE = re.compile(r"^(q\d|iq\d|turbo)", re.I)
+
+
+def builder_checks(command: str, cpus: Optional[int] = None) -> list[str]:
+    """Mistakes in a launch command found in code, before any model reads it: a misspelled flag, a quantized V
+    cache with flash attention off, the context each slot really gets, one thread, tiny batches. A small model
+    tested on a broken profile proposed removing the wrong flags until it was told these (2026-12-06)."""
+    import difflib
+    import os
+    from .command import FLAGS, _SPELLING, canonical, parse_command
+    try:
+        cmd = parse_command(command)
+    except ValueError as exc:
+        return [f"BUILDER CHECK: the command does not parse: {exc}"] if command.strip() else []
+    from .flaglib import _ROWS
+    known = set(FLAGS) | {r[0] for r in _ROWS}
+    spellings = sorted(_SPELLING) + [f"--{n}" for n in known]
+    out = []
+    for a in cmd.args:
+        if not a.flag or canonical(a.flag) in known:
+            continue
+        near = difflib.get_close_matches(a.flag, spellings, n=1, cutoff=0.85)
+        if near:
+            name = canonical(near[0])
+            short = [x for x in FLAGS.get(name, ((),))[0] if not x.startswith("--")]
+            good = short[0] if short else near[0]
+            out.append(f"{a.flag} is not a llama-server flag; it looks like a misspelling of {near[0]}"
+                       + (f" ({short[0]})" if short else "") + ". llama-server stops with 'invalid argument' on it. "
+                       + f"Fix: ACTION unset {a.flag}" + (f" and ACTION set {good} {a.value}" if a.value else f" and ACTION set {good}"))
+    fa = (cmd.get("flash-attn") or "").lower()
+    v = cmd.get("cache-type-v") or ""
+    if v and _QUANT_CACHE.match(v) and fa in ("off", "0", "false", "disabled"):
+        out.append(f"--cache-type-v {v} with --flash-attn off: a quantized V cache needs flash attention, so the model "
+                   "fails to create its context. Fix: ACTION set --flash-attn on")
+    try:
+        ctx, par = int(cmd.get("ctx-size") or 0), int(cmd.get("parallel") or 0)
+    except ValueError:
+        ctx = par = 0
+    if ctx and par > 1 and not cmd.has("kv-unified"):
+        out.append(f"-c {ctx} with -np {par}: each of the {par} slots gets {ctx // par} tokens, and one request can use "
+                   f"at most that, however much -c is raised. For one long request: ACTION set -np 1, then -c is the "
+                   f"most one request can use.")
+    if ctx and ctx < 2048 and not cmd.has("embedding") and not cmd.has("reranking"):
+        out.append(f"-c {ctx} is very small: a request and its answer must both fit in it, and most chats need "
+                   "4096 tokens or more. Fix: ACTION set -c 8192")
+    cpus = cpus or os.cpu_count() or 0
+    try:
+        threads = int(cmd.get("threads") or 0)
+    except ValueError:
+        threads = 0
+    if threads and cpus and threads < max(2, cpus // 2):
+        out.append(f"-t {threads}: llama-server uses {threads} of the {cpus} CPU threads here for what runs on the CPU; "
+                   "leave it out to use them all. Fix: ACTION unset -t")
+    for name, flag, default in (("batch-size", "-b", 2048), ("ubatch-size", "-ub", 512)):
+        try:
+            n = int(cmd.get(name) or 0)
+        except ValueError:
+            n = 0
+        if n and n < 128:
+            out.append(f"{flag} {n}: prompts are read {n} tokens at a time, which makes reading a prompt slow "
+                       f"(default {flag} {default}). Fix: ACTION unset {flag}")
+    return ["BUILDER CHECKS (found in code, trust these):"] + [f"- {x}" for x in out] if out else []
 
 
 def _builder_line(builder: dict) -> str:
@@ -248,6 +315,7 @@ class Assistant:
         if getattr(self, "_builder", None):
             lines.append("BUILDER (open in the Builder view right now): " + _builder_line(self._builder))
             lines += self._builder_fit_lines(str(self._builder.get("command") or ""))
+            lines += builder_checks(str(self._builder.get("command") or ""))
         lines += self._flags_page_lines(question)
         latest = self.store.gpu_latest()
         if latest and now - latest[0]["ts"] < 600:
@@ -455,11 +523,15 @@ class Assistant:
         known = self._actionable_ids()
         actions: list[dict] = []
         kept: list[str] = []
-        for line in (answer or "").splitlines():
+        # a small model writes "… ACTION set -c 2048 ACTION set -np 2" on one line: one action per line again
+        answer = re.sub(r"[ \t]+(?=ACTION\s+(?:set|unset|describe|load|unload|keep)\s)", "\n", answer or "")
+        for line in answer.splitlines():
             m = ACTION_RE.match(line.strip())
             if not m:
                 edit = ACTION_EDIT_RE.match(line.strip())
                 name = edit.group(2) if edit else ""
+                if edit and edit.group(1).lower() in ("set", "unset") and BARE_FLAG_RE.match(name):
+                    name = "--" + name  # "ACTION unset gpu-layer": the right fix, written without its dashes
                 verb = edit.group(1).lower() if edit else ""
                 value = (edit.group(3) or "").strip() if edit else ""
                 is_env = bool(ENV_NAME_RE.match(name))
@@ -468,6 +540,8 @@ class Assistant:
                         or verb == "set" and (not is_env or ENV_VALUE_RE.match(value))):
                     if not is_env:
                         name = _known_spelling(name)
+                        if verb == "set" and self._unchanged(name, value):
+                            continue  # a flag restated with the value it has: not a change, not a button
                     actions.append({"verb": verb, "flag": name, "value": value, "kind": "env" if is_env else "flag", "model": ""})
                     continue
                 kept.append(line)
@@ -481,6 +555,18 @@ class Assistant:
                 action["on"] = (on or "on").lower() != "off"
             actions.append(action)
         return "\n".join(kept).strip(), actions
+
+    def _unchanged(self, flag: str, value: str) -> bool:
+        """The Builder's command already has this flag with this value."""
+        command = str((getattr(self, "_builder", None) or {}).get("command") or "")
+        if not command:
+            return False
+        try:
+            from .command import parse_command
+            have = parse_command(command).get(flag)
+        except ValueError:
+            return False
+        return have is not None and (have or "") == (value or "")
 
     def related(self, question: str, vectors: bool = True, k: Optional[int] = None) -> list[str]:
         """The records from memory closest to the question, by meaning and by words. ``vectors`` False: by words

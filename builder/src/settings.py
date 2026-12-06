@@ -168,7 +168,9 @@ def env_defaults(cfg: dict) -> dict:
         "telemetry": {
             "enabled": bool(cfg.get("TELEMETRY", True)),
             "interval_s": 2,  # seconds between GPU readings: two hours of them is a few thousand rows
-            "keep_minutes": 120,  # GPU and CPU readings older than this are deleted (Usage shows at most this)
+            "keep_minutes": 120,  # raw GPU and CPU readings older than this are deleted (Usage's 30s to 1h)
+            # hourly GPU summaries (average and peak per card) are kept this many days; 0 = forever (Usage's 24h to 1y)
+            "hourly_days": 365,
             # request history: Inventory, the model pages, Benchmarks' live speeds and the memory read it over months
             "request_days": 180,
             "source": "auto",  # auto | engine | local | off

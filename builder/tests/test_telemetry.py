@@ -102,8 +102,9 @@ def test_collector_stores_samples_activity_and_rollups(tmp_path):
     assert stats["qwen3.6-35b"]["requests"] == 4 and stats["qwen3.6-35b"]["errors"] == 1
     assert {r["gpu"] for r in store.gpu_latest()} == {0, 1}
     settings.values["telemetry"]["keep_minutes"] = 120
-    col.tick(now=now + 3 * 3600)  # three hours on: everything before the last two is gone
-    assert all(r["t"] >= now + 3600 - 1 for r in store.gpu_series(0, 1)) and store.gpu_hourly(0) == []
+    col.tick(now=now + 3 * 3600)  # three hours on: raw readings before the last two are gone
+    assert all(r["t"] >= now + 3600 - 1 for r in store.gpu_series(0, 1))
+    assert {h["gpu"] for h in store.gpu_hourly(0)} == {0, 1}, "the hourly summaries stay: they are the long history"
     assert len(store.list_requests()) == 5, "request history outlives Usage's two hours: Inventory reads months of it"
     settings.values["telemetry"]["request_days"] = 1
     col.tick(now=now + 6 * 3600)
@@ -128,7 +129,20 @@ def test_old_gpu_readings_are_deleted(tmp_path):
     store.rollup_gpu(now=now)
     store.prune_gpu(now - 2 * 3600)
     assert [r["util"] for r in store.gpu_series(0, 1)] == [2]
-    assert all(h["hour"] >= now - 3 * 3600 for h in store.gpu_hourly(0)), "rollups older than the window go too"
+    assert store.gpu_hourly(0), "hourly summaries outlive the raw readings"
+    store.prune_gpu(now - 2 * 3600, hourly_before=now - 3600)
+    assert store.gpu_hourly(0) == [], "hourly_days is their limit"
+
+
+def test_gpu_series_beyond_raw_readings_uses_hourly_summaries(client, app):
+    store = app.extensions["pb"].store
+    now = time.time()
+    store.add_gpu_samples([{"ts": now - h * 3600, "gpu": 0, "name": "g", "util": 10.0 * h, "source": "t"}
+                           for h in range(3, 20)])
+    store.rollup_gpu(now=now, keep_raw_s=7200)
+    data = client.get("/api/gpu/series?range=24h").get_json()
+    assert data["source"] == "hourly"
+    assert len(data["rows"]) >= 10
 
 
 def test_log_routes(client, app):

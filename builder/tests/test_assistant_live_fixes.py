@@ -86,3 +86,38 @@ def test_the_memory_can_be_read_page_by_page(client, app):
     assert [x["key"] for x in r2["records"]] == ["2", "1"]
     only = client.get("/api/assistant/memory/records?source=event&q=CRASH").get_json()
     assert [x["key"] for x in only["records"]] == ["3"] and only["total"] == 1 and only["next_before"] is None
+
+
+def test_builder_checks_find_what_breaks_a_bad_profile():
+    """The demo's broken profile: every reason it fails or runs slow is found in code, each with its fix."""
+    from src.assistant import builder_checks
+    lines = builder_checks("llama-server -m x.gguf --gpu-layer 99 -c 512 -np 4 -t 1 -b 32 -ub 8 --flash-attn off "
+                           "--cache-type-k q4_0 --cache-type-v q4_0 --api-key k", cpus=4)
+    text = "\n".join(lines)
+    assert "ACTION unset --gpu-layer and ACTION set -ngl 99" in text
+    assert "needs flash attention" in text and "ACTION set --flash-attn on" in text
+    assert "each of the 4 slots gets 128 tokens" in text and "-c 512 is very small" in text
+    assert "ACTION unset -t" in text and "ACTION unset -b" in text and "ACTION unset -ub" in text
+    assert "--api-key" not in text, "a real flag Argos has no notes on is not called a misspelling"
+    assert builder_checks("llama-server -m x.gguf -ngl 99 -c 8192 --flash-attn on --cache-type-v q8_0", cpus=4) == []
+
+
+def test_flag_fixes_without_dashes_and_restated_flags(client, app):
+    a = app.extensions["pb"].assistant
+    a._builder = {"command": "llama-server -m x.gguf --gpu-layer 99 -c 512 --host 127.0.0.1"}
+    _, actions = a._actions("ACTION unset gpu-layer\nACTION set ctx-size 4096\nACTION set --host 127.0.0.1")
+    assert [(x["verb"], x["flag"], x["value"]) for x in actions] == [("unset", "--gpu-layer", ""), ("set", "--ctx-size", "4096")], \
+        "dashes added; a flag restated with the value it has is no button"
+    a._builder = None
+
+
+def test_a_profile_that_will_not_start_goes_to_the_bigger_model():
+    for q in ("This profile does not start. llama-server says: error: invalid argument: --gpu-layer",
+              "It starts now, but the request (1110 tokens) exceeds the available context size", "make it faster"):
+        assert NEEDS_BIG.search(q), q
+
+
+def test_actions_written_on_one_line_are_each_a_button(client, app):
+    a = app.extensions["pb"].assistant
+    text, actions = a._actions("Raise the context. ACTION set -c 2048 ACTION set -np 1")
+    assert text == "Raise the context." and [(x["flag"], x["value"]) for x in actions] == [("-c", "2048"), ("-np", "1")]

@@ -910,12 +910,16 @@ class Store:
         return {r["model_id"]: r["started_at"] for r in rows}  # the oldest start wins, as before
 
     def list_sessions(self, model: Optional[str] = None, since: Optional[float] = None,
-                      open_only: bool = False, limit: int = 500) -> list[dict]:
+                      open_only: bool = False, limit: int = 500, before: Optional[float] = None) -> list[dict]:
+        """Loads newest first. ``before`` keeps loads that started earlier than it (a date range's end, or
+        the next page: pass the last row's started_at)."""
         where, args = [], []
         if model:
             where.append("model_id=?"); args.append(model)
         if since:
             where.append("(started_at>=? OR ended_at IS NULL OR ended_at>=?)"); args += [since, since]
+        if before:
+            where.append("started_at<?"); args.append(before)
         if open_only:
             where.append("open=1")
         sql = "SELECT * FROM model_sessions" + (" WHERE " + " AND ".join(where) if where else "")
@@ -1180,12 +1184,14 @@ class Store:
         rows = self._q("SELECT * FROM cpu_samples ORDER BY ts DESC LIMIT 1")
         return rows[0] if rows else None
 
-    def prune_gpu(self, before: float) -> None:
-        """Delete every GPU (and CPU) reading older than ``before``: the raw samples and the hourly rollups."""
+    def prune_gpu(self, before: float, hourly_before: Optional[float] = None) -> None:
+        """Delete the raw GPU (and CPU) readings older than ``before``, and the hourly summaries older than
+        ``hourly_before`` (None keeps them). The summaries are 24 rows a day per card: they are the long history."""
         with self._lock:
             self._conn.execute("DELETE FROM gpu_samples WHERE ts < ?", (before,))
             self._conn.execute("DELETE FROM cpu_samples WHERE ts < ?", (before,))
-            self._conn.execute("DELETE FROM gpu_hourly WHERE hour < ?", (before - 3600,))
+            if hourly_before is not None:
+                self._conn.execute("DELETE FROM gpu_hourly WHERE hour < ?", (hourly_before,))
             self._conn.commit()
 
     def rollup_gpu(self, now: Optional[float] = None, keep_raw_s: float = 14 * 86400) -> None:

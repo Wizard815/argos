@@ -4002,9 +4002,24 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const sv = (tag, attrs = {}) => { const el = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
 // range -> [seconds, bucket seconds]. The page keeps the last hour in 2 s buckets and cuts every range from it,
 // so changing the range redraws at once instead of starting over.
-const RANGES = [["30s", "30s"], ["1m", "1m"], ["2m", "2m"], ["5m", "5m"], ["10m", "10m"], ["15m", "15m"], ["30m", "30m"], ["1h", "1h"]];
-const RANGE_SPAN = { "30s": [30, 2], "1m": [60, 2], "2m": [120, 2], "5m": [300, 4], "10m": [600, 6], "15m": [900, 10], "30m": [1800, 16], "1h": [3600, 30] };
-const SHORT_RANGES = new Set(RANGES.map(([v]) => v));
+const SHORT = [["30s", "30s"], ["1m", "1m"], ["2m", "2m"], ["5m", "5m"], ["10m", "10m"], ["15m", "15m"], ["30m", "30m"], ["1h", "1h"]];
+// past the hour: the hourly summaries the server keeps (Settings -> Telemetry -> hourly days), fetched on their own
+const LONG = [["24h", "24h"], ["7d", "7d"], ["30d", "30d"], ["90d", "90d"], ["1y", "1y"]];
+const RANGES = [...SHORT, ...LONG];
+const RANGE_SPAN = { "30s": [30, 2], "1m": [60, 2], "2m": [120, 2], "5m": [300, 4], "10m": [600, 6], "15m": [900, 10], "30m": [1800, 16], "1h": [3600, 30],
+  "24h": [86400, 3600], "7d": [7 * 86400, 3600], "30d": [30 * 86400, 3 * 3600], "90d": [90 * 86400, 86400], "1y": [365 * 86400, 86400] };
+const SHORT_RANGES = new Set(SHORT.map(([v]) => v));
+
+/** A long range from the server's hourly summaries; refreshed at most once a minute. */
+async function loadLongGpu(force = false) {
+  const r = G.range;
+  if (SHORT_RANGES.has(r) || (!force && G.long && G.long.range === r && Date.now() - G.long.at < 60000)) return;
+  try {
+    const d = await api("GET", `/api/gpu/series?range=${r}`);
+    G.long = { range: r, at: Date.now(), rows: d.rows, bucket: d.bucket, source: d.source };
+    if (G.range === r) { G.data = gpuView(); renderGpu(); }
+  } catch (e) { fail(e); }
+}
 const BUF_SPAN = 3600, BUF_BUCKET = 2;
 const G = { range: (() => { try { const r = localStorage.getItem("gpuRange"); return RANGE_SPAN[r] ? r : "30s"; } catch (e) { return "30s"; } })(),
   data: null, buf: [], meta: null };
@@ -4012,6 +4027,9 @@ const G = { range: (() => { try { const r = localStorage.getItem("gpuRange"); re
 /** The kept readings cut to the selected range, averaged into its buckets. */
 function gpuView() {
   if (!G.meta) return null;
+  if (!SHORT_RANGES.has(G.range)) {  // the server already bucketed it
+    return G.long && G.long.range === G.range ? { ...G.meta, rows: G.long.rows, cpu: [], bucket: G.long.bucket, source: G.long.source } : null;
+  }
   const [span, bucket] = RANGE_SPAN[G.range];
   const end = Math.max(serverNow(), ...G.buf.slice(-1).map((r) => r.t)), since = end - span;
   const groups = new Map();
@@ -4136,10 +4154,13 @@ function renderGpu() {
     G.range = v;
     try { localStorage.setItem("gpuRange", v); } catch (e) { /* private window */ }
     G.data = gpuView(); renderGpu();  // from what is already here: nothing reloads
+    loadLongGpu(true);  // a long range: from the hourly summaries
   } }, l)));
   if (!d) return;
   const every = S.settings?.telemetry?.interval_s;
-  $("#gSource").textContent = (d.rows.length
+  const days = S.settings?.telemetry?.hourly_days;
+  $("#gSource").textContent = !SHORT_RANGES.has(G.range) ? (d.rows.length
+    ? `hourly summaries (average, and peak in the table) · kept ${days ? `${num(days, 0)} days` : "for good"} (Settings → Telemetry)` : "") : (d.rows.length
     ? `${d.bucket}s buckets · source: ${d.collector.source || "stored"} · the last ${num((S.settings?.telemetry?.keep_minutes || 120) / 60, 0)} h are kept`
     : "") + (usageLive() ? " · live: read every second while this page is open"
       : (every > 5 ? ` · readings come every ${every}s; turn on Live, or set Settings → Telemetry → Every to 2 s` : "")
@@ -4215,6 +4236,7 @@ async function loadGpu() {
       G.meta = { latest: d.latest, collector: d.collector, cpu_models: d.cpu_models || [], cpu_latest: d.cpu_latest };
       // drawn on every poll, new reading or not: the window moves with the clock, so the lines glide left.
       // While the pointer reads a chart only a new reading redraws it, so the value under it stays put.
+      if (!SHORT_RANGES.has(G.range)) { await loadLongGpu(); return; }
       const sig = JSON.stringify([G.buf.length, G.buf[G.buf.length - 1]]);
       if (sig !== G.sig || !$("#gCharts").matches(":hover")) { G.sig = sig; G.data = gpuView(); renderGpu(); }
     } catch (e) { if (!live) fail(e); }
@@ -5944,7 +5966,8 @@ const SETTINGS_FORM = [
     { k: "enabled", label: "Record GPU history", type: "check" },
     { k: "source", label: "Source", type: "select", wide: true, options: [["auto", "Auto: the engine, else this machine directly"], ["engine", "The engine (rocm-smi / nvidia-smi / sysfs)"], ["local", "This machine directly (sysfs / nvidia-smi)"], ["off", "Off"]] },
     { k: "interval_s", label: "Every (seconds)", type: "number" },
-    { k: "keep_minutes", label: "Keep readings (minutes)", type: "number", hint: "Older GPU readings and request history are deleted. Usage shows up to the last hour." }] },
+    { k: "keep_minutes", label: "Keep readings (minutes)", type: "number", hint: "Older raw GPU readings are deleted; each finished hour is kept as an hourly summary first." },
+    { k: "hourly_days", label: "Keep hourly GPU history (days)", type: "number", hint: "Usage's 24h to 1y ranges, the GPU busy and VRAM peak of old loads, and the assistant's last 7 days read these. 24 rows a day per card. 0 = keep for good." }] },
 ];
 
 function settingsField(f, val) {
@@ -7191,18 +7214,36 @@ function renderCompare() {
 }
 
 // ----- loads (sessions) --------------------------------------------------------------------
-async function loadInvSessions() {
+function invSessionQuery() {
+  return new URLSearchParams({ days: IV.days, ...(IV.model ? { model: IV.model } : {}),
+    ...(IV.from ? { from: IV.from } : {}), ...(IV.to ? { to: IV.to } : {}) });
+}
+async function loadInvSessions(older) {
   try {
-    const qs = new URLSearchParams({ days: IV.days, ...(IV.model ? { model: IV.model } : {}) });
-    IV.sessions = (await api("GET", `/api/inventory/sessions?${qs}`)).sessions;
+    const qs = invSessionQuery();
+    const last = older && IV.sessions.length ? IV.sessions[IV.sessions.length - 1] : null;
+    if (last) qs.set("before", last.started_at);
+    const r = await api("GET", `/api/inventory/sessions?${qs}`);
+    IV.sessions = last ? IV.sessions.concat(r.sessions) : r.sessions;
+    IV.moreSessions = r.more;
     renderInvSessions();
   } catch (e) { fail(e); }
 }
 function renderInvSessions() {
-  const el = $("#ivSessions"), qs = new URLSearchParams({ days: IV.days, ...(IV.model ? { model: IV.model } : {}) });
-  const range = h("select", { style: "width:auto" }, [[1, "Last day"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"]].map(([v, l]) => h("option", { value: v }, l)));
+  const el = $("#ivSessions"), qs = invSessionQuery();
+  const range = h("select", { style: "width:auto" }, [[1, "Last day"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [365, "Last year"], [3650, "Everything"]].map(([v, l]) => h("option", { value: v }, l)));
   range.value = String(IV.days);
+  range.disabled = !!IV.from;
+  range.title = IV.from ? "The From date is in use. Clear it to use this." : "";
   range.addEventListener("change", () => { IV.days = Number(range.value); loadInvSessions(); });
+  const date = (key, label) => {
+    const i = h("input", { type: "date", style: "width:auto", "aria-label": label, title: label });
+    i.value = IV[key] || "";
+    i.addEventListener("change", () => { IV[key] = i.value; loadInvSessions(); });
+    return h("label", { class: "check" }, label, i);
+  };
+  const clear = IV.from || IV.to ? h("button", { class: "btn sm", onclick: () => { IV.from = IV.to = ""; loadInvSessions(); } }, "Clear dates") : null;
+  const older = IV.moreSessions ? h("div", { style: "margin-top:8px" }, h("button", { class: "btn sm", onclick: () => loadInvSessions(true) }, "Load older loads")) : null;
   const models = h("select", { style: "width:auto; max-width:260px" }, [h("option", { value: "" }, "All models"), ...(IV.data ? IV.data.models.filter((m) => m.sessions).map((m) => h("option", { value: m.model_id }, m.name)) : [])]);
   models.value = IV.model;
   models.addEventListener("change", () => { IV.model = models.value; loadInvSessions(); });
@@ -7221,10 +7262,10 @@ function renderInvSessions() {
     { key: "r", label: "Requests", num: true, sort: (s) => s.requests.requests, cell: (s) => (s.requests.requests ? `${s.requests.requests} · ${num(s.requests.tg_avg)} t/s` : DASH) },
   ], IV.sessions, IV.sortS, "No loads recorded in this range. Loads are recorded while the engine is running.",
   { onRow: (s) => openModel(s.model_id) });
-  fill(el, h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Loads (${IV.sessions.length})`), h("span", { class: "spacer" }), models, range,
+  fill(el, h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Loads (${IV.sessions.length}${IV.moreSessions ? "+" : ""})`), h("span", { class: "spacer" }), models, range, date("from", "From"), date("to", "To"), clear,
     h("a", { class: "btn sm", href: `/api/inventory/sessions.csv?${qs}`, download: "model-sessions.csv" }, icon("download"), "CSV")),
     h("p", { class: "hint" }, "One row each time a model was loaded. GPU busy and VRAM peak are per card, from the GPU history while it was loaded. ≈ = it was already running when first seen."),
-    h("div", { class: "table-wrap" }, table)));
+    h("div", { class: "table-wrap" }, table), older));
 }
 
 // ----- new & unknown -----------------------------------------------------------------------

@@ -466,7 +466,12 @@ class Collector:
         self.sync_activity()
         if now - self._last_rollup > 60:
             minutes = self.settings()["telemetry"].get("keep_minutes") or 120
-            self.store.prune_gpu(now - minutes * 60)
+            days = float(self.settings()["telemetry"].get("hourly_days") or 0)
+            # fold the finished hours into gpu_hourly before their raw readings go: that is the long GPU history
+            # (Usage's 24h to 1y, the loads' GPU busy and VRAM peak, the assistant's last 7 days). It was never
+            # called, and the summaries were deleted with the readings, so no GPU history outlived keep_minutes.
+            self.store.rollup_gpu(now, keep_raw_s=minutes * 60)
+            self.store.prune_gpu(now - minutes * 60, now - days * 86400 if days > 0 else None)
             self.store.prune_requests(now - float(self.settings()["telemetry"].get("request_days") or 180) * 86400)
             try:
                 self.store.maintain(now)  # Postgres: keep the planner's statistics current
