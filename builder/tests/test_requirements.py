@@ -25,8 +25,8 @@ PACKAGE_OF = {
 STDLIB = set(sys.stdlib_module_names)
 
 
-def declared() -> set[str]:
-    with open(os.path.join(ROOT, "requirements.txt")) as f:
+def declared(filename: str = "requirements.txt") -> set[str]:
+    with open(os.path.join(ROOT, filename)) as f:
         lines = [l.split("#")[0].strip() for l in f]
     names = set()
     for line in lines:
@@ -40,10 +40,17 @@ def declared() -> set[str]:
     return names
 
 
-def imported() -> set[str]:
-    """Top-level third-party modules imported anywhere in src/."""
+# Inspect task files are run by Inspect AI, an optional part of the image
+# (requirements-inspect.txt, build arg ARGOS_INSPECT); the app never imports them.
+OPTIONAL_DIRS = {os.path.join(ROOT, "src", "checklists_builtin"): "requirements-inspect.txt"}
+
+
+def imported(top: str = os.path.join(ROOT, "src"), skip=tuple(OPTIONAL_DIRS)) -> set[str]:
+    """Top-level third-party modules imported anywhere under top."""
     found = set()
-    for dirpath, _dirnames, filenames in os.walk(os.path.join(ROOT, "src")):
+    for dirpath, _dirnames, filenames in os.walk(top):
+        if any(dirpath == d or dirpath.startswith(d + os.sep) for d in skip):
+            continue
         for filename in filenames:
             if not filename.endswith(".py"):
                 continue
@@ -69,6 +76,14 @@ def test_every_import_is_declared():
         if package.lower() not in have:
             missing.append(f"{module} (declare {package})")
     assert not missing, "imported but not in requirements.txt: " + ", ".join(missing)
+
+
+def test_inspect_task_imports_are_declared():
+    for top, filename in OPTIONAL_DIRS.items():
+        have = declared(filename) | declared()
+        missing = [m for m in sorted(imported(top, skip=())) if m not in STDLIB
+                   and PACKAGE_OF.get(m, m).lower().replace("_", "-") not in {h.replace("_", "-") for h in have}]
+        assert not missing, f"imported in {top} but not in {filename}: " + ", ".join(missing)
 
 
 def test_the_postgres_driver_is_declared():
