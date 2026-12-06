@@ -308,6 +308,20 @@ class LaunchCommand:
 _EXPORT = re.compile(r"^\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&]*)\s*(?:;|&&)?\s*")
 _PRINTF = re.compile(r"""\$\(\s*printf\s+(?:%s|["']%s["'])\s+(?:["']([^"']*)["']|([^\s)]+))\s*\)""")
 _SHELL_OPS = {"&&", "||", ";", "|"}
+_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s;&|]+)"""
+# Setup Odysseus puts before the server: activating a venv or conda env, or a cd.
+# Argos runs llama-server from its own image, so these are dropped.
+_SETUP = re.compile(
+    r"""^\s*(?:(?:source|\.)\s+""" + _WORD +
+    r"""|eval\s+"\$\(conda shell\.bash hook\)"\s*&&\s*conda\s+activate\s+""" + _WORD +
+    r"""|conda\s+activate\s+""" + _WORD +
+    r"""|cd\s+""" + _WORD + r""")\s*&&\s*""")
+# Odysseus' GGUF prelude (static/js/cookbook.js): find the file, stop if missing, serve:
+#   MODEL_FILE=<path> && { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } || { echo ...; exit 1; } && <serve>
+_MODEL_FILE = re.compile(
+    r"""^\s*MODEL_FILE=(\$\([^\n]*?\)|"[^"]*"|'[^']*'|[^\s;&|]+)\s*&&\s*\{[^{}]*\}\s*\|\|\s*\{[^{}]*\}\s*&&\s*""")
+_MODEL_FILE_REF = re.compile(r"""(["']?)\$(?:MODEL_FILE\b|\{MODEL_FILE\})\1""")
+_HOME_QUOTED = re.compile(r"""\$\{?HOME\}?'([^']*)'""")
 
 
 def _clean(raw: str) -> str:
@@ -321,22 +335,43 @@ def _clean(raw: str) -> str:
     lines = [ln for ln in (raw or "").splitlines() if not ln.strip().startswith("#")]
     text = re.sub(r"\\[ \t]*\n", " ", "\n".join(lines)).strip()
     env = []
+    model_file = None
     while True:
         m = _EXPORT.match(text)
+        if m:
+            val = m.group(2)
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            env.append(f"{m.group(1)}={shlex.quote(val)}")
+            text = text[m.end():].lstrip()
+            continue
+        m = _SETUP.match(text) or _MODEL_FILE.match(text)
         if not m:
             break
-        val = m.group(2)
+        if m.re is _MODEL_FILE:
+            model_file = m.group(1)
+        text = text[m.end():].lstrip()
+    if model_file is not None:
+        val = model_file
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
             val = val[1:-1]
-        env.append(f"{m.group(1)}={shlex.quote(val)}")
-        text = text[m.end():].lstrip()
+        if val.startswith("$(") and not _PRINTF.fullmatch(val):
+            raise ValueError("this Odysseus preset looks for its .gguf when it starts ($(find ...)); "
+                             "save it in Odysseus with a model file picked, or paste the llama-server line")
+        text = _MODEL_FILE_REF.sub(lambda _m: f'"{val}"', text)
     text = _PRINTF.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), text)
+    # $(printf %s ${HOME}'/.cache/...') -> "${HOME}/.cache/..." once the printf is gone
+    text = _HOME_QUOTED.sub(lambda m: "${HOME}" + m.group(1), text)
     return " ".join(env + [text]).strip()
 
 
 def parse_command(raw: str) -> LaunchCommand:
     """Parse a shell launch string. Raises ValueError on unbalanced quotes."""
     tokens = shlex.split(_clean(raw))
+    # `llama-server ... || python3 -m llama_cpp.server ...`: Odysseus' fallback
+    # for hosts without llama-server. Argos always has it, so keep the first.
+    if "||" in tokens and not _SHELL_OPS.intersection(tokens[:tokens.index("||")]):
+        tokens = tokens[:tokens.index("||")]
     ops = _SHELL_OPS.intersection(tokens)
     if ops:
         raise ValueError(f"shell operators ({' '.join(sorted(ops))}) are not supported; use one command")

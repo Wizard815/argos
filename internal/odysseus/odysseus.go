@@ -309,6 +309,11 @@ type Parsed struct {
 func ParseCommand(cmd string, ensureDio bool) (Parsed, error) {
 	var p Parsed
 
+	cmd, err := unwrapShell(cmd)
+	if err != nil {
+		return p, err
+	}
+
 	var body []string
 	for _, raw := range strings.Split(cmd, "\n") {
 		line := strings.TrimSpace(raw)

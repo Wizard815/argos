@@ -104,3 +104,31 @@ def test_model_id_is_the_file_name_on_any_platform():
     assert swap_model_id("/app/models/Qwen3-8B-Q4_K_M.gguf") == "qwen3-8b-q4_k_m"
     assert swap_model_id(r"C:\Users\me\models\gemma\Gemma-4-12B-UD-Q8_K_XL.gguf") == "gemma-4-12b-ud-q8_k_xl"
     assert swap_model_id("") == "model"
+
+
+def test_odysseus_model_file_prelude_and_fallback():
+    raw = ("MODEL_FILE=$(printf %s ${HOME}'/.cache/hf/snapshots/abc/Qwen3-8B-Q4_K_M.gguf') "
+           '&& { [ -n "$MODEL_FILE" ] && [ -f "$MODEL_FILE" ]; } '
+           '|| { echo "ERROR: No GGUF found on this host."; exit 1; } && '
+           'HIP_VISIBLE_DEVICES=0,1 llama-server --model "$MODEL_FILE" --port 8000 -ngl 99 -c 8192 '
+           '|| python3 -m llama_cpp.server --model "$MODEL_FILE" --port 8000')
+    cmd = parse_command(raw)
+    assert cmd.program == "llama-server"
+    assert cmd.env == {"HIP_VISIBLE_DEVICES": "0,1"}
+    assert cmd.summary()["model"] == "${HOME}/.cache/hf/snapshots/abc/Qwen3-8B-Q4_K_M.gguf"
+    assert "llama_cpp" not in cmd.to_string()
+
+
+def test_odysseus_setup_prefixes_are_dropped():
+    for raw in ("source '/opt/venv/bin/activate' && export HIP_VISIBLE_DEVICES='0,1' && llama-server -m /m/b.gguf",
+                'eval "$(conda shell.bash hook)" && conda activate env && llama-server -m /m/b.gguf'):
+        cmd = parse_command(raw)
+        assert cmd.program == "llama-server" and cmd.summary()["model"] == "/m/b.gguf"
+
+
+def test_real_shell_chains_still_refused():
+    import pytest
+    with pytest.raises(ValueError, match="shell operators"):
+        parse_command("llama-server -m x.gguf && echo hi")
+    with pytest.raises(ValueError, match="model file"):
+        parse_command("MODEL_FILE=$({ find /m -name '*.gguf'; } | head -1) && { [ -n \"$MODEL_FILE\" ]; } || { exit 1; } && llama-server --model \"$MODEL_FILE\"")
