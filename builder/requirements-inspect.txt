@@ -1,0 +1,2 @@
+inspect-ai==0.3.290  # runs imported Inspect .py tasks (Benchmarks -> Checklists)
+openai==3.57.0  # Inspect's OpenAI-compatible provider, pointed at the engine

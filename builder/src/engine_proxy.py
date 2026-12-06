@@ -332,7 +332,7 @@ def _convert_plan(engine_path: str) -> tuple[str, str, dict | None]:
     from . import model_groups, providers
     provs = providers.listed(store) if store is not None else []
     model = str(parsed["model"])
-    bare = model_groups.strip_prefix(model, {p["name"] for p in provs}) or model
+    bare = model_groups.resolve(model, {p["name"] for p in provs}) or model
     if providers.resolve(bare, provs):
         return kind, "a cloud provider's model", parsed
     return "maybe", kind, parsed
@@ -365,6 +365,18 @@ def _forward(engine_path: str) -> Response:
             err_text = resp.get_data()[:500].decode("utf-8", "replace")
         _send_trace(_exporter(), info, t0, time.time(), resp.status_code, error=err_text, body=request.get_data())
     return resp
+
+
+def _fill_listed(engine_url: str, store, pnames: set) -> None:
+    """Ask the engine for the list apps see and group it, which fills model_groups' name map."""
+    from . import model_groups
+    try:
+        req = urllib.request.Request(engine_url.rstrip("/") + "/v1/models", headers={"X-Forwarded-For": "127.0.0.1"})
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - the engine's own URL
+            rows = json.loads(resp.read()).get("data") or []
+        model_groups.arrange_for(store, [r for r in rows if isinstance(r, dict)], pnames)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Response:
@@ -425,7 +437,12 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     provs = providers.listed(store) if store is not None else []
     pnames = {p["name"] for p in provs}
     if model and isinstance(parsed, dict):
-        bare = model_groups.strip_prefix(model, pnames)
+        bare = model_groups.resolve(model, pnames)
+        if bare is not None and "/" in model and model not in model_groups._LISTED and model.count("/") == 2:
+            # a folder name (server/family/profile) asked for before this Argos listed its models: list them once
+            # so a profile name two servers share still reaches the right one
+            _fill_listed(engine_url, store, pnames)
+            bare = model_groups.resolve(model, pnames)
         if bare is not None:
             parsed["model"] = bare
             body = json.dumps(parsed).encode()

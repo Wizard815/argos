@@ -133,7 +133,9 @@ def test_Gateway_a_key_reaches_only_its_models_and_sees_only_them(gw):
     assert c.post("/v1/chat/completions", json={"model": "chat", "messages": []}).status_code == 200, "through the group"
     no = c.post("/v1/chat/completions", json={"model": "gemma--big", "messages": []})
     assert no.status_code == 403 and no.get_json()["error"]["code"] == "model_not_allowed"
-    assert [m["id"] for m in c.get("/v1/models").get_json()["data"]] == ["chat", "fast"], "sorted"
+    assert [m["id"] for m in c.get("/v1/models").get_json()["data"]] == ["argos/other/chat", "argos/other/fast"], "sorted, in folders"
+    assert c.post("/v1/chat/completions", json={"model": "argos/other/fast", "messages": []}).status_code == 200, \
+        "a folder name is the model it stands for, for the key's rules too"
     other = _key(app, "Codex")
     assert len(_out(app, other).get("/v1/models").get_json()["data"]) == 3, "a key without a list sees everything"
 
@@ -358,9 +360,9 @@ def test_Gateway_cloud_provider_models_are_served_and_listed_last(gw):
     ids = [m["id"] for m in c.get("/v1/models").get_json()["data"]]
     assert ids[-1] == "openrouter/tencent/hy4-flash", "cloud models come after the local ones"
     rows = {m["id"]: m["owned_by"] for m in c.get("/v1/models").get_json()["data"]}
-    assert rows["gemma--big"] == "gemma" and rows["openrouter/tencent/hy4-flash"] == "openrouter"
+    assert rows["argos/gemma/gemma--big"] == "gemma" and rows["openrouter/tencent/hy4-flash"] == "openrouter"
     k = _key(gw, rules={"models": ["fast"]})
-    assert [m["id"] for m in _out(gw, k).get("/v1/models").get_json()["data"]] == ["fast"]
+    assert [m["id"] for m in _out(gw, k).get("/v1/models").get_json()["data"]] == ["argos/other/fast"]
     assert _out(gw, k).post("/v1/chat/completions", json={"model": "openrouter/tencent/hy4-flash"}).status_code == 403
     k2 = _key(gw, "cloudy", rules={"models": ["openrouter/*"]})
     assert _out(gw, k2).post("/v1/chat/completions", json={"model": "openrouter/tencent/hy4-flash", "messages": []}).status_code == 200

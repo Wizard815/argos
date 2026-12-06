@@ -59,20 +59,23 @@ grouping two ways:
   `meta.argos.base_model` and `meta.argos.profile`, and its `name` is the
   profile's own name. The list is sorted by server, family, then name, with
   cloud providers last. `owned_by` is the family.
-- The names can carry the grouping, because pickers group by the parts before
-  a `/`. Models → Library → What apps see has three choices:
+- The names carry the grouping, because pickers group by the parts before
+  a `/`. Models → Library → What apps see has four choices:
 
 | choice | a profile is listed as |
 | --- | --- |
-| plain names (default) | `chat` |
+| folders (default) | `llamacpp-rocm/gemma/chat` |
+| folders with the model | `llamacpp-rocm/gemma/gemma-4-e4b/chat` |
 | family/ in front | `gemma/chat` (Open WebUI, Cline, LiteLLM group by the first part) |
-| server/family/model/profile | `llamacpp-rocm/gemma/gemma-4-e4b/chat` |
+| plain names | `chat` |
 
-With the last choice Odysseus shows server, family and model as folders and
-the profile's name as the row, and Hermes Studio shows
-`llamacpp-rocm › gemma › gemma-4-e4b` above the profiles. A model with no
-profile is `server/family/model`. Every older name keeps working: Argos takes
-the folders off before the engine sees the request.
+With folders, Odysseus shows server and family as folders and the profile's
+name as the row, and Hermes Studio shows `llamacpp-rocm › gemma` above the
+profiles. Only when two profiles in one folder share a name does the model
+get a folder of its own (`llamacpp-rocm/gemma/gemma-4-31b/chat`), so neither
+name is ambiguous. A model with no profile is `server/family/model`. Every
+older name keeps working: Argos turns the folder name back into the profile
+before the engine sees the request, also right after a restart.
 
 The server is read from the model's command:
 
@@ -102,8 +105,8 @@ modes, so it survives a restart. **Hide the base model from apps** undoes it.
   is only an extra name.
 - **Apps see base models and `model--profile` names.** What apps see is set
   to show every model or full names, or the base models were shown by hand
-  (⋯ menu). A profile label that two models share also keeps its full id;
-  the server/family/model/profile names avoid that.
+  (⋯ menu). With plain names, a profile label that two models share keeps
+  its full id; the folder names avoid that.
 - **A GPU node does not get a folder of its own.** The pool picks a node when
   the model loads, so the list cannot know it ahead of time.
 - **The engine's own page or the builder shows everything.** That is

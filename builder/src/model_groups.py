@@ -25,9 +25,13 @@ import shlex
 from typing import Optional
 
 PREFIX_KEY = "_list_family_prefix"  # the older on/off switch: on is the "family" mode
-MODE_KEY = "_list_names"  # "plain", "family" or "tree"
+MODE_KEY = "_list_names"  # "folders" (default), "tree", "family" or "plain"
 SERVER_NAMES_KEY = "_list_server_names"  # {found server name: the name apps see}
-MODES = ("plain", "family", "tree")
+MODES = ("folders", "tree", "family", "plain")
+DEFAULT_MODE = "folders"
+# the last list's grouped names -> the model the engine knows, so a name like llamacpp-rocm/gemma/chat
+# still reaches the right profile when another server has a "chat" too
+_LISTED: dict[str, str] = {}
 
 # (pattern on the model's name or file, family): the first that matches wins
 FAMILIES = [
@@ -64,11 +68,11 @@ def _record_family(rec: dict) -> str:
 
 
 def mode_of(settings: dict) -> str:
-    """The naming mode from saved settings; the older family switch counts as "family"."""
+    """The naming mode from saved settings: folders unless changed; the older family switch on is "family"."""
     m = settings.get(MODE_KEY)
     if m in MODES:
         return m
-    return "family" if settings.get(PREFIX_KEY) else "plain"
+    return "family" if settings.get(PREFIX_KEY) else DEFAULT_MODE
 
 
 _ENV_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -134,12 +138,13 @@ def arrange(data: list[dict], provider_names: set[str], prefix, server_names: Op
     """The list sorted by server and family, with ``owned_by``, ``meta.argos.server/family/group`` set, and the
     grouping in front of local names when asked.
 
-    ``prefix`` is a mode ("plain", "family", "tree"); True/False are the older switch ("family"/"plain").
-    ``server_names`` renames servers ({"llamacpp-custom": "bonsai-rocm"}); ``profile_names`` maps
-    (model, profile label) to the profile's own name, shown as the row's ``name``."""
+    ``prefix`` is a mode: "folders" (``server/family/profile``, the model's folder only when two profiles there
+    share a name), "tree" (``server/family/model/profile``), "family" (``family/name``) or "plain"; True/False
+    are the older switch ("family"/"plain"). ``server_names`` renames servers ({"llamacpp-custom": "bonsai-rocm"});
+    ``profile_names`` maps (model, profile label) to the profile's own name, shown as the row's ``name``."""
     mode = prefix if prefix in MODES else ("family" if prefix is True else "plain")
     server_names = server_names or {}
-    out = []
+    out, seen = [], {}
     for rec in data:
         rec = dict(rec)
         mid = str(rec.get("id") or "")
@@ -154,22 +159,38 @@ def arrange(data: list[dict], provider_names: set[str], prefix, server_names: Op
         if base and label and profile_names and profile_names.get((base, label)):
             rec["name"] = profile_names[(base, label)]
         rec["owned_by"] = fam
-        if mode != "plain" and not cloud:
-            argos.setdefault("model_id", mid)
-            if mode == "family":
-                rec["id"] = f"{fam}/{mid}"
-            elif base and label:
-                rec["id"] = f"{server}/{fam}/{base}/{label}"
-            else:
-                rec["id"] = f"{server}/{fam}/{argos.get('model_id') or mid}"
         meta["argos"] = argos
         rec["meta"] = meta
         rec["_sort"] = (1 if cloud else 0, server, fam, mid.lower())
+        if base and label and not cloud:
+            seen[(server, fam, label)] = seen.get((server, fam, label), 0) + 1
         out.append(rec)
-    out.sort(key=lambda r: r["_sort"])
+    for rec in out:
+        if mode == "plain" or rec["_sort"][0]:
+            continue
+        argos = rec["meta"]["argos"]
+        mid = str(rec.get("id") or "")
+        argos.setdefault("model_id", mid)
+        server, fam = argos["server"], argos["family"]
+        base, label = str(argos.get("base_model") or ""), str(argos.get("profile") or "")
+        if mode == "family":
+            rec["id"] = f"{fam}/{mid}"
+        elif base and label and (mode == "tree" or seen.get((server, fam, label), 0) > 1):
+            rec["id"] = f"{server}/{fam}/{base}/{label}"
+        elif base and label:
+            rec["id"] = f"{server}/{fam}/{label}"
+        else:
+            rec["id"] = f"{server}/{fam}/{argos['model_id']}"
+        _LISTED[rec["id"]] = f"{base}--{label}" if base and label else argos["model_id"]
+    out.sort(key=lambda r: (*r["_sort"][:3], str(r.get("id") or "").lower()))
     for r in out:
         r.pop("_sort", None)
     return out
+
+
+def resolve(model: str, provider_names: set[str]) -> Optional[str]:
+    """The model a grouped name stands for: the one the last list gave that name, else ``strip_prefix``."""
+    return _LISTED.get(model) or strip_prefix(model, provider_names)
 
 
 def strip_prefix(model: str, provider_names: set[str]) -> Optional[str]:

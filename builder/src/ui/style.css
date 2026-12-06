@@ -204,6 +204,12 @@ input[type=checkbox] { accent-color: var(--red); }
 .seg { display: inline-flex; height: 28px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .seg button { border: 0; background: none; padding: 0 10px; cursor: pointer; color: var(--muted); font-size: 11.5px; }
 .seg button + button { border-left: 1px solid var(--line); }
+/* Simple / Explain on a panel: Simple keeps the controls and drops the help, tips and tables */
+.card[data-explain]:not(.explain) [data-info],
+.card[data-explain]:not(.explain) > :not(.card-head) details,
+.card[data-explain]:not(.explain) > :not(.card-head) .hint:not(:only-child) { display: none; }
+.card-head .explain-seg { height: 24px; }
+.field > [data-info] { display: block; line-height: 1.4; }
 .seg button.on { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--strong); }
 
 .pill {
@@ -766,3 +772,16 @@ tr.model-file-row .file-tree { color: var(--muted); margin: 0 8px 0 14px; }
 .sysmon-procs td.num { text-align: right; }
 .sysmon-cmd { max-width: 1px; width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .vbar-legend .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--fg); text-decoration: underline; cursor: pointer; }
+
+/* Benchmarks -> Checklists: a test's details */
+.modal.wide { width: min(1100px, 100%); }
+.ck-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ck-detail > * { flex: none; min-width: 0; }
+.ck-detail pre { overflow-x: auto; }
+.ck-code { font-family: var(--mono, monospace); font-size: 12px; background: var(--hl-bg); border: 1px solid var(--line); border-radius: 6px; max-height: 320px; overflow: auto; padding: 4px 0; }
+.ck-line { display: flex; white-space: pre; }
+.ck-line .n { flex: none; width: 4ch; text-align: right; padding-right: 10px; color: var(--muted); user-select: none; }
+.ck-line .t { flex: 1; padding-right: 8px; }
+.ck-diff td { white-space: pre; font-family: var(--mono, monospace); }
+.ck-diff tr.op-changed td, .ck-diff tr.op-missing td, .ck-diff tr.op-extra td { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.ck-diff tr.op-changed td:last-child, .ck-diff tr.op-missing td:last-child, .ck-diff tr.op-extra td:last-child { color: var(--danger); font-weight: 600; }

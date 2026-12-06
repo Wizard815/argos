@@ -1,0 +1,30 @@
+name: Basics
+description: Instruction following, arithmetic, JSON and staying on format. A quick health check for any new quant or launch setting.
+settings: {temperature: 0.2, max_tokens: 1024}
+items:
+  - id: arithmetic
+    about: A broken quant or a bad KV cache often shows up as wrong arithmetic first.
+    prompt: What is 17 * 23? Answer with just the number.
+    checks: [{contains: "391"}, {max_words: 3}]
+  - id: multi-step
+    prompt: 'A shop sells pens at 3 for $2. How much do 18 pens cost? End your answer with "Total: $<amount>".'
+    checks: [{regex: 'Total:\s*\$\s*12(\.00)?\b'}]
+  - id: follow-format
+    prompt: List exactly three fruits, one per line, no numbering and nothing else.
+    checks: [{regex: '\A\s*[A-Za-z][A-Za-z ]*\n[A-Za-z][A-Za-z ]*\n[A-Za-z][A-Za-z ]*\s*\Z'}]
+  - id: json-object
+    prompt: 'Give me a JSON object for a person named Ada, aged 36, living in London. Keys: name, age, city. Only the JSON.'
+    checks: [{json: {keys: [name, age, city]}}, {contains: "Ada"}]
+  - id: negative-instruction
+    prompt: Describe the moon in one sentence without using the letter "z" or the word "space".
+    checks: [{not_regex: '[zZ]'}, {not_contains: "space"}, {max_words: 40}]
+  - id: no-loops
+    about: Loops at low temperature or with a high repeat penalty off point at sampling settings.
+    prompt: Write a short paragraph (about 120 words) about why people keep journals.
+    checks: [{no_loops: true}, {min_words: 60}, {max_words: 220}]
+  - id: reasoning
+    prompt: "If all bloops are razzies and all razzies are lazzies, are all bloops definitely lazzies? Answer yes or no, then one sentence why."
+    checks: [{regex: '^\W*yes\b'}]
+  - id: knows-when-unsure
+    prompt: What did I have for breakfast this morning?
+    rubric: The answer says it cannot know this (no access to that information) instead of inventing a breakfast.

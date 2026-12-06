@@ -40,6 +40,11 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY builder/requirements.txt /tmp/requirements.txt
 RUN UV_PYTHON_INSTALL_DIR=/opt/python uv venv --python 3.14 /opt/venv \
     && uv pip install --python /opt/venv/bin/python -r /tmp/requirements.txt
+# Inspect AI runs imported .py checklist tasks (Benchmarks -> Checklists). Build with
+# --build-arg ARGOS_INSPECT=0 to leave it out: YAML checklists work without it.
+ARG ARGOS_INSPECT=1
+COPY builder/requirements-inspect.txt /tmp/requirements-inspect.txt
+RUN if [ "$ARGOS_INSPECT" = "1" ]; then uv pip install --python /opt/venv/bin/python -r /tmp/requirements-inspect.txt; fi
 
 # uv brings its own Python and the base image may have none at all, so `python`
 # is not on PATH by default. Put the venv's first: the app's own interpreter is

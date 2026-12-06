@@ -1,0 +1,15 @@
+name: Sampling stability
+description: Longer free writing where bad temperature, top_p or repeat settings show up as loops, rambling or cut-offs. Run it with repeats at a few temperatures and compare.
+settings: {max_tokens: 1200}
+items:
+  - id: story
+    prompt: Write a 200-word story about a lighthouse keeper who finds a message in a bottle.
+    checks: [{no_loops: true}, {min_words: 120}, {max_words: 320}]
+    rubric: A coherent story with a beginning, middle and end, about a lighthouse keeper and a message in a bottle, with no repeated sentences.
+  - id: explain
+    prompt: Explain to a beginner how a refrigerator keeps food cold. About 150 words.
+    checks: [{no_loops: true}, {contains_any: [refrigerant, heat, compressor]}, {max_words: 260}]
+  - id: list-ideas
+    prompt: Give 8 different ideas for a rainy-day activity with kids, one per line.
+    checks: [{no_loops: true}, {regex: '(?:.*\n){7,}'}]
+    rubric: Eight distinct ideas, not near-duplicates of each other.
