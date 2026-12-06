@@ -289,3 +289,29 @@ def test_Checklist_runs_a_real_inspect_task(tmp_path, fake_model):
     got = {i["about"]: i["passed"] for i in r["items"]}
     assert got == {"target: Canberra": True, "target: Ottawa": False, "target: Brasília": True}, r["items"]
     assert r["score"]["passed"] == 2
+
+
+def test_Checklist_keeps_thinking_exports_and_asks_about_one_item(app, client, fake_model, monkeypatch):
+    url = f"http://127.0.0.1:{fake_model.server_address[1]}"
+    client.put("/api/settings/integrations", json={"engine_url": url})
+    cid = client.post("/api/checklists", json={"filename": "mini.yaml", "text": YAML}).get_json()["checklist"]["id"]
+    dl = client.get(f"/api/checklists/{cid}/download")
+    assert dl.status_code == 200 and "mini.yaml" in dl.headers["Content-Disposition"] and b"vault code" in dl.data
+    info = client.get("/api/checklists/model-info?model=fake-model").get_json()
+    facts = {f["label"]: f["value"] for f in info["facts"]}
+    assert facts["KV cache"] == "q4_0/q4_0", facts
+    app.extensions["pb"].checklists.judge = lambda s, u: {"pass": True, "reason": "fine"}
+    rid = client.post("/api/checklists/run", json={"checklist_id": cid, "model": "fake-model"}).get_json()["run"]["run_id"]
+    r = _wait(lambda: client.get(f"/api/checklists/runs/{rid}").get_json()["run"])
+    math = next(i for i in r["items"] if i["id"] == "math")
+    assert math["thinking"] == "17*23 = 391" and math["thinking_words"] == 3
+    j = client.get(f"/api/checklists/runs/{rid}/export?format=json")
+    assert j.status_code == 200 and json.loads(j.data)["items"][0]["thinking"] == "17*23 = 391"
+    csv_text = client.get(f"/api/checklists/runs/{rid}/export?format=csv").data.decode()
+    assert csv_text.splitlines()[0].startswith("run_id,started_at,checklist,model") and "17*23 = 391" in csv_text
+    asked = {}
+    monkeypatch.setattr(app.extensions["pb"].assistant, "ask", lambda q, extra="", title="": asked.update(q=q, extra=extra, title=title) or "ok")
+    assert client.post(f"/api/checklists/runs/{rid}/ask", json={"item_id": "math"}).get_json()["answer"] == "ok"
+    assert "Read its thinking" in asked["q"] and "Thinking (3 words): 17*23 = 391" in asked["extra"]
+    assert "Inventory and launch facts:" in asked["extra"] and "KV cache q4_0" in asked["extra"] and "one item" in asked["title"]
+    assert client.post(f"/api/checklists/runs/{rid}/ask", json={"item_id": "nope"}).status_code == 404

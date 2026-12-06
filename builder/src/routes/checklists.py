@@ -2,9 +2,11 @@
 Assistant reading the failures."""
 from __future__ import annotations
 
-from flask import Blueprint, request
+import json
 
-from ..checklists import ASK_DEFAULT, ChecklistError, assistant_brief, inspect_available
+from flask import Blueprint, Response, request
+
+from ..checklists import ASK_DEFAULT, ITEM_ASK_DEFAULT, ChecklistError, assistant_brief, inspect_available, run_csv
 from ..integrations import engine_api
 from ..web import body, ctx, err, ok
 
@@ -55,6 +57,68 @@ def _target(c, d: dict) -> dict:
             "command": command, "judge_url": url.rstrip("/") + "/v1"}
 
 
+MOE_FLAGS = ("n-cpu-moe", "cpu-moe", "override-tensor")
+
+
+def _base_name(model: str) -> str:
+    return model.split("/")[-1].split("--")[0]
+
+
+def model_info(c, model: str, command: str = "") -> list[dict]:
+    """What Argos knows about a model, as label/value facts: its Inventory record (size, VRAM it took, quant,
+    cache, GPUs, speeds) and what its launch command sets (context, cache, offload, MoE experts on CPU)."""
+    from ..inventory import extract
+    facts: list[dict] = []
+    add = lambda label, value: value not in (None, "", [], "?") and facts.append({"label": label, "value": str(value)})  # noqa: E731
+    base = _base_name(model)
+    row = None
+    try:
+        rows = c.inventory.models_summary()
+        row = next((r for r in rows if r["model_id"] == base or r["name"] == base), None) \
+            or next((r for r in rows if base and (base in r["model_id"] or r["model_id"] in base)), None)
+    except Exception:  # noqa: BLE001 - no inventory yet: the command still says a lot
+        row = None
+    f = extract(command) if command else {}
+    if row:
+        add("VRAM", f"{row['vram_gib_avg']:.1f} GiB" if row.get("vram_gib_avg") else None)
+        add("File", f"{row['size_gib']} GiB" if row.get("size_gib") else None)
+        add("Arch", row.get("arch"))
+    add("Quant", f.get("quant") or (", ".join(row["quants"]) if row and row.get("quants") else None))
+    add("Context", f"{int(f['ctx']):,}" if str(f.get("ctx") or "").isdigit() else f.get("ctx"))
+    kv = "/".join(x for x in (f.get("cache_k"), f.get("cache_v")) if x)
+    add("KV cache", kv or (", ".join(row["cache"]) if row and row.get("cache") else None))
+    add("GPU layers", f.get("ngl"))
+    flags = f.get("flags") or {}
+    moe = [f"{k}={v}" if v is not True else k for k, v in flags.items() if k in MOE_FLAGS]
+    add("MoE / offload", ", ".join(moe))
+    add("Split", f.get("split_mode") or (", ".join(x for x in row["split_modes"] if x) if row else None))
+    add("Flash attn", flags.get("flash-attn"))
+    if row:
+        add("GPUs", ", ".join(row.get("gpus") or []))
+        d, p = row.get("decode"), row.get("prefill")
+        add("Decode", f"{d['min']}-{d['max']} t/s" if d else None)
+        add("Prefill", f"{p['min']}-{p['max']} t/s" if p else None)
+        add("Loads", f"{row['sessions']} ({row['loaded_seconds'] / 3600:.1f} h)" if row.get("sessions") else None)
+    return facts
+
+
+def _info_lines(c, run: dict) -> list[str]:
+    t = run.get("target") or {}
+    facts = model_info(c, t.get("model") or "", t.get("command") or "")
+    return ["Inventory and launch facts: " + "; ".join(f"{x['label']} {x['value']}" for x in facts)] if facts else []
+
+
+@bp.get("/api/checklists/model-info")
+def checklists_model_info():
+    """The info block beside the model picker: ``?model=`` (an engine model) or ``?running=`` (a launch)."""
+    c = ctx()
+    try:
+        t = _target(c, {"model": request.args.get("model"), "running": request.args.get("running")})
+    except LookupError as exc:
+        return err(str(exc), 404)
+    return ok(facts=model_info(c, t["model"], t["command"]), command=t["command"], profile_name=t["profile_name"])
+
+
 @bp.get("/api/checklists")
 def checklists_list():
     c = ctx()
@@ -93,6 +157,17 @@ def checklists_source(cid):
         return ok(source=ctx().checklists.library.source(cid))
     except LookupError:
         return err("no such checklist", 404)
+
+
+@bp.get("/api/checklists/<cid>/download")
+def checklists_download(cid):
+    cl = ctx().checklists.library.get(cid)
+    if not cl:
+        return err("no such checklist", 404)
+    with open(cl.path, encoding="utf-8") as f:
+        text = f.read()
+    return Response(text, mimetype="text/x-python" if cl.kind == "inspect" else "application/yaml",
+                    headers={"Content-Disposition": f'attachment; filename="{cl.path.rsplit("/", 1)[-1]}"'})
 
 
 @bp.delete("/api/checklists/<cid>")
@@ -153,6 +228,19 @@ def checklists_run_get(run_id):
     return ok(run=run)
 
 
+@bp.get("/api/checklists/runs/<run_id>/export")
+def checklists_run_export(run_id):
+    """A run to keep or share: ``?format=json`` (everything, log included) or ``csv`` (a row per answer)."""
+    run = ctx().checklists.get(run_id)
+    if not run:
+        return err("no such run", 404)
+    name = f"{run['checklist']['id']}-{run_id}"
+    if request.args.get("format") == "csv":
+        return Response(run_csv(run), mimetype="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+    return Response(json.dumps(run, indent=1), mimetype="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.json"'})
+
+
 @bp.post("/api/checklists/runs/<run_id>/stop")
 def checklists_run_stop(run_id):
     if not ctx().checklists.stop(run_id):
@@ -181,9 +269,15 @@ def checklists_ask(run_id):
         return err("no such run", 404)
     if run.get("running"):
         return err("wait for the run to finish", 409)
-    question = str(body().get("question") or "").strip() or ASK_DEFAULT
+    d = body()
+    item_id = str(d.get("item_id") or "")
+    question = str(d.get("question") or "").strip() or (ITEM_ASK_DEFAULT if item_id else ASK_DEFAULT)
     try:
-        answer = c.assistant.ask(question, assistant_brief(run), "A checklist benchmark run")
+        brief = assistant_brief(run, item_id=item_id, extra=_info_lines(c, run))
+    except LookupError as exc:
+        return err(str(exc), 404)
+    try:
+        answer = c.assistant.ask(question, brief, f"A checklist benchmark run{', one item' if item_id else ''}")
     except Exception as exc:  # noqa: BLE001 - the assistant may not be set up
         return err(f"the assistant could not answer: {exc}", 502)
     return ok(answer=answer, question=question)

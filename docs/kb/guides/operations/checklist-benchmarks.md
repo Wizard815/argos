@@ -19,9 +19,22 @@ Open **Benchmarks -> Checklists**, pick a checklist and a model, and press
 keeps the model's launch command, its profile and the sampling used, so
 **Earlier runs** compares the same checklist across settings.
 
-**Why did it fail?** sends the failures (prompt, answer, reasons), the
-launch command and the sampling to the Assistant. It answers whether the
-model or the settings are at fault and what to change.
+The model picker shows what Argos knows about the model: VRAM it took and
+its speeds (from Inventory, once it has been loaded), plus quant, context,
+KV cache, GPU layers and MoE offload from its launch command. Temperature is
+a slider; tick **use the checklist's** to keep the checklist's own.
+
+**Recent tests** lists every run. **Details** opens one: the setup, then each
+answer (failures first) with its prompt, thinking, answer, tool calls and
+every check. Thinking is kept for each answer (the first 12,000 characters).
+
+**Ask the assistant** works on the whole test or on one answer. It gets the
+failures (or that answer with its thinking), the launch command, the
+sampling and the model's Inventory record, and says whether the model or the
+settings are at fault and what to change.
+
+**Export**: the download icon on a checklist saves its file; a test exports
+as JSON (everything, log included) or CSV (one row per answer).
 
 ## Built-in checklists
 

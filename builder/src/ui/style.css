@@ -766,3 +766,9 @@ tr.model-file-row .file-tree { color: var(--muted); margin: 0 8px 0 14px; }
 .sysmon-procs td.num { text-align: right; }
 .sysmon-cmd { max-width: 1px; width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .vbar-legend .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--fg); text-decoration: underline; cursor: pointer; }
+
+/* Benchmarks -> Checklists: a test's details */
+.modal.wide { width: min(1100px, 100%); }
+.ck-detail { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ck-detail > * { flex: none; min-width: 0; }
+.ck-detail pre { overflow-x: auto; }

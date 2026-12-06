@@ -53,6 +53,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 MAX_FILE = 512 << 10
 MAX_ITEMS = 500
+THINK_KEEP = 12000  # characters of each answer's thinking kept with the run
 KEEP_RUNS = 200
 
 CHECK_KINDS = ("contains", "not_contains", "contains_any", "contains_all", "equals", "regex", "not_regex",
@@ -621,7 +622,7 @@ class Runner:
                     results.append(("finished", False, f"cut off at max_tokens ({sampling.get('max_tokens')})"
                                     + (" while still thinking" if thinking and not answer else "")))
                 graded = [ok for _, ok, _ in results if ok is not None]
-                row.update(answer=answer[-6000:], thinking_words=_words(thinking), tool_calls=r["tool_calls"],
+                row.update(answer=answer[-6000:], thinking=thinking[:THINK_KEEP], thinking_words=_words(thinking), tool_calls=r["tool_calls"],
                            finish_reason=r["finish_reason"], seconds=r["seconds"], prompt_tokens=r["prompt_tokens"],
                            completion_tokens=r["completion_tokens"], tps=r["tps"],
                            checks=[{"check": k, "passed": ok, "why": why} for k, ok, why in results],
@@ -718,26 +719,50 @@ def inspect_items(log: dict) -> list[dict]:
             checks.append({"check": name, "passed": ok, "why": f"{sc.get('value')}: {why}"[:400] if why else str(sc.get("value"))})
         graded = [c["passed"] for c in checks if c["passed"] is not None]
         target = s.get("target")
-        answer, _ = strip_thinking(_text((s.get("output") or {}).get("completion") or ""))
+        answer, thinking = strip_thinking(_text((s.get("output") or {}).get("completion") or ""))
+        for ch in (s.get("output") or {}).get("choices") or []:
+            content = (ch.get("message") or {}).get("content")
+            if isinstance(content, list):
+                thinking = (thinking + " " + " ".join(str(c.get("reasoning") or "") for c in content
+                                                      if isinstance(c, dict) and c.get("type") == "reasoning")).strip()
         usage = next(iter(((s.get("model_usage") or {}).values())), {}) if isinstance(s.get("model_usage"), dict) else {}
         out.append({"id": str(s.get("id")) + (f" #{s.get('epoch')}" if (s.get("epoch") or 1) > 1 else ""),
                     "prompt": _text(s.get("input"))[-2000:], "answer": answer[-6000:],
                     "about": f"target: {_text(target)[:200]}" if target else "",
                     "checks": checks, "passed": all(graded) if graded else None,
+                    "thinking": thinking[:THINK_KEEP], "thinking_words": _words(thinking),
                     "reasons": [c["why"] for c in checks if c["passed"] is False] or ([s["error"].get("message", "")] if isinstance(s.get("error"), dict) else []),
                     "seconds": s.get("total_time"), "completion_tokens": (usage or {}).get("output_tokens"),
                     "prompt_tokens": (usage or {}).get("input_tokens")})
     return out
 
 
-def assistant_brief(run: dict, limit: int = 12) -> str:
-    """What the Assistant gets to explain a run: the setup, the score, and each failure with its reasons."""
+def assistant_brief(run: dict, limit: int = 12, item_id: str = "", extra: Optional[list] = None) -> str:
+    """What the Assistant gets to explain a run: the setup, the score, and each failure with its reasons; or,
+    with ``item_id``, that one answer in full (prompt, thinking, answer, every check). ``extra`` lines (the
+    model's Inventory record) go after the setup."""
     t, s = run.get("target") or {}, run.get("score") or {}
     lines = [f"Checklist: {run['checklist']['name']} ({run['checklist']['kind']}), score {s.get('passed')}/{s.get('total')}",
              f"Model: {t.get('model')}" + (f", profile {t['profile_name']}" if t.get("profile_name") else ""),
              f"Launch command: {t.get('command') or 'unknown'}",
              f"Sampling: {json.dumps(run.get('sampling') or {})}, judge: {run.get('judge')}, repeats: {run.get('repeats')}"]
+    lines += list(extra or [])
     items = run.get("items") or []
+    if item_id:
+        it = next((i for i in items if i.get("id") == item_id), None)
+        if not it:
+            raise LookupError("no such item in that run")
+        verdict = "PASSED" if it.get("passed") else "FAILED" if it.get("passed") is False else "NOT GRADED"
+        lines += [f"The item asked about: {it['id']}, {verdict}" + (f" ({it['about']})" if it.get("about") else ""),
+                  f"Prompt (end): {(it.get('prompt') or '')[-1500:]}",
+                  f"Thinking ({it.get('thinking_words') or 0} words): {(it.get('thinking') or 'none')[:3000]}",
+                  f"Answer: {(it.get('answer') or '')[:2500]}"
+                  + (f" (finish: {it['finish_reason']})" if it.get("finish_reason") else ""),
+                  f"Tool calls: {json.dumps(it.get('tool_calls'))[:600]}" if it.get("tool_calls") else "",
+                  f"Time {it.get('seconds')} s, {it.get('completion_tokens')} tokens out, {it.get('tps')} t/s"]
+        lines += [f"Check {c['check']}: {'pass' if c['passed'] else 'FAIL' if c['passed'] is False else 'not graded'}, {c['why']}"
+                  for c in it.get("checks") or []]
+        return "\n".join(x for x in lines if x)
     fails = [i for i in items if i.get("passed") is False]
     if items:
         secs = [i["seconds"] for i in items if i.get("seconds")]
@@ -749,7 +774,7 @@ def assistant_brief(run: dict, limit: int = 12) -> str:
         lines.append(f"FAILED {i['id']}: {'; '.join(i.get('reasons') or [])}")
         lines.append(f"  prompt: {i.get('prompt', '')[-300:]!r}")
         lines.append(f"  answer: {(i.get('answer') or '')[:500]!r}" + (f" (finish: {i['finish_reason']})" if i.get("finish_reason") else "")
-                     + (f", thought {i['thinking_words']} words first" if i.get("thinking_words") else ""))
+                     + (f", thought {i['thinking_words']} words first: {(i.get('thinking') or '')[:300]!r}" if i.get("thinking_words") else ""))
     if len(fails) > limit:
         lines.append(f"... and {len(fails) - limit} more failures")
     if run.get("error"):
@@ -757,10 +782,34 @@ def assistant_brief(run: dict, limit: int = 12) -> str:
     return "\n".join(lines)
 
 
+def run_csv(run: dict) -> str:
+    """A run as CSV: one row per answer, with the run's model, profile and sampling on every row."""
+    import csv
+    import io
+    out = io.StringIO()
+    w = csv.writer(out)
+    t, smp = run.get("target") or {}, run.get("sampling") or {}
+    w.writerow(["run_id", "started_at", "checklist", "model", "profile", "launch_command", "temperature", "top_p", "max_tokens",
+                "item", "result", "reasons", "seconds", "prompt_tokens", "completion_tokens", "tps", "thinking_words",
+                "finish_reason", "prompt", "answer", "thinking"])
+    for i in run.get("items") or []:
+        w.writerow([run["run_id"], time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run.get("started_at") or 0)),
+                    run["checklist"]["name"], t.get("model"), t.get("profile_name") or "", t.get("command") or "",
+                    smp.get("temperature", ""), smp.get("top_p", ""), smp.get("max_tokens", ""), i.get("id"),
+                    "pass" if i.get("passed") else "fail" if i.get("passed") is False else "not graded",
+                    "; ".join(i.get("reasons") or []), i.get("seconds") or "", i.get("prompt_tokens") or "",
+                    i.get("completion_tokens") or "", i.get("tps") or "", i.get("thinking_words") or "",
+                    i.get("finish_reason") or "", i.get("prompt") or "", i.get("answer") or "", i.get("thinking") or ""])
+    return out.getvalue()
+
+
+ITEM_ASK_DEFAULT = ("Why did the model answer this item the way it did? Read its thinking: where did it go wrong, "
+                    "and is that the model or its launch and sampling settings? What would you change?")
+
 ASK_DEFAULT = ("Why did the model fail these items? Is it the model itself, or the way it was launched or sampled? "
                "Suggest specific changes to the launch command or sampling (temperature, top_p, MoE expert offload, "
                "KV cache type, context size, flash attention) that would most likely fix them, and say which "
                "you are less sure of.")
 
 __all__ = ["Checklist", "ChecklistError", "Library", "Runner", "Run", "check", "parse_yaml", "inspect_items",
-           "inspect_tasks", "inspect_available", "assistant_brief", "haystack_prompt", "loops", "strip_thinking", "ASK_DEFAULT"]
+           "inspect_tasks", "inspect_available", "assistant_brief", "run_csv", "ITEM_ASK_DEFAULT", "haystack_prompt", "loops", "strip_thinking", "ASK_DEFAULT"]

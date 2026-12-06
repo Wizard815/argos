@@ -311,6 +311,12 @@
         <div class="grid2">
           <div>
             <div class="card">
+              <div class="card-head"><h2>Recent tests</h2><span class="spacer"></span>
+                <label class="check"><input type="checkbox" id="ckOnlySel"> only the checklist picked below</label></div>
+              <p class="hint" style="margin-top:0">Same checklist, different settings: compare the scores. <b>Details</b> opens a test with every answer, its thinking and the log; ask the Assistant about any of it.</p>
+              <div class="table-wrap" style="max-height:330px;overflow:auto"><table id="ckRuns" class="dense"></table></div>
+            </div>
+            <div class="card">
               <div class="card-head"><h2>Checklists</h2><span class="spacer"></span>
                 <input type="file" id="ckFile" accept=".yaml,.yml,.py" hidden>
                 <button class="btn sm" id="ckImport" title="A YAML checklist or an Inspect AI task (.py)"><i data-icon="download"></i>Import file</button>
@@ -326,14 +332,10 @@
                 <button class="btn danger" id="ckStop" disabled><i data-icon="square"></i>Stop</button>
               </div>
             </div>
-            <div class="card">
-              <div class="card-head"><h2>Earlier runs</h2><span class="spacer"></span><span class="hint">same checklist, different settings: compare the scores</span></div>
-              <div class="table-wrap"><table id="ckRuns" class="dense"></table></div>
-            </div>
           </div>
           <div>
             <div class="card">
-              <div class="card-head"><h2 id="ckResTitle">Result</h2><span class="spacer"></span><span id="ckScore"></span></div>
+              <div class="card-head"><h2 id="ckResTitle">Result</h2><span class="spacer"></span><span id="ckScore"></span><span id="ckResBtns" class="row nowrap" style="gap:4px"></span></div>
               <div id="ckResult"><div class="empty">Run a checklist, or pick an earlier run.</div></div>
             </div>
             <div class="card">

@@ -2185,9 +2185,12 @@ setInterval(() => {
 }, 1500);
 
 // ── Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
-const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [],
+const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [], info: null, onlySel: false,
   form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "" } };
 function ckPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "checklists"; }
+const ckPill = (passed) => h("span", { class: `pill ${passed === true ? "ok" : passed === false ? "bad" : "warn"}` }, passed === true ? "pass" : passed === false ? "fail" : "not graded");
+const ckScorePill = (s) => h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed}/${s.total} · ${num(s.percent, 0)}%`);
+function ckDownload(path) { const a = h("a", { href: path, download: "" }); document.body.append(a); a.click(); a.remove(); }
 async function loadChecklistsTab() {
   if (!CK.built) {
     CK.built = true;
@@ -2203,8 +2206,9 @@ async function loadChecklistsTab() {
       if (!CK.run) return;
       try { await api("POST", `/api/checklists/runs/${CK.run.run_id}/stop`); toast("Stopping after the answer in progress.", "ok"); } catch (e) { fail(e); }
     };
-    $("#ckAskBtn").onclick = ckAsk;
-    $("#ckAskQ").addEventListener("keydown", (e) => { if (e.key === "Enter") ckAsk(); });
+    $("#ckAskBtn").onclick = () => ckAsk($("#ckAnswer"), CK.run, "", $("#ckAskQ").value.trim());
+    $("#ckAskQ").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#ckAskBtn").click(); });
+    $("#ckOnlySel").onchange = () => { CK.onlySel = $("#ckOnlySel").checked; renderCkRuns(); };
   }
   try {
     const r = await api("GET", "/api/checklists");
@@ -2214,7 +2218,7 @@ async function loadChecklistsTab() {
     CK.models = t.models; CK.running = t.running;
     if (!CK.form.target && CK.models.length) CK.form.target = `m:${CK.models[0]}`;
   } catch (e) { fail(e); }
-  renderCkList(); renderCkForm();
+  renderCkList(); renderCkForm(); ckLoadInfo();
   await loadCkRuns();
   if (!CK.run && CK.runs.length) await showCkRun(CK.runs[0].run_id);
   else renderCkRun();
@@ -2222,16 +2226,17 @@ async function loadChecklistsTab() {
 function renderCkList() {
   fill($("#ckList"), CK.list.length ? h("div", { class: "ody-list" }, CK.list.map((c) => h("div", {
     class: `launch${CK.sel === c.id ? " sel" : ""}`, role: "button", tabindex: "0", "aria-pressed": CK.sel === c.id ? "true" : "false",
-    onclick: () => { CK.sel = c.id; CK.form.task = ""; renderCkList(); renderCkForm(); loadCkRuns(); },
-    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } } },
+    onclick: () => { CK.sel = c.id; CK.form.task = ""; renderCkList(); renderCkForm(); renderCkRuns(); },
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.currentTarget.click(); } } },
     h("span", { class: `pill ${c.error ? "bad" : c.kind === "inspect" ? "accent" : "ok"}` }, c.error ? "broken" : c.kind === "inspect" ? "Inspect" : "YAML"),
     h("div", { class: "who" }, h("div", { class: "t" }, c.name, c.builtin ? h("span", { class: "chip", style: "margin-left:6px" }, "built-in") : null),
       h("div", { class: "s" }, c.error || [c.kind === "inspect" ? `${c.tasks.length} task(s): ${c.tasks.join(", ")}` : `${c.items} item(s)`, c.description].filter(Boolean).join(" · "))),
     h("div", { class: "row end nowrap" },
       iconBtn("eye", "View the file", (e) => { e.stopPropagation(); ckSource(c); }, "ghost sm"),
+      iconBtn("download", `Export ${c.file}`, (e) => { e.stopPropagation(); ckDownload(`/api/checklists/${encodeURIComponent(c.id)}/download`); }, "ghost sm"),
       c.builtin ? null : iconBtn("trash", "Delete this checklist", async (e) => {
         e.stopPropagation();
-        if (!(await confirmBox(`Delete the checklist ${c.name}? Its earlier runs stay.`))) return;
+        if (!(await confirmBox(`Delete the checklist ${c.name}? Its earlier tests stay.`))) return;
         try { await api("DELETE", `/api/checklists/${encodeURIComponent(c.id)}`); toast("Deleted.", "ok"); loadChecklistsTab(); } catch (er) { fail(er); }
       }, "ghost sm")))))
     : h("div", { class: "empty" }, "No checklists. Import a YAML or Inspect .py file."));
@@ -2240,7 +2245,8 @@ async function ckSource(c) {
   try {
     const r = await api("GET", `/api/checklists/${encodeURIComponent(c.id)}/source`);
     modal(`${c.name} (${c.file})`, h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:60vh;overflow:auto" }, r.source),
-      [{ label: "Copy", run: () => copyText(r.source) }, { label: "Close", run: (cl) => cl() }]);
+      [{ label: "Copy", run: () => copyText(r.source) }, { label: "Export", run: () => ckDownload(`/api/checklists/${encodeURIComponent(c.id)}/download`) },
+        { label: "Close", run: (cl) => cl() }]);
   } catch (e) { fail(e); }
 }
 async function ckImport(filename, text, replace = false) {
@@ -2264,6 +2270,28 @@ function ckPasteBox() {
     h("p", { class: "hint", style: "margin:0" }, "YAML: items with a prompt and checks (contains, not_contains, contains_any, contains_all, equals, regex, not_regex, max_words, min_words, max_chars, json, tool_call, no_loops) and/or a rubric a judge model grades. Python: an Inspect AI task file. A .py file runs as code inside Argos, so only import ones you trust.")),
   [{ label: "Cancel", run: (c) => c() }, { label: "Import", cls: "primary", run: async (c) => { if (await ckImport(name.value.trim(), ta.value)) c(); } }]);
 }
+async function ckLoadInfo() {
+  const t = CK.form.target;
+  if (!t) { CK.info = null; renderCkInfo(); return; }
+  const qs = t.startsWith("r:") ? `running=${encodeURIComponent(t.slice(2))}` : `model=${encodeURIComponent(t.slice(2))}`;
+  CK.info = { loading: true };
+  renderCkInfo();
+  try { CK.info = await api("GET", `/api/checklists/model-info?${qs}`); } catch (e) { CK.info = { error: e.message }; }
+  if (CK.form.target === t) renderCkInfo();
+}
+function renderCkInfo() {
+  const el = $("#ckInfo");
+  if (!el) return;
+  const I = CK.info;
+  if (!I) return fill(el);
+  if (I.loading) return fill(el, h("p", { class: "hint", style: "margin:0" }, "Reading what Argos knows about this model…"));
+  if (I.error) return fill(el, h("p", { class: "hint", style: "margin:0" }, I.error));
+  fill(el, I.facts.length ? h("div", { class: "stats tight" }, I.facts.map((f) => h("div", { class: "stat", title: f.value },
+      h("div", { class: "k" }, f.label), h("div", { class: "v text" }, f.value))))
+    : h("p", { class: "hint", style: "margin:0" }, "Nothing recorded for this model yet: Inventory fills in once it has been loaded."),
+  I.profile_name ? h("p", { class: "hint", style: "margin:6px 0 0" }, `profile ${I.profile_name}`) : null,
+  I.command ? h("details", { style: "margin-top:6px" }, h("summary", { class: "muted mono-sm" }, "Launch command"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, I.command)) : null);
+}
 function renderCkForm() {
   const cl = CK.list.find((c) => c.id === CK.sel), F = CK.form;
   const field = (label, el, hint) => h("label", { class: "field" }, h("span", {}, label), el, hint ? h("span", { class: "muted mono-sm" }, hint) : null);
@@ -2275,17 +2303,26 @@ function renderCkForm() {
   const target = h("select", { "aria-label": "Model to test" },
     h("optgroup", { label: "Models the engine serves (loaded if needed)" }, CK.models.map((m) => h("option", { value: `m:${m}`, selected: F.target === `m:${m}` }, m))),
     CK.running.length ? h("optgroup", { label: "Running now" }, CK.running.map((r) => h("option", { value: `r:${r.id}`, selected: F.target === `r:${r.id}` }, `${r.label} (${r.where})`))) : null);
-  target.addEventListener("change", () => { F.target = target.value; });
+  target.addEventListener("change", () => { F.target = target.value; ckLoadInfo(); });
   if (!F.target && target.value) F.target = target.value;
   const judge = h("select", { "aria-label": "Judge model for rubrics" },
     h("option", { value: "assistant", selected: F.judge === "assistant" }, "the Assistant's model"),
     CK.models.map((m) => h("option", { value: m, selected: F.judge === m }, m)));
   judge.addEventListener("change", () => { F.judge = judge.value; });
+  // temperature: a slider, or the checklist's own (empty)
+  const tShow = h("span", { class: "mono-sm", style: "min-width:9ch;text-align:right", "aria-live": "polite" });
+  const tSlide = h("input", { type: "range", min: 0, max: 2, step: 0.05, value: F.temperature === "" ? 0.7 : F.temperature, style: "flex:1", "aria-label": "Temperature" });
+  const tOwn = h("input", { type: "checkbox", checked: F.temperature === "" });
+  const tSync = () => { tSlide.disabled = tOwn.checked; F.temperature = tOwn.checked ? "" : tSlide.value; tShow.textContent = tOwn.checked ? "checklist's" : Number(tSlide.value).toFixed(2); };
+  tSlide.addEventListener("input", tSync); tOwn.addEventListener("change", tSync); tSync();
   const kids = [
     h("div", { class: "wide" }, field("Checklist", h("div", { class: "mono-sm" }, cl ? `${cl.name} (${cl.kind === "inspect" ? "Inspect" : "YAML"})` : "pick one above"))),
     h("div", { class: "span2" }, field("Model", target, CK.models.length || CK.running.length ? "" : "the engine lists no models")),
     field(cl && cl.kind === "inspect" ? "Grader (model-graded scorers)" : "Judge (for rubrics)", judge),
-    field("Temperature", input("temperature", { inputmode: "decimal", placeholder: "checklist's" })),
+    h("div", { id: "ckInfo", class: "wide" }),
+    h("div", { class: "wide" }, h("label", { class: "field" }, h("span", {}, "Temperature"),
+      h("div", { class: "row nowrap", style: "gap:10px;align-items:center" }, tSlide, tShow,
+        h("label", { class: "check", style: "white-space:nowrap" }, tOwn, "use the checklist's")))),
     field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" })),
     field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" })),
     field("Repeats", input("repeats", { inputmode: "numeric" }), "each item, to see how steady it is"),
@@ -2297,6 +2334,7 @@ function renderCkForm() {
     if (!CK.inspect) kids.push(h("p", { class: "hint wide", style: "margin:0;color:var(--warn)" }, "Inspect AI is not installed in this container, so .py tasks cannot run. The Argos image has it unless it was built with ARGOS_INSPECT=0."));
   }
   fill($("#ckForm"), h("div", { class: "fields" }, kids));
+  renderCkInfo();
 }
 async function ckStart() {
   const F = CK.form;
@@ -2314,55 +2352,71 @@ async function ckStart() {
 }
 async function loadCkRuns() {
   try { CK.runs = (await api("GET", "/api/checklists/runs")).runs; } catch (e) { CK.runs = []; }
-  const sel = CK.runs.filter((r) => !CK.sel || r.checklist.id === CK.sel);
-  const shown = sel.length ? sel : CK.runs;
+  renderCkRuns();
+}
+function renderCkRuns() {
+  const shown = CK.onlySel ? CK.runs.filter((r) => r.checklist.id === CK.sel) : CK.runs;
   renderTable($("#ckRuns"), [
-    { key: "started_at", label: "When", cell: (r) => ago(r.started_at) },
+    { key: "started_at", label: "When", cell: (r) => h("span", { title: new Date(r.started_at * 1000).toLocaleString() }, ago(r.started_at)) },
     { label: "Checklist", cell: (r) => r.checklist.name },
     { label: "Model", cell: (r) => h("span", { title: r.target.command || "" }, r.target.label || r.target.model, r.target.profile_name ? h("span", { class: "muted" }, ` · ${r.target.profile_name}`) : null) },
     { label: "Temp", num: true, cell: (r) => (r.sampling.temperature ?? DASH) },
     { key: "score", label: "Score", num: true, sort: (r) => r.score.percent ?? -1,
       cell: (r) => r.running ? h("span", { class: "pill warn" }, "running") : r.state === "failed" ? h("span", { class: "pill bad", title: r.error }, "failed")
-        : r.score.total ? h("span", { class: `pill ${r.score.percent >= 80 ? "ok" : r.score.percent >= 50 ? "warn" : "bad"}` }, `${r.score.passed}/${r.score.total} · ${num(r.score.percent, 0)}%`) : DASH },
-    { label: "", cell: (r) => h("td", {}, h("div", { class: "row end nowrap" }, r.running ? null : iconBtn("trash", "Delete this run", async () => {
-      try { await api("DELETE", `/api/checklists/runs/${r.run_id}`); if (CK.run && CK.run.run_id === r.run_id) CK.run = null; loadCkRuns(); renderCkRun(); } catch (e) { fail(e); }
-    }, "ghost sm"))) },
-  ], shown, { key: null }, "No runs yet.", { onRow: (r) => showCkRun(r.run_id), rowClass: (r) => (CK.run && CK.run.run_id === r.run_id ? "sel" : "") });
+        : r.score.total ? ckScorePill(r.score) : DASH },
+    { label: "", cell: (r) => h("td", {}, h("div", { class: "row end nowrap" },
+      btn("Details", () => ckDetail(r.run_id), "sm ghost", "eye"),
+      r.running ? null : iconBtn("trash", "Delete this test", async () => {
+        try { await api("DELETE", `/api/checklists/runs/${r.run_id}`); if (CK.run && CK.run.run_id === r.run_id) CK.run = null; loadCkRuns(); renderCkRun(); } catch (e) { fail(e); }
+      }, "ghost sm"))) },
+  ], shown, { key: null }, CK.onlySel ? "No tests of this checklist yet." : "No tests yet.", { onRow: (r) => showCkRun(r.run_id), rowClass: (r) => (CK.run && CK.run.run_id === r.run_id ? "sel" : "") });
 }
 async function showCkRun(id) {
   try { CK.run = (await api("GET", `/api/checklists/runs/${encodeURIComponent(id)}`)).run; } catch (e) { fail(e); }
   fill($("#ckAnswer"));
-  renderCkRun(); loadCkRuns();
+  renderCkRun(); renderCkRuns();
+}
+function ckSetup(r) {
+  return [r.target.profile_name ? `profile: ${r.target.profile_name}` : "",
+    `launch: ${r.target.command || "unknown (not started by Argos's engine)"}`,
+    `sampling: ${JSON.stringify(r.sampling)}`, `judge: ${r.judge} · repeats: ${r.repeats}`,
+    `started ${new Date(r.started_at * 1000).toLocaleString()}${r.ended_at ? `, took ${num(r.ended_at - r.started_at, 0)} s` : ""}`].filter(Boolean).join("\n");
+}
+// one answer in full: prompt, thinking, answer, tool calls, every check, and asking the Assistant about it
+function ckItemBody(it, r) {
+  const answer = h("div");
+  return h("div", { class: "ck-detail", style: "gap:6px;margin:6px 0 10px" },
+    it.about ? h("p", { class: "hint", style: "margin:0" }, it.about) : null,
+    h("div", { class: "muted mono-sm" }, "Prompt"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:160px;overflow:auto" }, it.prompt || ""),
+    it.thinking ? h("details", {}, h("summary", { class: "muted mono-sm" }, `Thinking (${num(it.thinking_words, 0)} words)`),
+      h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:300px;overflow:auto" }, it.thinking))
+      : it.thinking_words ? h("div", { class: "muted mono-sm" }, `Thought ${num(it.thinking_words, 0)} words (not kept in tests run before thinking was saved)`) : null,
+    h("div", { class: "muted mono-sm" }, "Answer" + (it.finish_reason ? ` (finish: ${it.finish_reason})` : "")),
+    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, it.answer || "(empty)"),
+    (it.tool_calls || []).length ? h("pre", { class: "pre mono-sm" }, JSON.stringify(it.tool_calls, null, 1)) : null,
+    h("ul", { style: "margin:0;padding-left:18px" }, (it.checks || []).map((c) => h("li", {}, h("b", {}, c.passed === true ? "pass " : c.passed === false ? "FAIL " : "not graded "), `${c.check}: ${c.why}`))),
+    h("div", { class: "muted mono-sm" }, [it.seconds != null ? `${num(it.seconds, 1)} s` : "", it.prompt_tokens ? `${it.prompt_tokens} tokens in` : "",
+      it.completion_tokens ? `${it.completion_tokens} out` : "", it.tps ? `${num(it.tps, 1)} t/s` : ""].filter(Boolean).join(" · ")),
+    r.running ? null : h("div", {}, btn("Ask the assistant about this answer", () => ckAsk(answer, r, it.id), "sm", "message"), answer));
 }
 function renderCkRun() {
   const r = CK.run;
   $("#ckStop").disabled = !(r && r.running);
   $("#ckState").textContent = r ? (r.running ? `running: ${(r.items || []).length} answer(s) so far` : r.state) : "";
   $("#ckAskBtn").disabled = !r || r.running;
-  if (!r) { fill($("#ckResult"), h("div", { class: "empty" }, "Run a checklist, or pick an earlier run.")); fill($("#ckScore")); $("#ckLog").textContent = ""; return; }
+  if (!r) { fill($("#ckResult"), h("div", { class: "empty" }, "Run a checklist, or pick an earlier test.")); fill($("#ckScore")); fill($("#ckResBtns")); $("#ckLog").textContent = ""; return; }
   $("#ckResTitle").textContent = `${r.checklist.name} on ${r.target.label || r.target.model}`;
   const s = r.score;
   fill($("#ckScore"), s.total ? h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed} of ${s.total} passed (${num(s.percent, 0)}%)`) : null);
+  fill($("#ckResBtns"), r.running ? null : [btn("Details", () => ckDetail(r.run_id), "sm ghost", "eye"),
+    btn("JSON", () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=json`), "sm ghost", "download"),
+    btn("CSV", () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=csv`), "sm ghost", "download")]);
   const setup = h("details", { style: "margin-bottom:10px" }, h("summary", { class: "muted mono-sm" }, "Settings this ran with"),
-    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, [
-      r.target.profile_name ? `profile: ${r.target.profile_name}` : "",
-      `launch: ${r.target.command || "unknown (not started by Argos's engine)"}`,
-      `sampling: ${JSON.stringify(r.sampling)}`, `judge: ${r.judge} · repeats: ${r.repeats}`].filter(Boolean).join("\n")));
-  const rows = (r.items || []).map((it) => {
-    const open = h("details", {}, h("summary", { class: "mono-sm" }, it.id),
-      it.about ? h("p", { class: "hint" }, it.about) : null,
-      h("div", { class: "muted mono-sm" }, "Prompt"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:160px;overflow:auto" }, it.prompt || ""),
-      h("div", { class: "muted mono-sm" }, "Answer"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, it.answer || "(empty)"),
-      (it.tool_calls || []).length ? h("pre", { class: "pre mono-sm" }, JSON.stringify(it.tool_calls, null, 1)) : null,
-      h("ul", { style: "margin:6px 0 0;padding-left:18px" }, (it.checks || []).map((c) => h("li", {}, h("b", {}, c.passed === true ? "pass " : c.passed === false ? "FAIL " : "not graded "), `${c.check}: ${c.why}`))));
-    return [
-      h("span", { class: `pill ${it.passed === true ? "ok" : it.passed === false ? "bad" : "warn"}` }, it.passed === true ? "pass" : it.passed === false ? "fail" : "not graded"),
-      open,
-      it.passed ? DASH : h("span", {}, (it.reasons || []).join("; ") || DASH),
-      it.seconds != null ? `${num(it.seconds, 1)} s` : DASH,
-      it.tps ? `${num(it.tps, 1)} t/s` : it.completion_tokens ? `${it.completion_tokens} tok` : DASH,
-    ];
-  });
+    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, ckSetup(r)));
+  const rows = (r.items || []).map((it) => [ckPill(it.passed), h("details", {}, h("summary", { class: "mono-sm" }, it.id), ckItemBody(it, r)),
+    it.passed ? DASH : h("span", {}, (it.reasons || []).join("; ") || DASH),
+    it.seconds != null ? `${num(it.seconds, 1)} s` : DASH,
+    it.tps ? `${num(it.tps, 1)} t/s` : it.completion_tokens ? `${it.completion_tokens} tok` : DASH]);
   fill($("#ckResult"), setup, r.error ? h("p", { class: "hint", style: "color:var(--danger)" }, r.error) : null,
     rows.length ? h("div", { class: "table-wrap" }, simpleTable(["Result", "Item", "Why it failed", "Time", "Speed"], rows))
       : h("div", { class: "empty" }, r.running ? "Waiting for the first answer… (the model may be loading)" : "No answers."));
@@ -2370,15 +2424,33 @@ function renderCkRun() {
   log.textContent = r.log || "";
   log.scrollTop = log.scrollHeight;
 }
-async function ckAsk() {
-  if (!CK.run || CK.run.running) return;
-  const b = $("#ckAskBtn"), box = $("#ckAnswer");
-  b.disabled = true;
-  fill(box, h("p", { class: "hint" }, "Asking the assistant… (the first question can take a moment while it loads)"));
+// a whole test in a window: setup, model facts, every answer opened up, the log, export, and the Assistant
+async function ckDetail(id) {
+  let r;
+  try { r = (await api("GET", `/api/checklists/runs/${encodeURIComponent(id)}`)).run; } catch (e) { return fail(e); }
+  const s = r.score, answer = h("div"), q = h("input", { type: "text", placeholder: "Why did it fail, and what should I change? (default question)", "aria-label": "Question for the assistant", style: "flex:1" });
+  const failsFirst = (r.items || []).slice().sort((a, b) => (a.passed === false ? 0 : 1) - (b.passed === false ? 0 : 1));
+  modal(`${r.checklist.name} on ${r.target.label || r.target.model}`, h("div", { class: "ck-detail" },
+    h("div", { class: "row", style: "gap:8px" }, s.total ? ckScorePill(s) : null, h("span", { class: "hint", style: "margin:0" }, r.state), r.error ? h("span", { class: "hint", style: "color:var(--danger);margin:0" }, r.error) : null),
+    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, ckSetup(r)),
+    h("div", { class: "row nowrap" }, q, btn("Ask about the whole test", () => ckAsk(answer, r, "", q.value.trim()), "sm primary", "message")), answer,
+    h("h3", { style: "margin:8px 0 0" }, `Answers (${(r.items || []).length}), failures first`),
+    failsFirst.map((it) => h("details", { open: it.passed === false, style: "border-top:1px solid var(--line);padding-top:6px" },
+      h("summary", { class: "row nowrap", style: "gap:8px;cursor:pointer" }, ckPill(it.passed), h("b", { class: "mono-sm" }, it.id),
+        it.passed ? null : h("span", { class: "muted mono-sm" }, (it.reasons || []).join("; "))), ckItemBody(it, r))),
+    h("details", {}, h("summary", { class: "muted mono-sm" }, "Log"), h("pre", { class: "pre log", style: "max-height:300px" }, r.log || ""))),
+  [{ label: "Export JSON", icon: "download", run: () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=json`) },
+    { label: "Export CSV", icon: "download", run: () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=csv`) },
+    { label: "Close", run: (c) => c() }]);
+  $$(".modal").pop()?.classList.add("wide");
+}
+async function ckAsk(box, run, itemId = "", question = "") {
+  if (!run || run.running) return;
+  fill(box, h("p", { class: "hint" }, "Asking the assistant… (it gets the answers, the thinking, the launch command and the model's Inventory record; the first question can take a moment while it loads)"));
   try {
-    const r = await api("POST", `/api/checklists/runs/${CK.run.run_id}/ask`, { question: $("#ckAskQ").value.trim() }, 360000);
-    fill(box, h("div", { class: "answer", style: "white-space:pre-wrap" }, r.answer));
-  } catch (e) { fill(box, h("p", { class: "hint" }, e.message, ". Set the assistant up under Assistant.")); } finally { b.disabled = false; }
+    const r = await api("POST", `/api/checklists/runs/${run.run_id}/ask`, { question, item_id: itemId }, 360000);
+    fill(box, h("div", { class: "answer", style: "white-space:pre-wrap", role: "status" }, r.answer));
+  } catch (e) { fill(box, h("p", { class: "hint" }, e.message, ". Set the assistant up under Assistant.")); }
 }
 async function pollCk() {
   const was = CK.run.running;
