@@ -85,6 +85,28 @@ Odysseus' keys stay in Odysseus, so each imported server needs its own key from 
 - The server runs sshd and accepts key login.
 - Argos and the server are on a Docker network that can reach each other, if the server is another container.
 
+## GPU readings need no tools in Argos
+
+Argos does not need rocm-smi, amd-smi or a ROCm of its own to show AMD cards.
+With none of them it reads the kernel's files under `/sys/class/drm`, which
+every container can see with no GPU passed in: VRAM, busy %, edge, hotspot
+and HBM temperatures, power and fan. It tries LACT, nvidia-smi and rocm-smi
+first, and uses them when they are there.
+
+What goes wrong:
+
+- With several cards and no rocm-smi, the cards are numbered 0, 1, ... in
+  `/sys/class/drm` order, HIP's usual order. Check it once against
+  `rocm-smi` in your llama.cpp container
+  (`docker exec mx-llamacpp-ssh rocm-smi`).
+- NVIDIA has no such files. nvidia-smi comes from the NVIDIA runtime, not the
+  image: run Argos with `--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES=all` and
+  `NVIDIA_DRIVER_CAPABILITIES=utility` (Unraid's Nvidia Driver plugin makes
+  the runtime). The host's own nvidia-smi is then mounted in, so the image
+  does not grow.
+- Setting power caps and clocks (gpu power profiles) still needs a writable
+  `/sys/class/drm`, rocm-smi or amd-smi: reading is free, changing is not.
+
 ## Building a runner for ROCm (whisper.cpp, stable-diffusion.cpp)
 
 A runner built from source needs a ROCm **SDK** inside the Argos container: its
