@@ -1,0 +1,27 @@
+name: Tool calling
+description: Picks the right tool with the right arguments, and answers directly when no tool is needed. Checks the chat template and --jinja.
+settings: {temperature: 0.1, max_tokens: 1024}
+items:
+  - id: weather-tool
+    prompt: What's the weather like in Paris right now?
+    tools: &tools
+      - type: function
+        function:
+          name: get_weather
+          description: Current weather for a city
+          parameters: {type: object, properties: {city: {type: string}}, required: [city]}
+      - type: function
+        function:
+          name: set_timer
+          description: Start a timer
+          parameters: {type: object, properties: {minutes: {type: integer}}, required: [minutes]}
+    checks: [{tool_call: {name: get_weather, args: {city: Paris}}}]
+  - id: timer-tool
+    prompt: Set a timer for 25 minutes please.
+    tools: *tools
+    checks: [{tool_call: {name: set_timer, args: {minutes: 25}}}]
+  - id: no-tool-needed
+    about: A model that calls a tool for everything wastes time and confuses apps.
+    prompt: What is the capital of Japan? Answer in one word.
+    tools: *tools
+    checks: [{contains: "Tokyo"}]

@@ -104,6 +104,7 @@ def _env_config() -> dict:
         "ROOT": ROOT,
         "DB": env("ARGOS_DB") or env("PROFILEBUILDER_DB", os.path.join(ROOT, "data.db")),
         "RUNS_DIR": env("ARGOS_RUNS_DIR") or env("PROFILEBUILDER_RUNS_DIR", os.path.join(ROOT, "runs")),
+        "CHECKLISTS_DIR": env("ARGOS_CHECKLISTS_DIR", ""),  # default: "checklists" beside the runs folder
         "MODELS_DIR": env("MODELS_DIR", ""),
         "ENGINE_URL": env("ARGOS_ENGINE_URL", ""),
         "HF_ENDPOINT": env("HF_ENDPOINT", ""),
@@ -392,6 +393,17 @@ def create_app(config: dict | None = None) -> Flask:
               + (" (stopped)" if run.stopped else f", exit code {run.exit_code}" if run.exit_code else ""),
               level="info" if rows else "warn", data={"bench_id": run.bench_id})
     app.extensions["pb"].benches = Benches(on_done=save_bench)
+    from . import checklists as checklists_mod
+
+    def checklist_done(run):
+        s = run.score()
+        event("bench", f"checklist {run.checklist['name']} on {run.target.get('label')}: {run.state}"
+              + (f", {s['passed']}/{s['total']} passed" if s["total"] else "") + (f" ({run.error})" if run.error else ""),
+              level="warn" if run.state == "failed" else "info", data={"checklist_run": run.run_id})
+    cl_dir = cfg.get("CHECKLISTS_DIR") or os.path.join(os.path.dirname(os.path.abspath(cfg["RUNS_DIR"])), "checklists")
+    app.extensions["pb"].checklists = checklists_mod.Runner(
+        checklists_mod.Library(cl_dir), judge=lambda system, user: app.extensions["pb"].assistant.ask_json(system, user, 400),
+        on_done=checklist_done)
     from . import gputools
     gputools.configure(settings.get("gpu"))
     app.extensions["runner"] = runner
@@ -540,9 +552,9 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)

@@ -1,0 +1,26 @@
+name: Long context recall
+description: Finds a fact hidden in long filler text at different depths. Compare KV cache types (f16, q8_0, q4_0), context sizes and RoPE settings.
+settings: {temperature: 0, max_tokens: 256}
+items:
+  - id: recall-2k-middle
+    haystack: {words: 1500, needle: "The vault code is 4417.", at: 0.5}
+    prompt: What is the vault code? Answer with just the code.
+    checks: [{contains: "4417"}]
+  - id: recall-6k-start
+    haystack: {words: 4500, needle: "The meeting moved to Thursday at 3 pm in room Juniper.", at: 0.05}
+    prompt: Which room is the meeting in? One word.
+    checks: [{contains: "Juniper"}]
+  - id: recall-12k-deep
+    about: Needs a context of at least 16k. Fails here with a smaller -c are a launch setting, not the model.
+    haystack: {words: 9000, needle: "Remember this: the courier's name is Oriane Vasquez.", at: 0.3}
+    prompt: What is the courier's name?
+    checks: [{contains: "Oriane"}]
+  - id: recall-24k-end
+    about: Needs a context of at least 32k.
+    haystack: {words: 18000, needle: "Final note: the backup drive is labelled BLUE-42.", at: 0.95}
+    prompt: How is the backup drive labelled?
+    checks: [{contains: "BLUE-42"}]
+  - id: two-facts-12k
+    haystack: {words: 9000, needle: "Alpha team uses port 7310. Bravo team uses port 7420.", at: 0.6}
+    prompt: Which port does Bravo team use? Just the number.
+    checks: [{contains: "7420"}, {not_contains: "7310"}]

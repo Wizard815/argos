@@ -1,0 +1,100 @@
+---
+title: Checklist benchmarks (graded quality tests)
+summary: Run prompt checklists (Argos YAML or Inspect AI tasks) against a model, graded pass or fail with reasons, tied to the launch command, with the Assistant explaining failures.
+category: guides
+tags: [benchmark, checklist, eval, evaluation, quality, grading, rubric, judge, inspect, inspect ai, temperature, kv cache, moe, tool calling, long context]
+config_keys: []
+updated: 2026-12-06
+---
+
+# Checklist benchmarks
+
+Speed tests tell you how fast a model is. A checklist tells you whether it
+still gets things right with these settings. Use it after you change a
+quant, the KV cache type, MoE offload, the context size or the temperature.
+
+Open **Benchmarks -> Checklists**, pick a checklist and a model, and press
+**Run checklist**. Every item comes back **pass** or **fail** with the reason
+("missing “391”", "cut off at max_tokens (64)", "repeats itself"). Each run
+keeps the model's launch command, its profile and the sampling used, so
+**Earlier runs** compares the same checklist across settings.
+
+**Why did it fail?** sends the failures (prompt, answer, reasons), the
+launch command and the sampling to the Assistant. It answers whether the
+model or the settings are at fault and what to change.
+
+## Built-in checklists
+
+| Checklist | What it catches |
+|---|---|
+| Basics | broken quants, bad cache, ignoring the format |
+| Long context recall | facts lost in long prompts: compare `-ctk`/`-ctv` types and `-c` sizes. Items that need more context than the model was launched with fail. |
+| Tool calling | wrong tool or arguments: often a chat template or missing `--jinja` |
+| Sampling stability | loops, rambling and cut-offs: run it with **Repeats** at two or three temperatures |
+
+## Write your own (YAML)
+
+Import a `.yaml` file or paste one:
+
+```yaml
+name: House questions
+description: what FAITH gets asked most
+system: You are a helpful home assistant.   # optional
+settings: {temperature: 0.2, max_tokens: 512}   # optional; the Run form can override
+items:
+  - id: math
+    prompt: What is 17*23? Just the number.
+    checks: [{contains: "391"}, {max_words: 3}]
+  - id: recall
+    haystack: {words: 6000, needle: "The vault code is 4417.", at: 0.4}
+    prompt: What is the vault code?
+    checks: [{contains: "4417"}]
+  - id: lights
+    prompt: Turn on the kitchen lights.
+    tools: [{type: function, function: {name: light_on, parameters: {type: object, properties: {room: {type: string}}}}}]
+    checks: [{tool_call: {name: light_on, args: {room: kitchen}}}]
+  - id: tone
+    prompt: Explain DNS to a ten-year-old.
+    rubric: Simple words, correct, under 80 words.
+```
+
+Checks: `contains`, `not_contains`, `contains_any`, `contains_all`, `equals`,
+`regex`, `not_regex`, `max_words`, `min_words`, `max_chars`, `json` (with
+optional `keys`), `tool_call` (`name`, optional `args`) and `no_loops`.
+Text checks ignore case. `<think>` blocks are taken out of the answer before
+checking. An answer cut off at `max_tokens` always fails, with that reason.
+
+A `rubric` is graded by a judge model: the Assistant's model by default, or
+any engine model picked as **Judge**. With no judge set up, rubric items show
+**not graded** instead of failing. Every item needs checks, a rubric, or both.
+
+## Inspect AI tasks (.py)
+
+Import an [Inspect AI](https://inspect.aisi.org.uk) task file to run it
+against an Argos model. Argos runs `inspect eval` with the
+`openai-api/argos/<model>` provider (plain chat completions) and reads the
+log back: each sample is an item and each scorer a check. **Grader** sets the
+model for model-graded scorers. **Limit samples** runs the first N.
+
+- The Argos image ships with Inspect AI. An image built with
+  `--build-arg ARGOS_INSPECT=0` does not have it: .py tasks then refuse to run.
+- A .py file is code and runs inside the Argos container. Only import files
+  you trust.
+- Datasets that a task downloads need the container to reach the internet.
+
+## Where things are kept
+
+Imported checklists and runs are files under `checklists/` next to the runs
+folder (`/data/checklists` in the image). Set `ARGOS_CHECKLISTS_DIR` to put
+them elsewhere. The newest 200 runs are kept.
+
+## What goes wrong
+
+- **Every item fails with "the request failed"**: the model did not load, or
+  the engine is down. Check the model under Playground first.
+- **"a checklist is already running"**: one run at a time, so two runs don't
+  slow each other's answers. Stop it, or wait.
+- **Long-context items fail but short ones pass**: the launch `-c` is too
+  small, or the KV cache type is too lossy. Compare with `-ctk q8_0`.
+- **Rubric items say "not graded"**: the Assistant is not set up. Set it up
+  under Assistant, or pick an engine model as Judge.

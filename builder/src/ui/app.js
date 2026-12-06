@@ -424,7 +424,7 @@ const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
   models: () => { loadLibrary(); loadCatalog(); loadDownloads(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
-  perf: () => loadPerf(),
+  perf: () => { loadPerf(); if (ckPane()) loadChecklistsTab(); },
   schedule: () => { loadSchedule(); loadLive(); },
   inventory: () => loadInventory(),
   logs: () => loadLogs(),
@@ -2182,6 +2182,216 @@ async function pollBench() {
 setInterval(() => {
   const onTab = S.view === "playground" && $(".tabs[data-tabs=playground] button.on")?.dataset.pane === "bench";
   if (onTab && BN.run && BN.run.running) pollBench();
+}, 1500);
+
+// ── Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
+const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [],
+  form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "" } };
+function ckPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "checklists"; }
+async function loadChecklistsTab() {
+  if (!CK.built) {
+    CK.built = true;
+    $("#ckImport").onclick = () => $("#ckFile").click();
+    $("#ckFile").onchange = async () => {
+      const f = $("#ckFile").files[0];
+      $("#ckFile").value = "";
+      if (f) await ckImport(f.name, await f.text());
+    };
+    $("#ckPaste").onclick = ckPasteBox;
+    $("#ckRun").onclick = ckStart;
+    $("#ckStop").onclick = async () => {
+      if (!CK.run) return;
+      try { await api("POST", `/api/checklists/runs/${CK.run.run_id}/stop`); toast("Stopping after the answer in progress.", "ok"); } catch (e) { fail(e); }
+    };
+    $("#ckAskBtn").onclick = ckAsk;
+    $("#ckAskQ").addEventListener("keydown", (e) => { if (e.key === "Enter") ckAsk(); });
+  }
+  try {
+    const r = await api("GET", "/api/checklists");
+    CK.list = r.checklists; CK.inspect = r.inspect;
+    if (!CK.sel || !CK.list.some((c) => c.id === CK.sel)) CK.sel = (CK.list.find((c) => !c.error) || {}).id || "";
+    const t = await api("GET", "/api/checklists/targets");
+    CK.models = t.models; CK.running = t.running;
+    if (!CK.form.target && CK.models.length) CK.form.target = `m:${CK.models[0]}`;
+  } catch (e) { fail(e); }
+  renderCkList(); renderCkForm();
+  await loadCkRuns();
+  if (!CK.run && CK.runs.length) await showCkRun(CK.runs[0].run_id);
+  else renderCkRun();
+}
+function renderCkList() {
+  fill($("#ckList"), CK.list.length ? h("div", { class: "ody-list" }, CK.list.map((c) => h("div", {
+    class: `launch${CK.sel === c.id ? " sel" : ""}`, role: "button", tabindex: "0", "aria-pressed": CK.sel === c.id ? "true" : "false",
+    onclick: () => { CK.sel = c.id; CK.form.task = ""; renderCkList(); renderCkForm(); loadCkRuns(); },
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } } },
+    h("span", { class: `pill ${c.error ? "bad" : c.kind === "inspect" ? "accent" : "ok"}` }, c.error ? "broken" : c.kind === "inspect" ? "Inspect" : "YAML"),
+    h("div", { class: "who" }, h("div", { class: "t" }, c.name, c.builtin ? h("span", { class: "chip", style: "margin-left:6px" }, "built-in") : null),
+      h("div", { class: "s" }, c.error || [c.kind === "inspect" ? `${c.tasks.length} task(s): ${c.tasks.join(", ")}` : `${c.items} item(s)`, c.description].filter(Boolean).join(" · "))),
+    h("div", { class: "row end nowrap" },
+      iconBtn("eye", "View the file", (e) => { e.stopPropagation(); ckSource(c); }, "ghost sm"),
+      c.builtin ? null : iconBtn("trash", "Delete this checklist", async (e) => {
+        e.stopPropagation();
+        if (!(await confirmBox(`Delete the checklist ${c.name}? Its earlier runs stay.`))) return;
+        try { await api("DELETE", `/api/checklists/${encodeURIComponent(c.id)}`); toast("Deleted.", "ok"); loadChecklistsTab(); } catch (er) { fail(er); }
+      }, "ghost sm")))))
+    : h("div", { class: "empty" }, "No checklists. Import a YAML or Inspect .py file."));
+}
+async function ckSource(c) {
+  try {
+    const r = await api("GET", `/api/checklists/${encodeURIComponent(c.id)}/source`);
+    modal(`${c.name} (${c.file})`, h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:60vh;overflow:auto" }, r.source),
+      [{ label: "Copy", run: () => copyText(r.source) }, { label: "Close", run: (cl) => cl() }]);
+  } catch (e) { fail(e); }
+}
+async function ckImport(filename, text, replace = false) {
+  try {
+    const r = await api("POST", "/api/checklists", { filename, text, replace });
+    toast(`Imported ${r.checklist.name}.`, "ok");
+    CK.sel = r.checklist.id;
+    await loadChecklistsTab();
+    return true;
+  } catch (e) {
+    if (/already a checklist/.test(e.message) && !replace && (await confirmBox(`${e.message}. Replace it?`, "Replace"))) return ckImport(filename, text, true);
+    fail(e);
+    return false;
+  }
+}
+function ckPasteBox() {
+  const name = h("input", { type: "text", placeholder: "File name, e.g. my-checks.yaml or my_task.py", "aria-label": "File name" });
+  const ta = h("textarea", { rows: 16, spellcheck: "false", "aria-label": "Checklist text",
+    placeholder: "name: My checks\nitems:\n  - id: math\n    prompt: What is 17*23? Just the number.\n    checks: [{contains: \"391\"}]\n  - id: tone\n    prompt: Explain DNS to a kid.\n    rubric: Simple words, correct, under 80 words." });
+  modal("Paste a checklist", h("div", { class: "stack" }, name, ta,
+    h("p", { class: "hint", style: "margin:0" }, "YAML: items with a prompt and checks (contains, not_contains, contains_any, contains_all, equals, regex, not_regex, max_words, min_words, max_chars, json, tool_call, no_loops) and/or a rubric a judge model grades. Python: an Inspect AI task file. A .py file runs as code inside Argos, so only import ones you trust.")),
+  [{ label: "Cancel", run: (c) => c() }, { label: "Import", cls: "primary", run: async (c) => { if (await ckImport(name.value.trim(), ta.value)) c(); } }]);
+}
+function renderCkForm() {
+  const cl = CK.list.find((c) => c.id === CK.sel), F = CK.form;
+  const field = (label, el, hint) => h("label", { class: "field" }, h("span", {}, label), el, hint ? h("span", { class: "muted mono-sm" }, hint) : null);
+  const input = (key, attrs = {}) => {
+    const el = h("input", { type: "text", value: F[key], ...attrs });
+    el.addEventListener("input", () => { F[key] = el.value.trim(); });
+    return el;
+  };
+  const target = h("select", { "aria-label": "Model to test" },
+    h("optgroup", { label: "Models the engine serves (loaded if needed)" }, CK.models.map((m) => h("option", { value: `m:${m}`, selected: F.target === `m:${m}` }, m))),
+    CK.running.length ? h("optgroup", { label: "Running now" }, CK.running.map((r) => h("option", { value: `r:${r.id}`, selected: F.target === `r:${r.id}` }, `${r.label} (${r.where})`))) : null);
+  target.addEventListener("change", () => { F.target = target.value; });
+  if (!F.target && target.value) F.target = target.value;
+  const judge = h("select", { "aria-label": "Judge model for rubrics" },
+    h("option", { value: "assistant", selected: F.judge === "assistant" }, "the Assistant's model"),
+    CK.models.map((m) => h("option", { value: m, selected: F.judge === m }, m)));
+  judge.addEventListener("change", () => { F.judge = judge.value; });
+  const kids = [
+    h("div", { class: "wide" }, field("Checklist", h("div", { class: "mono-sm" }, cl ? `${cl.name} (${cl.kind === "inspect" ? "Inspect" : "YAML"})` : "pick one above"))),
+    h("div", { class: "span2" }, field("Model", target, CK.models.length || CK.running.length ? "" : "the engine lists no models")),
+    field(cl && cl.kind === "inspect" ? "Grader (model-graded scorers)" : "Judge (for rubrics)", judge),
+    field("Temperature", input("temperature", { inputmode: "decimal", placeholder: "checklist's" })),
+    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" })),
+    field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" })),
+    field("Repeats", input("repeats", { inputmode: "numeric" }), "each item, to see how steady it is"),
+  ];
+  if (cl && cl.kind === "inspect") {
+    const task = h("select", { "aria-label": "Inspect task" }, h("option", { value: "" }, "every task"), cl.tasks.map((t) => h("option", { value: t, selected: F.task === t }, t)));
+    task.addEventListener("change", () => { F.task = task.value; });
+    kids.push(field("Task", task), field("Limit samples", input("limit", { inputmode: "numeric", placeholder: "all" })));
+    if (!CK.inspect) kids.push(h("p", { class: "hint wide", style: "margin:0;color:var(--warn)" }, "Inspect AI is not installed in this container, so .py tasks cannot run. The Argos image has it unless it was built with ARGOS_INSPECT=0."));
+  }
+  fill($("#ckForm"), h("div", { class: "fields" }, kids));
+}
+async function ckStart() {
+  const F = CK.form;
+  if (!CK.sel) return toast("Pick a checklist first.", "err");
+  if (!F.target) return toast("Pick a model to test.", "err");
+  const body = { checklist_id: CK.sel, judge: F.judge, temperature: F.temperature, top_p: F.top_p, max_tokens: F.max_tokens,
+    repeats: F.repeats || 1, task: F.task, limit: F.limit };
+  if (F.target.startsWith("r:")) body.running = F.target.slice(2); else body.model = F.target.slice(2);
+  try {
+    CK.run = (await api("POST", "/api/checklists/run", body)).run;
+    fill($("#ckAnswer"));
+    toast("Checklist started.", "ok");
+  } catch (e) { fail(e); }
+  renderCkRun(); loadCkRuns();
+}
+async function loadCkRuns() {
+  try { CK.runs = (await api("GET", "/api/checklists/runs")).runs; } catch (e) { CK.runs = []; }
+  const sel = CK.runs.filter((r) => !CK.sel || r.checklist.id === CK.sel);
+  const shown = sel.length ? sel : CK.runs;
+  renderTable($("#ckRuns"), [
+    { key: "started_at", label: "When", cell: (r) => ago(r.started_at) },
+    { label: "Checklist", cell: (r) => r.checklist.name },
+    { label: "Model", cell: (r) => h("span", { title: r.target.command || "" }, r.target.label || r.target.model, r.target.profile_name ? h("span", { class: "muted" }, ` · ${r.target.profile_name}`) : null) },
+    { label: "Temp", num: true, cell: (r) => (r.sampling.temperature ?? DASH) },
+    { key: "score", label: "Score", num: true, sort: (r) => r.score.percent ?? -1,
+      cell: (r) => r.running ? h("span", { class: "pill warn" }, "running") : r.state === "failed" ? h("span", { class: "pill bad", title: r.error }, "failed")
+        : r.score.total ? h("span", { class: `pill ${r.score.percent >= 80 ? "ok" : r.score.percent >= 50 ? "warn" : "bad"}` }, `${r.score.passed}/${r.score.total} · ${num(r.score.percent, 0)}%`) : DASH },
+    { label: "", cell: (r) => h("td", {}, h("div", { class: "row end nowrap" }, r.running ? null : iconBtn("trash", "Delete this run", async () => {
+      try { await api("DELETE", `/api/checklists/runs/${r.run_id}`); if (CK.run && CK.run.run_id === r.run_id) CK.run = null; loadCkRuns(); renderCkRun(); } catch (e) { fail(e); }
+    }, "ghost sm"))) },
+  ], shown, { key: null }, "No runs yet.", { onRow: (r) => showCkRun(r.run_id), rowClass: (r) => (CK.run && CK.run.run_id === r.run_id ? "sel" : "") });
+}
+async function showCkRun(id) {
+  try { CK.run = (await api("GET", `/api/checklists/runs/${encodeURIComponent(id)}`)).run; } catch (e) { fail(e); }
+  fill($("#ckAnswer"));
+  renderCkRun(); loadCkRuns();
+}
+function renderCkRun() {
+  const r = CK.run;
+  $("#ckStop").disabled = !(r && r.running);
+  $("#ckState").textContent = r ? (r.running ? `running: ${(r.items || []).length} answer(s) so far` : r.state) : "";
+  $("#ckAskBtn").disabled = !r || r.running;
+  if (!r) { fill($("#ckResult"), h("div", { class: "empty" }, "Run a checklist, or pick an earlier run.")); fill($("#ckScore")); $("#ckLog").textContent = ""; return; }
+  $("#ckResTitle").textContent = `${r.checklist.name} on ${r.target.label || r.target.model}`;
+  const s = r.score;
+  fill($("#ckScore"), s.total ? h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed} of ${s.total} passed (${num(s.percent, 0)}%)`) : null);
+  const setup = h("details", { style: "margin-bottom:10px" }, h("summary", { class: "muted mono-sm" }, "Settings this ran with"),
+    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, [
+      r.target.profile_name ? `profile: ${r.target.profile_name}` : "",
+      `launch: ${r.target.command || "unknown (not started by Argos's engine)"}`,
+      `sampling: ${JSON.stringify(r.sampling)}`, `judge: ${r.judge} · repeats: ${r.repeats}`].filter(Boolean).join("\n")));
+  const rows = (r.items || []).map((it) => {
+    const open = h("details", {}, h("summary", { class: "mono-sm" }, it.id),
+      it.about ? h("p", { class: "hint" }, it.about) : null,
+      h("div", { class: "muted mono-sm" }, "Prompt"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:160px;overflow:auto" }, it.prompt || ""),
+      h("div", { class: "muted mono-sm" }, "Answer"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, it.answer || "(empty)"),
+      (it.tool_calls || []).length ? h("pre", { class: "pre mono-sm" }, JSON.stringify(it.tool_calls, null, 1)) : null,
+      h("ul", { style: "margin:6px 0 0;padding-left:18px" }, (it.checks || []).map((c) => h("li", {}, h("b", {}, c.passed === true ? "pass " : c.passed === false ? "FAIL " : "not graded "), `${c.check}: ${c.why}`))));
+    return [
+      h("span", { class: `pill ${it.passed === true ? "ok" : it.passed === false ? "bad" : "warn"}` }, it.passed === true ? "pass" : it.passed === false ? "fail" : "not graded"),
+      open,
+      it.passed ? DASH : h("span", {}, (it.reasons || []).join("; ") || DASH),
+      it.seconds != null ? `${num(it.seconds, 1)} s` : DASH,
+      it.tps ? `${num(it.tps, 1)} t/s` : it.completion_tokens ? `${it.completion_tokens} tok` : DASH,
+    ];
+  });
+  fill($("#ckResult"), setup, r.error ? h("p", { class: "hint", style: "color:var(--danger)" }, r.error) : null,
+    rows.length ? h("div", { class: "table-wrap" }, simpleTable(["Result", "Item", "Why it failed", "Time", "Speed"], rows))
+      : h("div", { class: "empty" }, r.running ? "Waiting for the first answer… (the model may be loading)" : "No answers."));
+  const log = $("#ckLog");
+  log.textContent = r.log || "";
+  log.scrollTop = log.scrollHeight;
+}
+async function ckAsk() {
+  if (!CK.run || CK.run.running) return;
+  const b = $("#ckAskBtn"), box = $("#ckAnswer");
+  b.disabled = true;
+  fill(box, h("p", { class: "hint" }, "Asking the assistant… (the first question can take a moment while it loads)"));
+  try {
+    const r = await api("POST", `/api/checklists/runs/${CK.run.run_id}/ask`, { question: $("#ckAskQ").value.trim() }, 360000);
+    fill(box, h("div", { class: "answer", style: "white-space:pre-wrap" }, r.answer));
+  } catch (e) { fill(box, h("p", { class: "hint" }, e.message, ". Set the assistant up under Assistant.")); } finally { b.disabled = false; }
+}
+async function pollCk() {
+  const was = CK.run.running;
+  try { CK.run = (await api("GET", `/api/checklists/runs/${CK.run.run_id}`)).run; } catch (e) { return; }
+  renderCkRun();
+  if (was && !CK.run.running) {
+    loadCkRuns();
+    const s = CK.run.score;
+    toast(`Checklist ${CK.run.state}${s.total ? `: ${s.passed} of ${s.total} passed` : ""}.`, CK.run.state === "failed" ? "err" : "ok");
+  }
+}
+setInterval(() => {
+  if (S.view === "perf" && ckPane() && CK.run && CK.run.running) pollCk();
 }, 1500);
 function renderBench() {
   const r = BN.run;
@@ -8241,6 +8451,7 @@ function initTabs() {
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
+    else if (bar.dataset.tabs === "perf" && b.dataset.pane === "checklists") loadChecklistsTab();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
