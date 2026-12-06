@@ -950,7 +950,7 @@ function buildField(f) {
     B.controls[f.name + ":range"] = range;
     shown = h("div", { class: "row", style: "gap:8px;align-items:center" }, range, control);
   }
-  const info = f.info ? h("span", { class: "muted mono-sm", dataset: { info: f.name }, style: "display:block;line-height:1.4" }, fieldInfo(f)) : null;
+  const info = f.info ? h("span", { class: "muted mono-sm", dataset: { info: f.name } }, fieldInfo(f)) : null;
   const wide = f.slider || (f.info && !f.combo) ? " span2" : "";
   return h(f.slider ? "div" : "label", { class: `field${f.seg ? " span2" : wide}${f.wide ? " wide" : ""}` }, h("span", {}, f.label, h("code", {}, f.flag)), shown, info);
 }
@@ -8423,7 +8423,27 @@ function containerKey(parent) {
   const view = parent.closest(".view");
   return `${view ? view.id.replace("view-", "") : "page"}/${parent.id || parent.dataset.pane || [...parent.classList].join(".") || "main"}`;
 }
+/** Simple / Explain on panels marked data-explain: Simple (the default) shows only the controls. Kept per panel. */
+function decorateExplain(root) {
+  root.querySelectorAll(".card[data-explain]").forEach((card) => {
+    const head = card.querySelector(":scope > .card-head");
+    if (!head || head.querySelector(".explain-seg")) return;
+    const key = `argos.explain.${panelId(card)}`;
+    const seg = h("div", { class: "seg explain-seg", role: "group", "aria-label": "Detail" });
+    const set = (on) => {
+      card.classList.toggle("explain", on);
+      $$("button", seg).forEach((b) => { const sel = (b.dataset.v === "1") === on; b.classList.toggle("on", sel); b.setAttribute("aria-pressed", String(sel)); });
+      lsSet(key, on ? "1" : "0");
+    };
+    seg.append(h("button", { type: "button", dataset: { v: "0" }, title: "Just the controls", onclick: () => set(false) }, "Simple"),
+      h("button", { type: "button", dataset: { v: "1" }, title: "Show what each setting does, with examples, tips and tables", onclick: () => set(true) }, "Explain"));
+    const title = head.querySelector("h2");
+    if (title) title.after(seg); else head.append(seg);
+    set(lsGet(key) === "1");
+  });
+}
 function decoratePanels(root) {
+  decorateExplain(root);
   root.querySelectorAll(".card").forEach((card) => {
     if (card.closest(".modal") || !panelId(card)) return;
     const head = card.querySelector(":scope > .card-head") || card;

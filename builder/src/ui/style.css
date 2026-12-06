@@ -204,6 +204,12 @@ input[type=checkbox] { accent-color: var(--red); }
 .seg { display: inline-flex; height: 28px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .seg button { border: 0; background: none; padding: 0 10px; cursor: pointer; color: var(--muted); font-size: 11.5px; }
 .seg button + button { border-left: 1px solid var(--line); }
+/* Simple / Explain on a panel: Simple keeps the controls and drops the help, tips and tables */
+.card[data-explain]:not(.explain) [data-info],
+.card[data-explain]:not(.explain) > :not(.card-head) details,
+.card[data-explain]:not(.explain) > :not(.card-head) .hint:not(:only-child) { display: none; }
+.card-head .explain-seg { height: 24px; }
+.field > [data-info] { display: block; line-height: 1.4; }
 .seg button.on { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--strong); }
 
 .pill {
