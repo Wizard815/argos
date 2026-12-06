@@ -342,6 +342,8 @@ def fetch_activity(base_url: str, after_id: int, limit: int = 999, order: str = 
             "src": e.get("src"), "path": e.get("req_path"), "status": e.get("resp_status_code"),
             # the app on that address (its User-Agent): two agents on one machine share the address
             "client": ((e.get("metadata") or {}).get("client") or "")[:80],
+            # X-Argos-Loop-Guard: off on the request (a benchmark, a load test): never counted toward a loop
+            "loop_guard": ((e.get("metadata") or {}).get("loop_guard") or "")[:8],
             "input_tokens": t.get("input_tokens"), "output_tokens": t.get("output_tokens"),
             "cache_tokens": t.get("cache_tokens"), "draft_tokens": t.get("draft_tokens"),
             "draft_acc_tokens": t.get("draft_acc_tokens"), "prompt_per_second": t.get("prompt_per_second"),
