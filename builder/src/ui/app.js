@@ -2186,7 +2186,7 @@ setInterval(() => {
 
 // ── Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
 const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [], info: null, onlySel: false,
-  form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "" } };
+  form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "", runCode: lsGet("argos.ck.runCode") === "1" } };
 function ckPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "checklists"; }
 const ckPill = (passed) => h("span", { class: `pill ${passed === true ? "ok" : passed === false ? "bad" : "warn"}` }, passed === true ? "pass" : passed === false ? "fail" : "not graded");
 const ckScorePill = (s) => h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed}/${s.total} · ${num(s.percent, 0)}%`);
@@ -2340,6 +2340,10 @@ function renderCkForm() {
     field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" }), "longest answer allowed; thinking models need room to think first, or they are cut off"),
     field("Repeats", input("repeats", { inputmode: "numeric" }), "asks each item this many times: above 0 temperature answers differ, so 3 shows how steady it is"),
   ];
+  const rc = h("input", { type: "checkbox", checked: F.runCode });
+  rc.addEventListener("change", () => { F.runCode = rc.checked; lsSet("argos.ck.runCode", rc.checked ? "1" : "0"); });
+  kids.push(h("div", { class: "wide" }, h("label", { class: "check" }, rc, "Run the files the model writes"),
+    h("p", { class: "hint", style: "margin:2px 0 0" }, "For items with a file to run: the code is saved in an empty folder inside the Argos container and run with the checklist's command, with no Argos secrets, a 20 s limit, 1 GiB of memory and no network where the container allows it. Off: those checks show not run.")));
   if (cl && cl.kind === "inspect") {
     const task = h("select", { "aria-label": "Inspect task" }, h("option", { value: "" }, "every task"), cl.tasks.map((t) => h("option", { value: t, selected: F.task === t }, t)));
     task.addEventListener("change", () => { F.task = task.value; });
@@ -2354,7 +2358,7 @@ async function ckStart() {
   if (!CK.sel) return toast("Pick a checklist first.", "err");
   if (!F.target) return toast("Pick a model to test.", "err");
   const body = { checklist_id: CK.sel, judge: F.judge, temperature: F.temperature, top_p: F.top_p, max_tokens: F.max_tokens,
-    repeats: F.repeats || 1, task: F.task, limit: F.limit };
+    repeats: F.repeats || 1, task: F.task, limit: F.limit, run_code: F.runCode };
   if (F.target.startsWith("r:")) body.running = F.target.slice(2); else body.model = F.target.slice(2);
   try {
     CK.run = (await api("POST", "/api/checklists/run", body)).run;
@@ -2407,10 +2411,43 @@ function ckItemBody(it, r) {
     h("div", { class: "muted mono-sm" }, "Answer" + (it.finish_reason ? ` (finish: ${it.finish_reason})` : "")),
     h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, it.answer || "(empty)"),
     (it.tool_calls || []).length ? h("pre", { class: "pre mono-sm" }, JSON.stringify(it.tool_calls, null, 1)) : null,
+    it.file ? ckFileBody(it.file) : null,
     h("ul", { style: "margin:0;padding-left:18px" }, (it.checks || []).map((c) => h("li", {}, h("b", {}, c.passed === true ? "pass " : c.passed === false ? "FAIL " : "not graded "), `${c.check}: ${c.why}`))),
     h("div", { class: "muted mono-sm" }, [it.seconds != null ? `${num(it.seconds, 1)} s` : "", it.prompt_tokens ? `${it.prompt_tokens} tokens in` : "",
       it.completion_tokens ? `${it.completion_tokens} out` : "", it.tps ? `${num(it.tps, 1)} t/s` : ""].filter(Boolean).join(" · ")),
     r.running ? null : h("div", {}, btn("Ask the assistant about this answer", () => ckAsk(answer, r, it.id), "sm", "message"), answer));
+}
+// a file the model wrote: its code with line numbers, the diff against what was expected, the run and its output
+function ckCode(code) {
+  const lines = String(code || "").replace(/\n$/, "").split("\n");
+  return h("div", { class: "ck-code" }, lines.map((ln, i) => h("div", { class: "ck-line" }, h("span", { class: "n" }, i + 1), h("span", { class: "t" }, ln || " "))));
+}
+function ckDiff(d, left, right) {
+  const OPS = { same: "", changed: "differs", missing: "missing", extra: "extra" };
+  const rows = d.rows.length > 400 ? d.rows.filter((r, i) => r.op !== "same" || d.rows.slice(Math.max(0, i - 2), i + 3).some((x) => x.op !== "same")) : d.rows;
+  return h("div", { class: "stack", style: "gap:4px" },
+    h("div", {}, h("span", { class: `pill ${d.same ? "ok" : "bad"}` }, d.same ? "matches" : "differs"), " ", h("span", { class: "mono-sm" }, d.why),
+      h("span", { class: "muted mono-sm" }, ` · ${d.expected_lines} expected line(s), ${d.got_lines} got`)),
+    h("div", { class: "table-wrap", style: "max-height:360px;overflow:auto" }, h("table", { class: "ck-diff dense" },
+      h("thead", {}, h("tr", {}, h("th", { class: "num" }, "#"), h("th", {}, left), h("th", { class: "num" }, "#"), h("th", {}, right), h("th", {}, ""))),
+      h("tbody", {}, rows.map((r) => h("tr", { class: `op-${r.op}` },
+        h("td", { class: "num muted" }, r.exp_n ?? ""), h("td", { class: "mono-sm" }, r.exp ?? ""),
+        h("td", { class: "num muted" }, r.got_n ?? ""), h("td", { class: "mono-sm" }, r.got ?? ""),
+        h("td", { class: "mono-sm" }, OPS[r.op])))))));
+}
+function ckFileBody(f) {
+  const r = f.run || {};
+  return h("div", { class: "ck-detail", style: "gap:6px;border:1px solid var(--line);border-radius:8px;padding:8px 10px" },
+    h("div", { class: "mono-sm" }, h("b", {}, `File ${f.name}`), h("span", { class: "muted" }, ` · ${f.lines} line(s) · taken from ${f.source}`)),
+    ckCode(f.code),
+    f.diff ? h("div", {}, h("div", { class: "muted mono-sm", style: "margin-bottom:4px" }, "The file, line by line, against what was expected"), ckDiff(f.diff, "expected", "the model wrote")) : null,
+    r.skipped ? h("p", { class: "hint", style: "margin:0" }, "Not run: tick “Run the files the model writes” on the Run form.") : null,
+    r.command ? h("div", { class: "stack", style: "gap:4px" },
+      h("div", { class: "mono-sm" }, h("span", { class: `pill ${r.exit_code === 0 && !r.timed_out ? "ok" : "bad"}` }, r.timed_out ? "timed out" : `exit ${r.exit_code}`),
+        ` $ ${r.command}`, h("span", { class: "muted" }, ` · ${num(r.seconds, 2)} s · ${r.sandbox}`)),
+      f.output_diff ? h("div", {}, h("div", { class: "muted mono-sm", style: "margin-bottom:4px" }, "What it printed, line by line, against the expected output"), ckDiff(f.output_diff, "expected output", "it printed"))
+        : h("div", {}, h("div", { class: "muted mono-sm" }, "Output"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:200px;overflow:auto" }, r.stdout || "(nothing)")),
+      r.stderr ? h("div", {}, h("div", { class: "muted mono-sm" }, "Errors (stderr)"), h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap;max-height:200px;overflow:auto;color:var(--danger)" }, r.stderr)) : null) : null);
 }
 function renderCkRun() {
   const r = CK.run;

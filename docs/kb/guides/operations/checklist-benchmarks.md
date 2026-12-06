@@ -73,13 +73,47 @@ items:
 
 Checks: `contains`, `not_contains`, `contains_any`, `contains_all`, `equals`,
 `regex`, `not_regex`, `max_words`, `min_words`, `max_chars`, `json` (with
-optional `keys`), `tool_call` (`name`, optional `args`) and `no_loops`.
+optional `keys`), `tool_call` (`name`, optional `args`) and `no_loops`. A
+`file` item (below) is graded by its file instead.
 Text checks ignore case. `<think>` blocks are taken out of the answer before
 checking. An answer cut off at `max_tokens` always fails, with that reason.
 
 A `rubric` is graded by a judge model: the Assistant's model by default, or
 any engine model picked as **Judge**. With no judge set up, rubric items show
 **not graded** instead of failing. Every item needs checks, a rubric, or both.
+
+## Files the model writes
+
+An item with a `file` takes the code block from the answer as that file
+(the block in the file's language, else the first one, else the whole
+answer). Then:
+
+- `expected`: the file is compared line by line. Details shows the code with
+  line numbers and a diff with the first line that differs.
+- `run`: the command that runs it, with optional `stdin` and `exit_code`
+  (default 0). It runs only when **Run the files the model writes** is ticked
+  on the Run form: in an empty folder inside the Argos container, with no
+  Argos secrets, a 20 s limit, 1 GiB of memory and no network where the
+  container allows user namespaces (Details says when it could not cut the
+  network). Off, those checks say **not run**.
+- `expected_output`: what it printed, compared line by line.
+
+```yaml
+  - id: fizzbuzz
+    prompt: Write fizzbuzz.py for 1 to 15. Only the code in one block.
+    file:
+      name: fizzbuzz.py
+      run: python3 fizzbuzz.py
+      expected_output: |
+        1
+        2
+        Fizz
+```
+
+Trailing spaces and blank lines at the end do not count as differences. The
+built-in **Code and files** checklist has Python, bash, stdin and exact-file
+examples. Only `python3`, `bash` and the image's own tools are there to run
+code with.
 
 ## Inspect AI tasks (.py)
 

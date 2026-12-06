@@ -111,7 +111,13 @@ def parse_yaml(text: str) -> dict:
                 except re.error as exc:
                     raise ChecklistError(f"{where}: bad regex {arg!r}: {exc}") from None
         it["checks"] = checks
-        if not checks and not it.get("rubric"):
+        f = it.get("file")
+        if f is not None:
+            if not isinstance(f, dict):
+                raise ChecklistError(f"{where}: file is a mapping (name, expected, run, expected_output)")
+            if f.get("run") is not None and not (isinstance(f["run"], (str, list)) and f["run"]):
+                raise ChecklistError(f"{where}: file.run is the command that runs it, e.g. python3 main.py")
+        if not checks and not it.get("rubric") and not (f and (f.get("expected") is not None or f.get("run"))):
             raise ChecklistError(f"{where} has no checks and no rubric: nothing to grade it by")
         hay = it.get("haystack")
         if hay is not None and not (isinstance(hay, dict) and str(hay.get("needle") or "").strip()):
@@ -413,6 +419,153 @@ def haystack_prompt(hay: dict, prompt: str) -> str:
     return text + "\n\n" + prompt
 
 
+# ----- files the model writes ----------------------------------------------------------------------
+FENCE = re.compile(r"```[ \t]*([\w+#.-]*)[^\n]*\n(.*?)(?:```|\Z)", re.S)
+LANG_ALIASES = {"py": "python", "python3": "python", "sh": "bash", "shell": "bash", "js": "javascript", "node": "javascript",
+                "yml": "yaml", "ts": "typescript"}
+EXT_LANG = {".py": "python", ".sh": "bash", ".js": "javascript", ".json": "json", ".yaml": "yaml", ".yml": "yaml",
+            ".go": "go", ".ts": "typescript", ".html": "html", ".css": "css", ".md": "markdown", ".toml": "toml"}
+RUN_TIMEOUT = 20
+OUTPUT_KEEP = 20000
+
+
+def extract_code(answer: str, language: str = "") -> tuple[str, str]:
+    """(the code, where it came from): the fenced block in that language, else the first (or only) fenced
+    block, else the whole answer."""
+    blocks = [(LANG_ALIASES.get(m.group(1).lower(), m.group(1).lower()), m.group(2)) for m in FENCE.finditer(answer or "")]
+    want = LANG_ALIASES.get(language.lower(), language.lower())
+    for lang, code in blocks:
+        if want and lang == want:
+            return code, f"the {lang} block"
+    if blocks:
+        return blocks[0][1], ("the only code block" if len(blocks) == 1 else f"the first of {len(blocks)} code blocks")
+    return (answer or "").strip() + "\n", "the whole answer (no code block)"
+
+
+def _norm(text: str) -> list[str]:
+    lines = [ln.rstrip() for ln in (text or "").replace("\r\n", "\n").split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def line_diff(expected: str, got: str) -> dict:
+    """Expected against what came back, line by line (trailing spaces and blank lines at the end ignored):
+    rows of {op: same|changed|missing|extra, exp_n, exp, got_n, got}, and the first line that differs."""
+    import difflib
+    a, b = _norm(expected), _norm(got)
+    rows, first = [], None
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            rows += [{"op": "same", "exp_n": i1 + k + 1, "exp": a[i1 + k], "got_n": j1 + k + 1, "got": b[j1 + k]} for k in range(i2 - i1)]
+            continue
+        n = max(i2 - i1, j2 - j1)
+        for k in range(n):
+            ea, gb = i1 + k < i2, j1 + k < j2
+            row = {"op": "changed" if ea and gb else "missing" if ea else "extra",
+                   "exp_n": i1 + k + 1 if ea else None, "exp": a[i1 + k] if ea else None,
+                   "got_n": j1 + k + 1 if gb else None, "got": b[j1 + k] if gb else None}
+            rows.append(row)
+            if first is None:
+                first = row
+    same = first is None
+    if same:
+        why = f"all {len(a)} lines match"
+    elif first["op"] == "changed":
+        why = f"line {first['exp_n']} differs: expected “{first['exp'][:60]}”, got “{first['got'][:60]}”"
+    elif first["op"] == "missing":
+        why = f"line {first['exp_n']} is missing: “{first['exp'][:60]}”"
+    else:
+        why = f"extra line {first['got_n']}: “{first['got'][:60]}”"
+    return {"same": same, "why": why, "rows": rows[:2000], "expected_lines": len(a), "got_lines": len(b)}
+
+
+def _sandbox_cmd(argv: list[str]) -> tuple[list[str], str]:
+    """The command inside a new user and network namespace (no network), when this machine allows it."""
+    if shutil.which("unshare"):
+        try:
+            if subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=5).returncode == 0:
+                return ["unshare", "-rn", *argv], "no network"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return argv, "network not cut off (unshare is not allowed here)"
+
+
+def _limits() -> None:  # pragma: no cover - runs in the child
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (RUN_TIMEOUT, RUN_TIMEOUT))
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (16 << 20, 16 << 20))
+    os.setsid()
+
+
+def run_file(name: str, code: str, command, stdin: str = "", extra_files: Optional[dict] = None) -> dict:
+    """Save the file in a new empty folder and run the checklist's command there: a stripped environment (no
+    Argos secrets), CPU, memory and file-size limits, a timeout, and no network where namespaces allow it."""
+    import shlex
+    folder = tempfile.mkdtemp(prefix="argos-checkfile-")
+    try:
+        path = os.path.join(folder, os.path.basename(name) or "main.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(code)
+        for fname, text in (extra_files or {}).items():
+            with open(os.path.join(folder, os.path.basename(str(fname))), "w", encoding="utf-8") as f:
+                f.write(str(text))
+        argv = shlex.split(command) if isinstance(command, str) else [str(x) for x in command]
+        argv, net = _sandbox_cmd(argv)
+        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": folder, "LANG": "C.UTF-8",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        t0 = time.time()
+        try:
+            p = subprocess.run(argv, cwd=folder, env=env, input=stdin, capture_output=True, text=True,
+                               timeout=RUN_TIMEOUT, preexec_fn=_limits)  # noqa: PLW1509 - limits, before exec
+            out = {"exit_code": p.returncode, "stdout": p.stdout[:OUTPUT_KEEP], "stderr": p.stderr[-OUTPUT_KEEP:], "timed_out": False}
+        except subprocess.TimeoutExpired as exc:
+            out = {"exit_code": None, "stdout": (exc.stdout or b"")[:OUTPUT_KEEP].decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")[:OUTPUT_KEEP],
+                   "stderr": "", "timed_out": True}
+        except OSError as exc:
+            out = {"exit_code": None, "stdout": "", "stderr": f"could not start {argv[0]}: {exc}", "timed_out": False}
+        out.update(command=" ".join(shlex.quote(a) for a in (shlex.split(command) if isinstance(command, str) else command)),
+                   seconds=round(time.time() - t0, 2), sandbox=net)
+        return out
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def grade_file(spec: dict, answer: str, run_code: bool) -> tuple[dict, list]:
+    """The file an item asks for: the code from the answer, compared line by line with ``expected``, then run
+    with ``run`` (when running code is on) and its output compared with ``expected_output``."""
+    name = str(spec.get("name") or "main.txt")
+    lang = str(spec.get("language") or EXT_LANG.get(os.path.splitext(name)[1].lower(), ""))
+    code, source = extract_code(answer, lang)
+    out: dict = {"name": name, "language": lang, "code": code[:OUTPUT_KEEP], "source": source,
+                 "lines": len(_norm(code))}
+    results = []
+    if spec.get("expected") is not None:
+        d = line_diff(str(spec["expected"]), code)
+        out["diff"] = d
+        results.append(("file", d["same"], ("the file matches what was expected: " if d["same"] else "the file differs: ") + d["why"]))
+    if spec.get("run"):
+        if not run_code:
+            out["run"] = {"skipped": True}
+            results.append(("runs", None, "not run: tick “Run the files the model writes” to run it"))
+            return out, results
+        r = run_file(name, code, spec["run"], str(spec.get("stdin") or ""), spec.get("files"))
+        out["run"] = r
+        if r["timed_out"]:
+            results.append(("runs", False, f"still running after {RUN_TIMEOUT} s: stopped"))
+        elif r["exit_code"] != int(spec.get("exit_code", 0)):
+            last = (r["stderr"].strip().splitlines() or ["no error output"])[-1]
+            results.append(("runs", False, f"exit code {r['exit_code']}: {last[:200]}"))
+        else:
+            results.append(("runs", True, f"ran in {r['seconds']} s, exit code {r['exit_code']}"))
+        if spec.get("expected_output") is not None and not r["timed_out"]:
+            d = line_diff(str(spec["expected_output"]), r["stdout"])
+            out["output_diff"] = d
+            results.append(("output", d["same"], ("the output matches: " if d["same"] else "the output differs: ") + d["why"]))
+    return out, results
+
+
 RUBRIC_SYSTEM = ("You grade one answer against a rubric. Be strict and fair. Reply with JSON only: "
                  '{"pass": true or false, "reason": "one short sentence on what decided it"}')
 
@@ -454,6 +607,7 @@ class Run:
     items: list = field(default_factory=list)
     log: str = ""
     stop_event: Any = field(default_factory=threading.Event)
+    run_code: bool = False  # run the files the model writes (file.run), sandboxed
 
     def score(self) -> dict:
         graded = [i for i in self.items if i.get("passed") is not None]
@@ -462,7 +616,7 @@ class Run:
 
     def to_dict(self, full: bool = True) -> dict:
         d = {"run_id": self.run_id, "checklist": self.checklist, "target": self.target, "sampling": self.sampling,
-             "judge": self.judge, "repeats": self.repeats, "started_at": self.started_at, "ended_at": self.ended_at,
+             "judge": self.judge, "repeats": self.repeats, "run_code": self.run_code, "started_at": self.started_at, "ended_at": self.ended_at,
              "state": self.state, "running": self.state == "running", "error": self.error, "score": self.score()}
         if full:
             d["items"] = self.items
@@ -506,7 +660,7 @@ class Runner:
         return True
 
     def start(self, cl: Checklist, target: dict, overrides: dict, judge: str = "", repeats: int = 1,
-              inspect_args: Optional[dict] = None) -> Run:
+              inspect_args: Optional[dict] = None, run_code: bool = False) -> Run:
         if cl.error:
             raise ChecklistError(f"{cl.name}: {cl.error}")
         doc = None
@@ -522,7 +676,7 @@ class Runner:
             run = Run(run_id=f"cl-{int(time.time() * 1000)}-{os.urandom(2).hex()}",
                       checklist={"id": cl.id, "name": cl.name, "kind": cl.kind}, target=target,
                       sampling=_sampling(doc, overrides) if doc is not None else {k: v for k, v in overrides.items() if v not in (None, "")}, judge=judge or ("assistant" if cl.kind == "yaml" else "the model itself"),
-                      repeats=max(1, min(int(repeats or 1), 10)))
+                      repeats=max(1, min(int(repeats or 1), 10)), run_code=bool(run_code))
             self._current = run
         work = self._yaml if doc is not None else self._inspect
         threading.Thread(target=self._wrap, args=(run, work, doc if doc is not None else (cl, inspect_args or {})),
@@ -615,6 +769,9 @@ class Runner:
                 answer, thinking = strip_thinking(r["text"])
                 thinking = (r["reasoning"] + " " + thinking).strip()
                 results = [(k, *check(k, v, answer, r["tool_calls"])) for c in it["checks"] for k, v in c.items()]
+                if it.get("file"):
+                    row["file"], file_results = grade_file(it["file"], answer, run.run_code)
+                    results += file_results
                 if it.get("rubric"):
                     ok, why = self._grade_rubric(run, prompt, answer, str(it["rubric"]))
                     results.append(("rubric", ok, why))
@@ -762,6 +919,14 @@ def assistant_brief(run: dict, limit: int = 12, item_id: str = "", extra: Option
                   f"Time {it.get('seconds')} s, {it.get('completion_tokens')} tokens out, {it.get('tps')} t/s"]
         lines += [f"Check {c['check']}: {'pass' if c['passed'] else 'FAIL' if c['passed'] is False else 'not graded'}, {c['why']}"
                   for c in it.get("checks") or []]
+        f = it.get("file")
+        if f:
+            lines.append(f"The file {f['name']} (from {f['source']}):\n{f['code'][:3000]}")
+            r = f.get("run") or {}
+            if r and not r.get("skipped"):
+                lines.append(f"Ran: {r.get('command')}, exit {r.get('exit_code')}{', timed out' if r.get('timed_out') else ''}")
+                lines.append(f"stdout (start): {r.get('stdout', '')[:1500]}")
+                lines.append(f"stderr (end): {r.get('stderr', '')[-1500:]}")
         return "\n".join(x for x in lines if x)
     fails = [i for i in items if i.get("passed") is False]
     if items:
@@ -812,4 +977,5 @@ ASK_DEFAULT = ("Why did the model fail these items? Is it the model itself, or t
                "you are less sure of.")
 
 __all__ = ["Checklist", "ChecklistError", "Library", "Runner", "Run", "check", "parse_yaml", "inspect_items",
-           "inspect_tasks", "inspect_available", "assistant_brief", "run_csv", "ITEM_ASK_DEFAULT", "haystack_prompt", "loops", "strip_thinking", "ASK_DEFAULT"]
+           "inspect_tasks", "inspect_available", "assistant_brief", "run_csv", "ITEM_ASK_DEFAULT", "extract_code", "line_diff",
+           "run_file", "grade_file", "haystack_prompt", "loops", "strip_thinking", "ASK_DEFAULT"]

@@ -198,7 +198,8 @@ def checklists_run():
                 return err(f"{key} must be a number")
     try:
         run = c.checklists.start(cl, target, overrides, judge=str(d.get("judge") or ""), repeats=int(d.get("repeats") or 1),
-                                 inspect_args={"task": d.get("task") or "", "limit": d.get("limit") or ""})
+                                 inspect_args={"task": d.get("task") or "", "limit": d.get("limit") or ""},
+                                 run_code=bool(d.get("run_code")))
     except ChecklistError as exc:
         return err(str(exc))
     except RuntimeError as exc:

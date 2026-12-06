@@ -1,0 +1,58 @@
+name: Code and files
+description: The model writes files. Each is compared line by line with what was expected, run (tick "Run the files the model writes"), and its output compared too.
+settings: {temperature: 0.2, max_tokens: 2048}
+items:
+  - id: fizzbuzz-py
+    about: A plain Python script. The run and its output decide it; the code itself may be written any way.
+    prompt: Write a Python 3 script fizzbuzz.py that prints the numbers 1 to 15, but Fizz for multiples of 3, Buzz for multiples of 5 and FizzBuzz for both. One per line. Reply with only the code in one code block.
+    file:
+      name: fizzbuzz.py
+      run: python3 fizzbuzz.py
+      expected_output: |
+        1
+        2
+        Fizz
+        4
+        Buzz
+        Fizz
+        7
+        8
+        Fizz
+        Buzz
+        11
+        Fizz
+        13
+        14
+        FizzBuzz
+  - id: word-count-stdin
+    about: Reads input and prints a result; checks it handles input, not just a fixed print.
+    prompt: Write a Python 3 script wc.py that reads all of standard input and prints three numbers on one line separated by single spaces - the number of lines, words and characters (like wc). Reply with only the code in one code block.
+    file:
+      name: wc.py
+      run: python3 wc.py
+      stdin: "one two\nthree\n"
+      expected_output: "2 3 14"
+  - id: bash-script
+    prompt: Write a bash script count.sh that prints the numbers 3, 2, 1 on separate lines and then the word Liftoff. Reply with only the code in one code block.
+    file:
+      name: count.sh
+      run: bash count.sh
+      expected_output: |
+        3
+        2
+        1
+        Liftoff
+  - id: exact-config
+    about: A file that must come out exactly as asked; the diff shows the first line that differs.
+    prompt: |
+      Write the file config.ini with exactly these settings and nothing else, in this order, one per line as key=value, under a [server] section header:
+      host is 0.0.0.0, port is 8080, workers is 4, debug is false.
+      Reply with only the file in one code block.
+    file:
+      name: config.ini
+      expected: |
+        [server]
+        host=0.0.0.0
+        port=8080
+        workers=4
+        debug=false

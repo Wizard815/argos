@@ -315,3 +315,46 @@ def test_Checklist_keeps_thinking_exports_and_asks_about_one_item(app, client, f
     assert "Read its thinking" in asked["q"] and "Thinking (3 words): 17*23 = 391" in asked["extra"]
     assert "Inventory and launch facts:" in asked["extra"] and "KV cache q4_0" in asked["extra"] and "one item" in asked["title"]
     assert client.post(f"/api/checklists/runs/{rid}/ask", json={"item_id": "nope"}).status_code == 404
+
+
+# ----- files the model writes ----------------------------------------------------------------------
+def test_Checklist_takes_the_code_block_and_diffs_it_line_by_line():
+    assert ck.extract_code("Sure:\n```python\nprint(1)\n```\nand\n```bash\necho hi\n```", "bash") == ("echo hi\n", "the bash block")
+    assert ck.extract_code("```py\nx = 1\n```", "python")[0] == "x = 1\n", "py is python"
+    assert ck.extract_code("```\na\n```", "python")[1] == "the only code block"
+    assert ck.extract_code("just text", "")[1] == "the whole answer (no code block)"
+    d = ck.line_diff("a\nb\nc\n", "a\nB\nc\n\n")
+    assert not d["same"] and d["why"] == "line 2 differs: expected “b”, got “B”"
+    assert [r["op"] for r in d["rows"]] == ["same", "changed", "same"]
+    assert ck.line_diff("a\nb", "a  \nb\n\n")["same"], "trailing spaces and blank lines at the end do not count"
+    assert ck.line_diff("a\nb\nc", "a\nc")["why"] == "line 2 is missing: “b”"
+    assert ck.line_diff("a", "a\nz")["why"] == "extra line 2: “z”"
+
+
+def test_Checklist_runs_the_file_and_compares_its_output():
+    spec = {"name": "f.py", "run": "python3 f.py", "stdin": "x\n", "expected_output": "1\n2\nFizz"}
+    f, res = ck.grade_file(spec, "```python\nimport sys\nsys.stdin.read()\nfor i in (1, 2, 3): print('Fizz' if i == 3 else i)\n```", True)
+    assert [(k, ok) for k, ok, _ in res] == [("runs", True), ("output", True)] and f["run"]["exit_code"] == 0
+    f, res = ck.grade_file(spec, "```python\nprint(1)\nprint(2)\nprint(3)\n```", True)
+    assert res[1] == ("output", False, "the output differs: line 3 differs: expected “Fizz”, got “3”")
+    f, res = ck.grade_file(spec, "```python\nraise SystemExit('boom')\n```", True)
+    assert res[0][1] is False and "exit code 1: boom" in res[0][2]
+    f, res = ck.grade_file(spec, "```python\nprint(1)\n```", False)
+    assert res == [("runs", None, "not run: tick “Run the files the model writes” to run it")] and f["run"] == {"skipped": True}
+    f, res = ck.grade_file({"name": "c.ini", "expected": "[s]\nport=1\n"}, "```ini\n[s]\nport=2\n```", False)
+    assert res[0][1] is False and "line 2 differs" in res[0][2] and f["diff"]["rows"][1]["op"] == "changed"
+
+
+def test_Checklist_a_run_keeps_the_file_its_diff_and_its_run(tmp_path):
+    lib = Library(str(tmp_path), str(tmp_path / "none"))
+    cl = lib.add("f.yaml", "items: [{id: f, prompt: write it, file: {name: f.py, run: python3 f.py, expected_output: hi}}]")
+    answer = {"choices": [{"message": {"content": "```python\nprint('hello')\n```"}, "finish_reason": "stop"}]}
+    for run_code, passed in ((True, False), (False, None)):
+        runner = Runner(lib, post=lambda url, body, t: answer)
+        run = runner.start(cl, {"model": "m", "base_url": "http://x/v1"}, {}, run_code=run_code)
+        r = _wait(lambda: runner.get(run.run_id))
+        it = r["items"][0]
+        assert it["passed"] is passed and it["file"]["code"] == "print('hello')\n" and r["run_code"] is run_code
+        if run_code:
+            assert it["file"]["output_diff"]["why"] == "line 1 differs: expected “hi”, got “hello”"
+            assert "The file f.py" in ck.assistant_brief(r, item_id="f") and "stdout (start): hello" in ck.assistant_brief(r, item_id="f")
