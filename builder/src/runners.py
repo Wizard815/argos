@@ -202,7 +202,8 @@ def install_steps(kind: str, folder: str, device: str, opts: dict) -> list[dict]
     if kind == "ffmpeg":
         if WINDOWS:
             return [{"download": FFMPEG_ZIP, "unzip": folder}]
-        # the image deletes apt's package lists to stay small, so install alone finds no ffmpeg: update first
+        # the image deletes apt's package lists to stay small, so install alone finds no ffmpeg: update first.
+        # This one lives in the container and is gone after a rebuild; ARGOS_FFMPEG=1 in .env builds it into the image.
         return [{"run": "(apt-get update && apt-get install -y --no-install-recommends ffmpeg) || echo 'install ffmpeg with your package manager'"}]
     if kind == "custom":
         steps = [] if not repo or os.path.isdir(os.path.join(folder, ".git")) else [{"run": f'git clone --depth 1 "{repo}" "{folder}"', "cwd": os.path.dirname(folder)}]

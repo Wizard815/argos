@@ -6,6 +6,8 @@ services:
         # ubuntu, or a llama.cpp image when llama.cpp runs inside Argos (setup.sh Mode 1)
         BASE_IMAGE: ${BASE_IMAGE:-ubuntu}
         BASE_TAG: ${BASE_TAG:-24.04}
+        # 1: ffmpeg built into the image, so the ffmpeg add-on survives rebuilds
+        ARGOS_FFMPEG: ${ARGOS_FFMPEG:-0}
     container_name: argos
     restart: unless-stopped
     ports:
