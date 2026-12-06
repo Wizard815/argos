@@ -760,8 +760,6 @@ const SETTINGS = [
   { name: "parallel", label: "Parallel slots", flag: "-np", type: "number", ph: "auto" },
   { name: "temp", label: "Temperature", flag: "--temp", type: "number", step: "0.05", ph: "0.8",
     info: "The server's default: 0 always picks the likeliest word, about 0.7 is the usual chat setting, above 1 gets random. Apps that send their own temperature (most do) override it." },
-  { name: "batch-size", label: "Batch", flag: "-b", type: "number", ph: "2048", slider: [64, 128, 256, 512, 1024, 2048, 4096, 8192], dflt: 2048, info: batchInfo },
-  { name: "ubatch-size", label: "Micro-batch", flag: "-ub", type: "number", ph: "512", slider: [32, 64, 128, 256, 512, 1024, 2048, 4096], dflt: 512, info: batchInfo },
   { name: "port", label: "Port", flag: "--port", ph: "8080 or ${PORT}" },
   { name: "host", label: "Host", flag: "--host", ph: "127.0.0.1" },
   { name: "cache-type", label: "KV cache", flag: "-ctk / -ctv", combo: kvOptions },
@@ -770,6 +768,11 @@ const SETTINGS = [
   { name: "flash-attn", label: "Flash attention", flag: "-fa", seg: [["", "default"], ["on", "on"], ["off", "off"], ["auto", "auto"]] },
   { name: "mmap", label: "Memory map", flag: "--[no-]mmap", seg: [["", "default"], ["mmap", "on"], ["no-mmap", "off"]] },
   { name: "fit", label: "Auto-fit", flag: "--fit", seg: [["", "default"], ["on", "on"], ["off", "off"]] },
+];
+// their own card under Settings: the sliders and help would crowd the main fields
+const BATCH = [
+  { name: "batch-size", label: "Batch", flag: "-b", type: "number", ph: "2048", slider: [64, 128, 256, 512, 1024, 2048, 4096, 8192], dflt: 2048, info: batchInfo },
+  { name: "ubatch-size", label: "Micro-batch", flag: "-ub", type: "number", ph: "512", slider: [32, 64, 128, 256, 512, 1024, 2048, 4096], dflt: 512, info: batchInfo },
 ];
 const FILES = [
   { name: "model", label: "Model", flag: "--model", ph: "/app/models/model-Q4_K_M.gguf", wide: true },
@@ -786,7 +789,7 @@ const FILES = [
 ];
 // shown in the System RAM card, not under Other flags
 const MEM_NAMES = ["n-cpu-moe", "cpu-moe", "moe-cache-mib", "cache-ram", "mlock"];
-const KEY_NAMES = new Set([...SETTINGS, ...FILES].map((f) => f.name).concat(["no-mmap", "cache-type-k", "cache-type-v"], MEM_NAMES));
+const KEY_NAMES = new Set([...SETTINGS, ...BATCH, ...FILES].map((f) => f.name).concat(["no-mmap", "cache-type-k", "cache-type-v"], MEM_NAMES));
 /** K and V use one type. A command that already mixes them shows both, until you pick one value for both. */
 function kvShown() {
   const k = argValue("cache-type-k"), v = argValue("cache-type-v");
@@ -953,7 +956,7 @@ function buildField(f) {
 }
 /** Re-word the help under each field and move the sliders to the command's values. */
 function syncFieldInfo() {
-  for (const f of [...SETTINGS, ...FILES]) {
+  for (const f of [...SETTINGS, ...BATCH, ...FILES]) {
     const r = B.controls[f.name + ":range"];
     if (r && r !== document.activeElement) {
       const v = Number(argValue(f.name)) || f.dflt;
@@ -1063,6 +1066,7 @@ function initBuilder() {
   };
   $("#bAlwaysEdit").onclick = editAlways;
   fill($("#bFields"), SETTINGS.map(buildField), buildGpuField());
+  fill($("#bBatch"), BATCH.map(buildField));
   fill($("#bFiles"), FILES.map(buildField));
   document.body.append(h("datalist", { id: "list-spectype" }, h("option", { value: "draft-mtp" })));
   $("#parseBtn").onclick = () => openCommand($("#composerInput").value, { source: "pasted" });
@@ -1330,7 +1334,7 @@ function renderBuilder() {
   fillPresetSelect();
   fill($("#bAlways"), (p.always_added || []).length ? p.always_added.map((x) => h("span", { class: "chip", title: "added at launch and export" }, x))
     : h("span", { class: "muted mono-sm" }, "Nothing. Set env vars or flags every model needs with Edit."));
-  for (const f of [...SETTINGS, ...FILES]) {
+  for (const f of [...SETTINGS, ...BATCH, ...FILES]) {
     const c = B.controls[f.name];
     if (f.seg) {
       const cur = f.name === "mmap" ? (argValue("no-mmap") != null ? "no-mmap" : argValue("mmap") != null ? "mmap" : "")
