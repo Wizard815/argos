@@ -3126,10 +3126,11 @@ function listNamesPicker() {
   const L = ML.listNames;
   if (!L) return null;
   const sel = h("select", { "aria-label": "Grouping in names", title: "OpenAI's /v1/models list is flat: there is no field for folders. Apps group by the parts before a /, so the grouping goes in the name. The plain name still works either way." },
-    [["plain", "plain names"], ["family", "family/ in front (qwen/…)"], ["tree", "server/family/model/profile (folders)"]].map(([v, l]) => h("option", { value: v, selected: L.mode === v }, l)));
+    [["folders", "folders: server/family/profile (default)"], ["tree", "folders with the model: server/family/model/profile"], ["family", "family/ in front (qwen/…)"], ["plain", "plain names, no folders"]].map(([v, l]) => h("option", { value: v, selected: L.mode === v }, l)));
   sel.addEventListener("change", async () => {
     try { ML.listNames = { ...L, ...(await api("PUT", "/api/library/list-names", { mode: sel.value })) }; renderPublicList();
-      toast(sel.value === "tree" ? "Names are now folders: llamacpp-rocm/gemma/<model>/<profile>. Odysseus shows them as folders; the old names still work." : "Saved. The old names still work.", "ok"); }
+      toast(sel.value === "folders" ? "Names are now folders: llamacpp-rocm/gemma/<profile>. Odysseus and Hermes Studio show them as folders; the old names still work."
+        : sel.value === "tree" ? "Names are now folders: llamacpp-rocm/gemma/<model>/<profile>. The old names still work." : "Saved. The old names still work.", "ok"); }
     catch (e) { fail(e); }
   });
   const rename = L.mode === "plain" || !(L.found || []).length ? null : h("details", { class: "inline" },

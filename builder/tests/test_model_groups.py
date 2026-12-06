@@ -45,4 +45,19 @@ def test_ModelGroups_plain_and_family_modes_keep_working():
     assert mg.arrange(rows, set(), True)[0]["id"] == "gemma/gemma-4-e4b--fast"
     assert mg.strip_prefix("gemma/gemma-4-e4b--fast", set()) == "gemma-4-e4b--fast"
     assert mg.mode_of({mg.PREFIX_KEY: True}) == "family" and mg.mode_of({mg.MODE_KEY: "tree"}) == "tree"
-    assert mg.mode_of({}) == "plain"
+    assert mg.mode_of({}) == "folders", "folders unless changed"
+
+
+def test_ModelGroups_folders_show_the_profile_alone_and_the_model_only_when_two_profiles_share_a_name():
+    rows = [
+        _row("chat", "/app/bin/docker-llama rocm -m /m/gemma-4-e4b.gguf", base_model="gemma-4-e4b", profile="chat"),
+        _row("gemma-4-31b--chat", "/app/bin/docker-llama rocm -m /m/gemma-4-31b.gguf", base_model="gemma-4-31b", profile="chat"),
+        _row("coder", "/app/bin/docker-llama rocm -m /m/gemma-4-31b.gguf", base_model="gemma-4-31b", profile="coder"),
+        _row("agent", "/app/bin/docker-llama cuda -m /m/qwen3-8b.gguf", base_model="qwen3-8b", profile="agent"),
+    ]
+    ids = [r["id"] for r in mg.arrange(rows, set(), "folders")]
+    assert ids == ["llamacpp-cuda/qwen/agent", "llamacpp-rocm/gemma/coder",
+                   "llamacpp-rocm/gemma/gemma-4-31b/chat", "llamacpp-rocm/gemma/gemma-4-e4b/chat"]
+    assert mg.resolve("llamacpp-rocm/gemma/coder", set()) == "gemma-4-31b--coder"
+    assert mg.resolve("llamacpp-rocm/gemma/gemma-4-e4b/chat", set()) == "gemma-4-e4b--chat"
+    assert mg.resolve("llamacpp-cuda/qwen/agent", set()) == "qwen3-8b--agent"

@@ -174,7 +174,7 @@ def test_Flow_app_rules_under_one_key(gw):
     assert r.status_code == 429 and "2 requests a minute for the app codex" in r.get_json()["error"]["message"]
     assert _chat(hermes, "gemma").status_code == 200, "the key's other apps are not limited"
     assert _chat(spam, "fast").status_code == 403
-    ids = [m["id"] for m in codex.get("/v1/models").get_json()["data"]]
+    ids = [m["id"].split("/")[-1] for m in codex.get("/v1/models").get_json()["data"]]  # the last part: folders are the default
     assert "coder" in ids and "gemma" not in ids, "the app sees only its models"
     # the key's own form saved without apps keeps them
     admin.put(f"/api/security/keys/{k['id']}", json={"rules": {"rpm": 100}})
