@@ -2270,6 +2270,14 @@ function ckPasteBox() {
     h("p", { class: "hint", style: "margin:0" }, "YAML: items with a prompt and checks (contains, not_contains, contains_any, contains_all, equals, regex, not_regex, max_words, min_words, max_chars, json, tool_call, no_loops) and/or a rubric a judge model grades. Python: an Inspect AI task file. A .py file runs as code inside Argos, so only import ones you trust.")),
   [{ label: "Cancel", run: (c) => c() }, { label: "Import", cls: "primary", run: async (c) => { if (await ckImport(name.value.trim(), ta.value)) c(); } }]);
 }
+const CK_TEMP_INTRO = "Temperature is how much randomness goes into picking each next word. At 0 the model always takes its likeliest word, so the same prompt gets the same answer; higher, it more often takes less likely words.";
+function ckTempMeans(t) {
+  if (t <= 0.15) return "Now: as steady as it gets. Best for facts, maths, JSON and tool calls. Long writing can get stuck repeating itself, because nothing pushes it off a loop.";
+  if (t <= 0.5) return "Now: focused. Small variation between runs; a good default for assistants, code and following instructions.";
+  if (t <= 0.9) return "Now: balanced. More varied wording, good for chat and writing; small slips in facts and formats start to show. Many models' own recommended setting is around here.";
+  if (t <= 1.2) return "Now: creative. Wording changes a lot between runs; more made-up details, broken formats and missed instructions. Run with Repeats to see how often.";
+  return "Now: wild. Expect wrong facts, odd words and answers that drift off topic. Useful only to find where a model or quant falls apart.";
+}
 async function ckLoadInfo() {
   const t = CK.form.target;
   if (!t) { CK.info = null; renderCkInfo(); return; }
@@ -2313,7 +2321,12 @@ function renderCkForm() {
   const tShow = h("span", { class: "mono-sm", style: "min-width:9ch;text-align:right", "aria-live": "polite" });
   const tSlide = h("input", { type: "range", min: 0, max: 2, step: 0.05, value: F.temperature === "" ? 0.7 : F.temperature, style: "flex:1", "aria-label": "Temperature" });
   const tOwn = h("input", { type: "checkbox", checked: F.temperature === "" });
-  const tSync = () => { tSlide.disabled = tOwn.checked; F.temperature = tOwn.checked ? "" : tSlide.value; tShow.textContent = tOwn.checked ? "checklist's" : Number(tSlide.value).toFixed(2); };
+  const tWhat = h("p", { class: "hint", style: "margin:4px 0 0", "aria-live": "polite" });
+  const tSync = () => {
+    tSlide.disabled = tOwn.checked; F.temperature = tOwn.checked ? "" : tSlide.value;
+    tShow.textContent = tOwn.checked ? "checklist's" : Number(tSlide.value).toFixed(2);
+    tWhat.textContent = tOwn.checked ? `${CK_TEMP_INTRO} Now: the checklist's own setting.` : `${CK_TEMP_INTRO} ${ckTempMeans(Number(tSlide.value))}`;
+  };
   tSlide.addEventListener("input", tSync); tOwn.addEventListener("change", tSync); tSync();
   const kids = [
     h("div", { class: "wide" }, field("Checklist", h("div", { class: "mono-sm" }, cl ? `${cl.name} (${cl.kind === "inspect" ? "Inspect" : "YAML"})` : "pick one above"))),
@@ -2322,10 +2335,10 @@ function renderCkForm() {
     h("div", { id: "ckInfo", class: "wide" }),
     h("div", { class: "wide" }, h("label", { class: "field" }, h("span", {}, "Temperature"),
       h("div", { class: "row nowrap", style: "gap:10px;align-items:center" }, tSlide, tShow,
-        h("label", { class: "check", style: "white-space:nowrap" }, tOwn, "use the checklist's")))),
-    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" })),
-    field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" })),
-    field("Repeats", input("repeats", { inputmode: "numeric" }), "each item, to see how steady it is"),
+        h("label", { class: "check", style: "white-space:nowrap" }, tOwn, "use the checklist's")), tWhat)),
+    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" }), "only the likeliest words that add up to this share are allowed: 0.9 cuts the odd ones, 1 allows all"),
+    field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" }), "longest answer allowed; thinking models need room to think first, or they are cut off"),
+    field("Repeats", input("repeats", { inputmode: "numeric" }), "asks each item this many times: above 0 temperature answers differ, so 3 shows how steady it is"),
   ];
   if (cl && cl.kind === "inspect") {
     const task = h("select", { "aria-label": "Inspect task" }, h("option", { value: "" }, "every task"), cl.tasks.map((t) => h("option", { value: t, selected: F.task === t }, t)));
