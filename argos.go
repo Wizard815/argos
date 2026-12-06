@@ -172,6 +172,7 @@ func main() {
 		slog.Error("failed to load config", "config", *flagConfig, "config-dir", *flagConfigDir, "error", err)
 		os.Exit(1)
 	}
+	process.SetPinned(cfg.Routing.Router.Settings.Pool.Persistent)
 	if err := configureTailcatListener(&cfg, *flagListenTailcat); err != nil {
 		slog.Error("invalid Tailcat listener configuration", "error", err)
 		os.Exit(1)
@@ -360,6 +361,7 @@ func main() {
 			proxyLog.Warnf("failed to reload config: %v", err)
 			return
 		}
+		process.SetPinned(newCfg.Routing.Router.Settings.Pool.Persistent)
 
 		// A model whose settings changed is stopped by the reload. One that is
 		// answering a request would drop it, so wait for it to finish.

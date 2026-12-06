@@ -391,6 +391,13 @@ func (p *ProcessCommand) run() {
 								if p.inflight.Load() != 0 {
 									continue
 								}
+								// kept loaded (pool.persistent): idle time does not unload it. Count the
+								// pinned time as use, so unpinning starts a fresh TTL instead of
+								// unloading at once.
+								if IsPinned(p.id) {
+									p.lastUse.Store(time.Now().UnixNano())
+									continue
+								}
 								if time.Since(time.Unix(0, p.lastUse.Load())) > ttlDuration {
 									p.proxyLogger.Infof("<%s> Unloading model, TTL of %ds reached", p.id, p.config.UnloadAfter)
 									p.Stop(time.Duration(p.config.UnloadTimeout) * time.Second)
