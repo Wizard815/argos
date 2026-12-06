@@ -202,7 +202,8 @@ def install_steps(kind: str, folder: str, device: str, opts: dict) -> list[dict]
     if kind == "ffmpeg":
         if WINDOWS:
             return [{"download": FFMPEG_ZIP, "unzip": folder}]
-        return [{"run": "apt-get install -y --no-install-recommends ffmpeg || echo 'install ffmpeg with your package manager'"}]
+        # the image deletes apt's package lists to stay small, so install alone finds no ffmpeg: update first
+        return [{"run": "(apt-get update && apt-get install -y --no-install-recommends ffmpeg) || echo 'install ffmpeg with your package manager'"}]
     if kind == "custom":
         steps = [] if not repo or os.path.isdir(os.path.join(folder, ".git")) else [{"run": f'git clone --depth 1 "{repo}" "{folder}"', "cwd": os.path.dirname(folder)}]
         return steps + [{"run": line} for line in (opts.get("install") or "").splitlines() if line.strip()]
