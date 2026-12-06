@@ -65,6 +65,10 @@ request has buttons:
 - **Cancel** stops it: the client gets an error and the model stops working
   on it.
 
+An app can ask for the same up front with `X-Argos-Priority: low` (like
+Hold) or `high` (like Go next, only for a key with scheduler access
+`control`); see the guide on apps that plan around the scheduler.
+
 ### Keep the prompt cache across a restart
 
 A model restarted for new settings (a profile edit) loses every slot's cache,

@@ -29,6 +29,24 @@ FALLBACK_KEY = "_fallbacks"
 
 RULE_FIELDS = ("models", "mcps", "mcp_mode", "expires_at", "blocked", "rpm", "tpm", "parallel", "daily_tokens",
                "monthly_tokens", "note", "daily_usd", "monthly_usd", "mcp_tools", "mcp_tools_deny", "apps")
+# a key's reach outside the model API (clean_rules): read is GET only, control may change things too
+SCHEDULER_LEVELS = ("none", "read", "control")
+
+
+def scheduler_refusal(rules: Optional[dict], method: str) -> str:
+    """Why a key with these rules may not make this request outside the model API, or "" when it may.
+
+    The settings that hold secrets (keys, password, providers, MCP servers) check for a login themselves and never
+    open to a key at all."""
+    level = (rules or {}).get("scheduler") or "read"
+    if level == "none":
+        return "this API key may only use the model API (its scheduler access is none)"
+    if level == "read" and method.upper() not in ("GET", "HEAD"):
+        return ("this API key may only read Argos's state; give it scheduler access \"control\" "
+                "(Settings -> Security -> the key) to change things")
+    return ""
+
+
 APP_FIELDS = ("models", "rpm", "tpm", "parallel", "daily_tokens", "monthly_tokens", "daily_usd", "monthly_usd",
               "mcp_tools_deny", "blocked", "note")
 MAX_APP_RULES = 100
@@ -77,6 +95,10 @@ def clean_rules(d: dict) -> dict:
     except (TypeError, ValueError):
         raise ValueError("expires_at must be a time") from None
     out["blocked"] = bool(d.get("blocked"))
+    # what the key may do outside the model API (the engine and the page's own /api/ paths): read the live state
+    # (loaded models, requests, the caller log), also change it (load, unload, keep, hold, switches), or nothing
+    sched = str(d.get("scheduler") or "read")
+    out["scheduler"] = sched if sched in SCHEDULER_LEVELS else "read"
     out["note"] = str(d.get("note") or "")[:300]
     # dollars: what cloud models (providers, fallbacks) may cost; local models cost nothing and are never refused
     out["daily_usd"] = _usd(d, "daily_usd")

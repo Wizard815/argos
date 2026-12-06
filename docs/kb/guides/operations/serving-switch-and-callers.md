@@ -4,7 +4,7 @@ summary: Stop Argos answering model requests from the sidebar without stopping t
 category: guides
 tags: [serving, pause, kill switch, stop, callers, clients, block, endpoints, log, who, machines]
 config_keys: []
-updated: 2026-12-03
+updated: 2026-12-06
 ---
 
 # Serving switch and callers
@@ -52,6 +52,10 @@ refused request shows why (serving off, endpoint off, machine blocked,
 wrong key). The newest 20,000 are kept.
 
 API: `GET /api/callers?days=7&limit=200&addr=<ip>&model=<id>`.
+
+An app's key reads this with scheduler access `read` (the default). For a
+live "who is using which model right now" in one call, see the guide on
+apps that plan around the scheduler (`GET /api/schedule/status`).
 
 ## What goes wrong
 

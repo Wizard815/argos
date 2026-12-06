@@ -379,6 +379,18 @@ def _fill_listed(engine_url: str, store, pnames: set) -> None:
         pass
 
 
+def may_push(key: dict | None) -> bool:
+    """May this request ask for X-Argos-Priority: high? A key with scheduler access "control", a logged-in browser
+    (the Playground), or something inside the container."""
+    if key and (key.get("rules") or {}).get("scheduler") == "control":
+        return True
+    from .routes.security import _local, logged_in
+    try:
+        return logged_in() or _local()
+    except Exception:  # noqa: BLE001 - no security set up (tests, builder-only): nobody pushes in
+        return False
+
+
 def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Response:
     engine_url = current_app.config.get("ENGINE_URL") or ""
     if not engine_url:
@@ -395,8 +407,15 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP}
     headers["X-Forwarded-For"] = request.remote_addr or ""
     headers["X-Forwarded-Host"] = request.host
+    # the key's name is Argos's to say, never the caller's: the waiting line and loop guard tell apps apart by it
+    for k in [k for k in headers if k.lower() == "x-argos-key"]:
+        del headers[k]
     if key:
         headers["X-Argos-Key"] = key["name"]
+    # any caller may ask to go last (X-Argos-Priority: low); only a trusted one may push in (high)
+    for k in [k for k in headers if k.lower() == "x-argos-priority"]:
+        if headers[k].strip().lower() == "high" and not may_push(key):
+            del headers[k]
     # which app behind the address or key (apps.py): the engine's loop guard and waiting line tell apps apart by it
     from . import apps as apps_mod
     app, app_how = apps_mod.identify(request.headers)

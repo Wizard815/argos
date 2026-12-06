@@ -465,6 +465,7 @@ func CreateInflightMiddleware(t *inflightTracker, cfg config.Config) chain.Middl
 			defer scheduler.Marks.Forget(id)
 			// the scheduler knows the request by this id: a hold from Schedule -> Live reaches it
 			r = r.WithContext(scheduler.WithRequestID(r.Context(), id))
+			applyPriority(t, id, r)
 
 			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
 		})
@@ -508,9 +509,24 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 			defer t.Remove(id)
 			defer scheduler.Marks.Forget(id)
 			r = r.WithContext(scheduler.WithRequestID(r.Context(), id))
+			applyPriority(t, id, r)
 
 			next.ServeHTTP(&inflightResponseWriter{ResponseWriter: w, tracker: t, id: id}, r)
 		})
+	}
+}
+
+// applyPriority marks a request the way its caller asked (X-Argos-Priority,
+// or X-Argos-Intent: batch): low is held, so it never makes a model unload;
+// high is sent on, so it does not wait for a model that is only staying loaded.
+// The marks go when the request ends (Marks.Forget).
+func applyPriority(t *inflightTracker, id string, r *http.Request) {
+	switch swaputil.PriorityOf(r) {
+	case swaputil.PriorityLow:
+		scheduler.Marks.Hold(id)
+		t.SetHeld(id, "low priority (asked by the app): it never makes a model unload; Go next lets it")
+	case swaputil.PriorityHigh:
+		scheduler.Marks.Force(id)
 	}
 }
 

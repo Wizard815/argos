@@ -549,7 +549,15 @@ def create_app(config: dict | None = None) -> Flask:
         if security_routes.logged_in():
             return None
         key = key_from(request.headers)
-        if key and (g.api_key if sent else security.check_key(key)):
+        row = (g.api_key if sent else security.check_key(key)) if key else None
+        if row:
+            if not model_api:
+                # outside the model API a key reads (or, with control, changes) Argos's live state: gateway.py
+                from .gateway import scheduler_refusal
+                why = scheduler_refusal(row.get("rules"), request.method)
+                if why:
+                    return app.response_class(json.dumps({"ok": False, "error": why}), status=403, mimetype="application/json")
+                g.api_key = row
             return None
         if model_api:
             msg = ("Argos needs an API key for " + ("/mcp" if mcp else "the model API")

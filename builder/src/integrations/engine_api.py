@@ -219,6 +219,32 @@ def inflight(base_url: str, timeout: float = 3.0) -> list[dict]:
             for r in rows or [] if isinstance(r, dict)]
 
 
+def inflight_by_app(base_url: str, timeout: float = 3.0) -> list[dict]:
+    """``inflight`` with who sent each request (the app the builder made out, else the key's name) and whether it
+    waits by request (held: a low priority or a hold). Headers other than those two are left behind."""
+    try:
+        data = _get(base_url.rstrip("/") + "/api/inflight", timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return []
+        raise
+    out = []
+    for r in (data.get("requests") if isinstance(data, dict) else None) or []:
+        if not isinstance(r, dict):
+            continue
+        hdr = {str(k).lower(): str(v) for k, v in (r.get("req_headers") or {}).items()}
+        app = hdr.get("x-argos-app", "")
+        try:  # the builder sends the app's UTF-8 bytes as Latin-1 (engine_proxy)
+            app = app.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+        out.append({"id": r.get("id"), "model": r.get("model") or "", "app": app, "key": hdr.get("x-argos-key", ""),
+                    "priority": hdr.get("x-argos-priority", "").strip().lower(),
+                    "seconds": round((r.get("elapsed_ms") or 0) / 1000, 1), "answered_bytes": r.get("resp_bytes") or 0,
+                    "held": (r.get("metadata") or {}).get("held") or ""})
+    return out
+
+
 def inflight_and_gone(base_url: str, timeout: float = 3.0) -> tuple[list[dict], list[dict]]:
     """``inflight`` plus the requests whose client hung up before the answer (the engine's ``gone``: model, src,
     at), so a slot still working on one can say so. An engine from before ``gone`` lists none."""

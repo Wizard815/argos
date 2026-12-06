@@ -5292,6 +5292,8 @@ function keyScope(r = {}) {
   bits.push((r.models || []).length ? h("span", { title: r.models.join(", ") }, `${r.models.length} model rule${r.models.length > 1 ? "s" : ""}`) : "every model");
   const mm = r.mcp_mode || "all";
   bits.push(" · ", mm === "all" ? "every MCP" : mm === "none" ? "no MCP" : `${mm === "only" ? "only" : "not"} ${(r.mcps || []).join(", ") || "—"}`);
+  const sc = r.scheduler || "read";
+  bits.push(" · ", sc === "control" ? "controls the schedule" : sc === "none" ? "model API only" : "reads the schedule");
   return h("span", { class: "mono-sm" }, ...bits.map((b) => (typeof b === "string" ? b : [b, " "])).flat());
 }
 function keyLimits(r = {}) {
@@ -5316,6 +5318,8 @@ async function editKey(k) {
   const exp = h("input", { type: "date", value: r.expires_at ? new Date(r.expires_at * 1000).toISOString().slice(0, 10) : "" });
   const blocked = h("input", { type: "checkbox", checked: !!r.blocked });
   const note = h("input", { type: "text", value: r.note || "", placeholder: "what it is for" });
+  const sched = h("select", {}, [["read", "read: see what is loaded, running and waiting"], ["control", "control: also load, unload, keep, hold, go next"],
+    ["none", "none: the model API only"]].map(([v, l]) => h("option", { value: v, selected: (r.scheduler || "read") === v }, l)));
   const usd = (key) => h("input", { type: "number", min: 0, step: "0.01", value: r[key] || "", placeholder: "0 = none" });
   const dayUsd = usd("daily_usd"), monthUsd = usd("monthly_usd");
   const tools = h("textarea", { rows: 2, spellcheck: "false", placeholder: "blank = every tool of the servers above\nfiles__read_*\ngithub__*" }, (r.mcp_tools || []).join("\n"));
@@ -5326,6 +5330,7 @@ async function editKey(k) {
     field("Models it may use", models, `One per line: a name as apps see it, a pattern with *, or @group (Settings → Gateway${Object.keys(groups).length ? `: ${Object.keys(groups).map((g) => "@" + g).join(", ")}` : ""}). Blank: every model. Apps using it see only these in their model list.`),
     field("MCP servers it may use", mode, "For the all-in-one /mcp link and MCP tools in chat. A single /mcp/<name> link it may not use answers 403."),
     picks.length ? h("div", { class: "row wide", style: "gap:10px;flex-wrap:wrap" }, picks) : h("small", { class: "hint wide" }, "No MCP servers yet (Settings → MCP)."),
+    field("Scheduler access", sched, "What it may do outside the model API, for apps that plan their calls: read /api/schedule/status, /running, /api/callers; control also loads, unloads, keeps models and holds or sends on requests (and may send X-Argos-Priority: high). Keys never reach Settings → Security, Providers or MCP."),
     h("label", { class: "field" }, h("span", {}, "Requests a minute"), f.rpm), h("label", { class: "field" }, h("span", {}, "Tokens a minute"), f.tpm),
     h("label", { class: "field" }, h("span", {}, "Requests at once"), f.parallel), h("label", { class: "field" }, h("span", {}, "Tokens a day"), f.daily_tokens),
     h("label", { class: "field" }, h("span", {}, "Tokens a month"), f.monthly_tokens), h("label", { class: "field" }, h("span", {}, "Expires on"), exp),
@@ -5336,7 +5341,7 @@ async function editKey(k) {
     field("Note", note), h("label", { class: "check wide" }, blocked, "Blocked: refused until unticked")),
   [{ label: "Cancel", run: (c) => c() }, { label: "Save", cls: "primary", run: async (close) => {
     const rules = { models: models.value, mcp_mode: mode.value, mcps: picks.map((p) => p.querySelector("input")).filter((i) => i.checked).map((i) => i.value),
-      expires_at: exp.value ? new Date(exp.value + "T23:59:59").getTime() / 1000 : 0, blocked: blocked.checked, note: note.value,
+      expires_at: exp.value ? new Date(exp.value + "T23:59:59").getTime() / 1000 : 0, blocked: blocked.checked, note: note.value, scheduler: sched.value,
       mcp_tools: tools.value, mcp_tools_deny: toolsDeny.value, daily_usd: Number(dayUsd.value || 0), monthly_usd: Number(monthUsd.value || 0) };
     for (const [key, el] of Object.entries(f)) rules[key] = Number(el.value || 0);
     try { await api("PUT", `/api/security/keys/${k.id}`, { name: name.value, rules }); close(); toast("Saved: it applies to the next request.", "ok"); loadSecurity(); } catch (e) { fail(e); }

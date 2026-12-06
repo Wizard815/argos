@@ -67,7 +67,7 @@ def test_Security_a_key_opens_the_api_but_not_security_itself(app, client, outsi
     h = {"Authorization": f"Bearer {key}"}
     assert outside.get("/api/settings", headers=h).status_code == 200
     assert outside.get("/api/security", headers=h).status_code == 401
-    assert outside.post("/api/security/keys", json={"name": "x"}, headers=h).status_code == 401
+    assert outside.post("/api/security/keys", json={"name": "x"}, headers=h).status_code in (401, 403), "a read key is refused before it gets there"
 
 
 def test_Security_a_reverse_proxy_on_the_same_host_is_not_inside(app, client):

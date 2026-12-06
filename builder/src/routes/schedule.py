@@ -291,6 +291,65 @@ def schedule_live():
         return ok(connected=False, error=str(exc), pool=None, took={"total": round(time.monotonic() - t0, 3)})
 
 
+@bp.get("/api/schedule/status")
+def schedule_status():
+    """One small answer for apps that plan their own calls (T.I.T.A.N, FAITH, a script): what is loaded or loading,
+    which app is using each model right now, what waits, what is kept loaded, and who called in the last minutes.
+
+    ?minutes=10 sets how far back ``recent`` looks (1 to 1440). An API key reads it with scheduler access "read"
+    (the default). To act on it: POST /api/schedule/live/<model>/load|unload|keep and /api/inflight/<id>/hold|next
+    need "control"; X-Argos-Priority on a model request needs nothing for low and "control" for high."""
+    from .. import callers as callers_mod
+    c = ctx()
+    minutes = max(1.0, min(request.args.get("minutes", 10, type=float) or 10, 1440.0))
+    plan = c.plans.get()
+    kept, one = set(plan.get("persistent") or []), set(plan.get("one_at_a_time") or [])
+    since = time.time() - minutes * 60
+    recent = c.store._q(
+        "SELECT COALESCE(NULLIF(app, ''), NULLIF(key_name, ''), addr) AS who, model, COUNT(*) AS calls, MAX(ts) AS last_at,"
+        " SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS refused FROM model_callers WHERE ts >= ? AND model != ''"
+        " GROUP BY who, model ORDER BY last_at DESC LIMIT 100", (since,))
+    out = {"at": time.time(), "serving": callers_mod.serving(c.store)["on"], "pool": False, "models": [], "requests": [],
+           "queue": [], "loading": [], "recent": recent, "minutes": minutes}
+    url = c.settings.get("integrations").get("engine_url") or ""
+    if not url:
+        return ok(connected=False, error="the engine is not running", **out)
+    try:
+        running = engine_api.running(url)
+        requests = engine_api.inflight_by_app(url)
+    except Exception as exc:  # noqa: BLE001
+        return ok(connected=False, error=f"could not reach the engine: {exc}", **out)
+    try:
+        pool = engine_api.pool_state(url)
+    except Exception:  # noqa: BLE001 - without the pool there is still /running
+        pool = {}
+    by_model: dict[str, list[dict]] = {}
+    for r in requests:
+        by_model.setdefault(r["model"], []).append(r)
+    rows: dict[str, dict] = {}
+    for m in running:
+        rows[m["model"]] = {"id": m["model"], "state": m.get("state") or "", "kept": m["model"] in kept}
+    if pool.get("enabled"):
+        out["pool"] = True
+        for m in pool.get("models") or []:
+            if m.get("state") in (None, "", "stopped") and m.get("id") not in by_model:
+                continue
+            row = rows.setdefault(m["id"], {"id": m["id"], "state": m.get("state") or "", "kept": m["id"] in kept})
+            row.update(kept=bool(m.get("persistent")) or row["kept"], recently_used=bool(m.get("protected")),
+                       last_used=m.get("last_used"), load_seconds=m.get("load_seconds") or 0, cards=m.get("cards") or [])
+        out["queue"] = [{"model": q.get("model"), "position": q.get("position"), "waited_seconds": q.get("waited_seconds")}
+                        for q in pool.get("queue") or []]
+        out["loading"] = [{"model": w.get("model"), "unloading": w.get("evict") or [], "waiting": w.get("waiters") or 0,
+                           "seconds": w.get("elapsed_seconds") or 0} for w in pool.get("swaps") or []]
+    for mid, row in rows.items():
+        mine = by_model.get(mid, [])
+        row.update(busy=len(mine), apps=sorted({r["app"] or r["key"] for r in mine if r["app"] or r["key"]}),
+                   one_at_a_time=mid in one)
+    out["models"] = sorted(rows.values(), key=lambda r: r["id"])
+    out["requests"] = requests
+    return ok(connected=True, error="", **out)
+
+
 @bp.get("/api/guard")
 def guard_state():
     """The loop guard: loops seen (flagged, stopped, let run) and its settings, with the engine's blocks."""
