@@ -121,6 +121,9 @@ class Memory:
         self.activity: dict = {"now": None, "last": None}
         self._why = ""
         self._derived: Optional[tuple[float, list]] = None  # (when, records) for the background tick
+        # embedding takes its own lock, so a long catch-up never holds up the 15-second tick (which only needs _lock)
+        self._embed_lock = threading.Lock()
+        self._migrate_vectors()
 
     # ----- configuration ---------------------------------------------------------------
     def config(self) -> dict:
@@ -141,11 +144,30 @@ class Memory:
         re-embeds nothing."""
         return (self.config().get("model") or "").split("--", 1)[0]
 
-    def _same_model(self) -> tuple[str, tuple]:
-        """A WHERE fragment matching vectors of this model, under its key or (older ones) a profile of it."""
-        key = self.vector_key()
-        like = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "--%"
-        return "(model = ? OR model LIKE ? ESCAPE '\\')", (key, like)
+    _MISSING = "NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.record_id = memory_records.id AND v.model = ?)"
+
+    def _migrate_vectors(self) -> int:
+        """Vectors an older version kept on memory_records itself (one per record, lost when the model changed)
+        move to memory_vectors under their model's key, and the old copy is cleared."""
+        moved = 0
+        try:
+            while True:
+                rows = self.store._q("SELECT id, model, dims, vector, indexed_at, ts FROM memory_records "
+                                     "WHERE vector IS NOT NULL LIMIT 500")
+                if not rows:
+                    break
+                for r in rows:
+                    key = (r["model"] or "").split("--", 1)[0]
+                    if key and r["dims"]:
+                        self.store._x("INSERT INTO memory_vectors (record_id, model, dims, vector, indexed_at) VALUES (?,?,?,?,?) "
+                                      "ON CONFLICT (record_id, model) DO NOTHING",
+                                      (r["id"], key, r["dims"], r["vector"], r["indexed_at"] or r["ts"] or 0.0), commit=False)
+                        moved += 1
+                    self.store._x("UPDATE memory_records SET vector=NULL, model='', dims=0 WHERE id=?", (r["id"],), commit=False)
+                self.store.commit()
+        except Exception:  # noqa: BLE001 - an old database with no such columns: nothing to move
+            self.store.rollback()
+        return moved
 
     def vectors_on(self) -> bool:
         c = self.config()
@@ -164,8 +186,7 @@ class Memory:
 
     def waiting(self) -> int:
         """Records with no vector from the embedding model in use."""
-        same, args = self._same_model()
-        return self.store._q(f"SELECT COUNT(*) AS n FROM memory_records WHERE vector IS NULL OR NOT {same}", args)[0]["n"] or 0
+        return self.store._q(f"SELECT COUNT(*) AS n FROM memory_records WHERE {self._MISSING}", (self.vector_key(),))[0]["n"] or 0
 
     def burst(self, budget: int = 512, step: int = 64, loaded: bool = True) -> int:
         """Embed what waits, in steps, until it is done or ``budget`` is reached: new records first, then the
@@ -178,7 +199,7 @@ class Memory:
             return 0
         done = 0
         while done < budget and self.vectors_on():
-            with self._lock:
+            with self._embed_lock:
                 n = self._embed_pending(min(step, budget - done), why="in downtime")
                 if not n and loaded:
                     n = self._embed_stale(min(step, budget - done))
@@ -280,7 +301,7 @@ class Memory:
     # Records that, once written, stay as they are: worth embedding as they come in. The others (speeds, configs,
     # loads still open, settings' counts, the model list) change with every request, so embedding them in the
     # background re-embeds the same records again and again; they are embedded when a search needs them.
-    STABLE_SOURCES = ("event", "note", "preset", "benchmark", "odysseus-brain")
+    STABLE_SOURCES = ("event", "note", "preset", "benchmark", "checklist", "odysseus-brain")
 
     def sync(self, budget: int = 64, embed: bool = True, stable_only: bool = False, fresh: bool = True) -> dict:
         """Add new and changed records, drop ones that are gone, and embed up to ``budget`` texts.
@@ -305,8 +326,10 @@ class Memory:
                         added += 1
                         touched.append((s, k))
                     elif row["hash"] != h and s in self.STABLE_SOURCES:
-                        self.store._x("UPDATE memory_records SET ts=?, text=?, hash=?, vector=NULL, model='', dims=0 WHERE id=?",
+                        self.store._x("UPDATE memory_records SET ts=?, text=?, hash=? WHERE id=?",
                                       (ts, text, h, row["id"]), commit=False)
+                        # the text itself changed: no model's vector of it is right any more
+                        self.store._x("DELETE FROM memory_vectors WHERE record_id=?", (row["id"],), commit=False)
                         changed += 1
                         touched.append((s, k))
                     elif row["hash"] != h:
@@ -316,10 +339,15 @@ class Memory:
                                       (ts, text, h, row["id"]), commit=False)
                         changed += 1
                         touched.append((s, k))
-                gone = [r["id"] for key, r in have.items() if key not in seen]
+                # events are never edited or deleted: one older than the newest ones collect() reads is still a
+                # true record, not a gone one (dropping it was how the memory forgot anything past 5000 events)
+                oldest_event = min((int(k) for s, k, _, _ in current if s == "event" and k.isdigit()), default=None)
+                gone = [r["id"] for key, r in have.items() if key not in seen
+                        and not (key[0] == "event" and oldest_event is not None and key[1].isdigit() and int(key[1]) < oldest_event)]
                 for rid in gone:
                     self.store._x("DELETE FROM memory_records WHERE id=?", (rid,), commit=False)
                     self.store._x("DELETE FROM memory_links WHERE record_id=?", (rid,), commit=False)
+                    self.store._x("DELETE FROM memory_vectors WHERE record_id=?", (rid,), commit=False)
                 # one commit for the pass, not one per record: every request moves a speed record, and a
                 # commit each was a disk flush each, every 15 seconds
                 self.store.commit()
@@ -332,11 +360,19 @@ class Memory:
                 elif touched:
                     ids = [r["id"] for r in self.store._q("SELECT id, source, key FROM memory_records") if (r["source"], r["key"]) in set(touched)]
                     self._relink(ids)
-            embedded = (self._embed_pending(budget, self.STABLE_SOURCES if stable_only else None, why="to catch up")
-                        if embed and self.vectors_on() else 0)
-            if added or changed or gone or embedded:
-                self._matrix = None
-            return {"added": added, "changed": changed, "removed": len(gone), "embedded": embedded}
+        embedded = 0
+        if embed and budget > 0 and self.vectors_on():
+            # in steps, outside the records' lock: the tick and the assistant's searches go on meanwhile
+            while embedded < budget:
+                with self._embed_lock:
+                    n = self._embed_pending(min(64, budget - embedded), self.STABLE_SOURCES if stable_only else None,
+                                            why="to catch up")
+                if not n:
+                    break
+                embedded += n
+        if added or changed or gone or embedded:
+            self._matrix = None
+        return {"added": added, "changed": changed, "removed": len(gone), "embedded": embedded}
 
     # ----- the link graph (memory_links): records joined by what they share, no model needed ----------------
     def links_on(self) -> bool:
@@ -411,17 +447,16 @@ class Memory:
                                                         for rid, s, shared in ranked]}
 
     def _embed_pending(self, budget: int, sources: Optional[tuple] = None, why: str = "for a search") -> int:
-        same, args = self._same_model()
         only = f" AND source IN ({', '.join('?' * len(sources))})" if sources else ""
-        rows = self.store._q(f"SELECT id, text FROM memory_records WHERE (vector IS NULL OR NOT {same}){only} ORDER BY ts DESC LIMIT ?",
-                             (*args, *(sources or ()), budget))
+        rows = self.store._q(f"SELECT id, text FROM memory_records WHERE {self._MISSING}{only} ORDER BY ts DESC LIMIT ?",
+                             (self.vector_key(), *(sources or ()), budget))
         return self._embed_rows(rows, why)
 
     def _embed_stale(self, budget: int) -> int:
         """Records whose numbers moved since their vector was made, at least STALE_S ago."""
-        same, args = self._same_model()
-        rows = self.store._q(f"SELECT id, text FROM memory_records WHERE vector IS NOT NULL AND {same} AND indexed_at < ts "
-                             "AND indexed_at < ? ORDER BY indexed_at LIMIT ?", (*args, time.time() - STALE_S, budget))
+        rows = self.store._q("SELECT r.id, r.text FROM memory_records r JOIN memory_vectors v ON v.record_id = r.id AND v.model = ? "
+                             "WHERE v.indexed_at < r.ts AND v.indexed_at < ? ORDER BY v.indexed_at LIMIT ?",
+                             (self.vector_key(), time.time() - STALE_S, budget))
         return self._embed_rows(rows, "in downtime, refreshing records whose numbers moved")
 
     def _embed_rows(self, rows: list, why: str) -> int:
@@ -439,10 +474,13 @@ class Memory:
                 self.last_error = str(exc)
                 break
             self.last_error = ""
+            now = time.time()
             for r, v in zip(chunk, vecs):
-                self.store._x("UPDATE memory_records SET vector=?, model=?, dims=?, indexed_at=? WHERE id=?",
-                              (_vec_bytes(v), model, len(v), time.time(), r["id"]))
+                self.store._x("INSERT INTO memory_vectors (record_id, model, dims, vector, indexed_at) VALUES (?,?,?,?,?) "
+                              "ON CONFLICT (record_id, model) DO UPDATE SET dims=excluded.dims, vector=excluded.vector, "
+                              "indexed_at=excluded.indexed_at", (r["id"], model, len(v), _vec_bytes(v), now), commit=False)
                 done += 1
+            self.store.commit()  # one commit per batch, not per record
         return done
 
     def embed(self, texts: list[str], why: str = "") -> list[list[float]]:
@@ -475,14 +513,18 @@ class Memory:
         self.last_used = time.time()
         return vecs
 
-    def rebuild(self) -> None:
-        """Forget every vector; the next syncs embed everything again (after changing the model)."""
-        self.store._x("UPDATE memory_records SET vector=NULL, model='', dims=0, indexed_at=NULL")
+    def rebuild(self, model: Optional[str] = None) -> int:
+        """Forget the vectors of one embedding model (the one in use by default); the next bursts embed every record
+        again with it. Other models' vectors stay, ready for a switch back. Returns how many were dropped."""
+        key = (model if model is not None else self.vector_key()).split("--", 1)[0]
+        n = self.store._x("DELETE FROM memory_vectors WHERE model=?", (key,)).rowcount
         self._matrix = None
+        return max(0, n or 0)
 
     # ----- asking it ---------------------------------------------------------------------
-    def search(self, query: str, k: int = 8, sources: Optional[set[str]] = None) -> list[dict]:
-        """The ``k`` records closest to ``query``: by meaning and by words, fused."""
+    def search(self, query: str, k: int = 8, sources: Optional[set[str]] = None, vectors: bool = True) -> list[dict]:
+        """The ``k`` records closest to ``query``: by meaning and by words, fused. ``vectors`` False leaves the
+        embedding model out (words and links only)."""
         query = (query or "").strip()
         if not query:
             return []
@@ -498,12 +540,16 @@ class Memory:
             from .memory_links import query_entities
             ranked_links = [(rid, s) for rid, s, _ in self._link_rank(query_entities(query, self._query_models()), None, set(by_id))]
         ranked_vec: list[tuple[int, float]] = []
-        if self.vectors_on():
+        if vectors and self.vectors_on():
             try:
                 if self.embed_when() != "quiet":  # "quiet": records wait for downtime; only the question is embedded
-                    with self._lock:
-                        if self._embed_pending(SEARCH_EMBED_BUDGET):
-                            self._matrix = None
+                    # a burst already embedding: it covers the newest records; the question does not wait for it
+                    if self._embed_lock.acquire(blocking=False):
+                        try:
+                            if self._embed_pending(SEARCH_EMBED_BUDGET):
+                                self._matrix = None
+                        finally:
+                            self._embed_lock.release()
                 ranked_vec = self._vector(query, set(by_id))
             except MemoryError_ as exc:
                 self.last_error = str(exc)
@@ -520,7 +566,8 @@ class Memory:
 
     def similar(self, source: str, key: str, k: int = 6, sources: Optional[set[str]] = None) -> list[dict]:
         """Records closest to one stored record, by its own vector (or its words when it has none)."""
-        rec = self.store._q("SELECT id, text, vector, model, dims FROM memory_records WHERE source=? AND key=?", (source, key))
+        rec = self.store._q("SELECT r.id, r.text, v.vector, v.dims FROM memory_records r LEFT JOIN memory_vectors v "
+                            "ON v.record_id = r.id AND v.model = ? WHERE r.source=? AND r.key=?", (self.vector_key(), source, key))
         if not rec:
             return []
         rec = rec[0]
@@ -528,9 +575,9 @@ class Memory:
         rows = [r for r in self.store._q("SELECT id, source, key, ts, text FROM memory_records") if r["source"] in want and r["id"] != rec["id"]]
         by_id = {r["id"]: r for r in rows}
         sims: list[tuple[int, float]] = []
-        same, args = self._same_model()
-        if rec["vector"] is not None and (rec["model"] or "").split("--", 1)[0] == self.vector_key():
-            other = self.store._q(f"SELECT id, vector FROM memory_records WHERE vector IS NOT NULL AND {same} AND dims=?", (*args, rec["dims"]))
+        if rec["vector"] is not None:
+            other = self.store._q("SELECT record_id AS id, vector FROM memory_vectors WHERE model=? AND dims=?",
+                                  (self.vector_key(), rec["dims"]))
             mine = _vec(rec["vector"])
             for r in other:
                 if r["id"] in by_id:
@@ -561,8 +608,7 @@ class Memory:
         qv = array.array("f")
         self._why = "the question of a search"
         qv.frombytes(_vec_bytes(self.embed([query])[0]))
-        same, args = self._same_model()
-        rows = self.store._q(f"SELECT id, vector, dims FROM memory_records WHERE vector IS NOT NULL AND {same}", args)
+        rows = self.store._q("SELECT record_id AS id, vector, dims FROM memory_vectors WHERE model=?", (self.vector_key(),))
         rows = [r for r in rows if r["id"] in allowed and r["dims"] == len(qv)]
         if not rows:
             return []
@@ -577,11 +623,44 @@ class Memory:
             pairs = [(r["id"], sum(a * b for a, b in zip(_vec(r["vector"]), qv))) for r in rows]
         return sorted(pairs, key=lambda x: -x[1])
 
+    def browse(self, source: str = "", text: str = "", before: Optional[float] = None, limit: int = 50) -> dict:
+        """Records newest first, for reading by eye: of one source, containing some text, older than ``before``.
+        Each says which embedding models have a vector of it. ``next_before`` pages on."""
+        where, args = [], []
+        if source:
+            where.append("source = ?")
+            args.append(source)
+        if text.strip():
+            where.append("LOWER(text) LIKE ?")
+            args.append("%" + text.strip().lower().replace("%", "").replace("_", "") + "%")
+        match = (" WHERE " + " AND ".join(where)) if where else ""
+        total = self.store._q("SELECT COUNT(*) AS n FROM memory_records" + match, tuple(args))[0]["n"]
+        if before is not None:
+            where.append("ts < ?")
+            args.append(before)
+        page = (" WHERE " + " AND ".join(where)) if where else ""
+        rows = self.store._q("SELECT id, source, key, ts, text FROM memory_records" + page + " ORDER BY ts DESC, id DESC LIMIT ?",
+                             (*args, limit + 1))
+        more = len(rows) > limit
+        rows = rows[:limit]
+        models: dict[int, list[str]] = {}
+        if rows:
+            ids = [r["id"] for r in rows]
+            for v in self.store._q(f"SELECT record_id, model FROM memory_vectors WHERE record_id IN ({', '.join('?' * len(ids))})", ids):
+                models.setdefault(v["record_id"], []).append(v["model"])
+        return {"records": [{**r, "embedded_by": sorted(models.get(r["id"], []))} for r in rows], "total": total or 0,
+                "next_before": rows[-1]["ts"] if more and rows else None}
+
     def status(self) -> dict:
         c = self.config()
-        same, args = self._same_model()
-        counts = self.store._q(f"SELECT COUNT(*) AS n, SUM(CASE WHEN vector IS NOT NULL AND {same} THEN 1 ELSE 0 END) AS v, "
-                               "MAX(indexed_at) AS last FROM memory_records", args)[0]
+        key = self.vector_key()
+        total = self.store._q("SELECT COUNT(*) AS n FROM memory_records")[0]["n"] or 0
+        mine = self.store._q("SELECT COUNT(*) AS v, MAX(indexed_at) AS last FROM memory_vectors WHERE model=?", (key,))[0]
+        # every embedding model that has vectors kept: switching back to one costs nothing
+        kept = [{"model": r["model"], "vectors": r["n"], "dims": r["dims"], "last_indexed": r["last"], "in_use": r["model"] == key}
+                for r in self.store._q("SELECT model, COUNT(*) AS n, MAX(dims) AS dims, MAX(indexed_at) AS last "
+                                       "FROM memory_vectors GROUP BY model ORDER BY model")]
+        counts = {"n": total, "v": mine["v"], "last": mine["last"]}
         by_source = {r["source"]: r["n"] for r in self.store._q("SELECT source, COUNT(*) AS n FROM memory_records GROUP BY source")}
         links = self.store._q("SELECT COUNT(*) AS n, COUNT(DISTINCT entity) AS e FROM memory_links")[0]
         return {"records": counts["n"] or 0, "embedded": counts["v"] or 0, "last_indexed": counts["last"],
@@ -589,7 +668,7 @@ class Memory:
                 "vectors_on": self.vectors_on(), "endpoint": c.get("endpoint") or "", "model": c.get("model") or "",
                 "enabled": bool(c.get("enabled")), "error": self.last_error, "by_source": by_source,
                 "fast_search": _np is not None, "search_by": c.get("search_by") or "embed", "embed_when": self.embed_when(),
-                "activity": self.activity,
+                "activity": self.activity, "vector_models": kept,
                 "waiting": self.waiting()}
 
 

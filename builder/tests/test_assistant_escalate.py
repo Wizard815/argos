@@ -133,4 +133,8 @@ def test_profiles_of_one_embedding_model_share_the_vectors(client, app):
           (b"\\x00" * 8, "qembed--gpu-8k"))
     st._x("INSERT INTO memory_records (source, key, ts, text, hash, vector, model, dims) VALUES ('note', 'b', 1, 't', 'h2', ?, ?, 2)",
           (b"\\x00" * 8, "other-model"))
+    assert mem._migrate_vectors() == 2, "vectors an older version kept on the record move to memory_vectors"
     assert mem.status()["embedded"] == 1, "the GPU profile's vector counts for the CPU profile"
+    kept = {m["model"]: m["vectors"] for m in mem.status()["vector_models"]}
+    assert kept == {"qembed": 1, "other-model": 1}, "filed under the model, not the profile; the other model's stays"
+    assert not st._q("SELECT 1 AS x FROM memory_records WHERE vector IS NOT NULL"), "the old copy is cleared"

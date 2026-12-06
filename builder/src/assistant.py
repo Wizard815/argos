@@ -57,7 +57,7 @@ ACTION unload <model id>
 ACTION keep <model id> on
 Use only model ids that appear in LIVE DATA, INVENTORY or the model lines above -- never invent one, and never claim an action is already done: the user confirms each one in the UI.
 WHERE THINGS LIVE in this app (say these, do not invent screens):
-Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request; Perf holds measured speeds per model and setup; Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs and Events are what happened; Settings holds integrations, telemetry and this assistant.
+Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request; Benchmarks has two tabs: Speed holds measured speeds per model and setup, Checklists grades answer quality item by item (YAML checklists or Inspect AI tasks, with "Ask the assistant" on a failed run); Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs is each model's server log; Usage is the long-term history: GPU readings, request speeds and everything Argos did (events); Callers is every machine and app that asked for a model, with the serving switches; Flags is the user's notes on flags and environment variables; Odysseus links Odysseus' presets and Brain; Settings holds telemetry, the assistant and its memory.
 If the user asks how to do something, name the view to open and the setting to change. A saved profile is the way to keep a launch command: build it in Builder, name it, then it appears in Profiles.
 If LIVE DATA does not cover the question, say so in one line instead of guessing.
 Know llama-server flags (-ngl, -c, --flash-attn, --cache-type-k/v, -lm, --split-mode, --n-cpu-moe, --spec-type) and suggest concrete changes.
@@ -67,12 +67,22 @@ When BUILDER appears in LIVE DATA, the user is in the Builder view and that is t
 FLAGS PAGE lines are the user's own notes on flags and environment variables: prefer them. To add a flag or variable to the Flags page, or to write or fix its description, end with "ACTION describe <flag or VAR> <one-sentence description>", one line each; the user adds each one with a click.
 Answer in a few short sentences or a short list."""
 
+# The bigger model a question was handed to gets the same prompt, without the hand-off: told to hand over, it
+# handed over too ("ESCALATE" was the whole answer to "why did the coder crash").
+SYSTEM_PROMPT_BIG = SYSTEM_PROMPT.replace(
+    """If the question needs something you cannot do - the past, advice, comparing many models, the full flag reference, reading a long log - reply with the single word ESCALATE on its own line and nothing else, and a larger model answers it instead, with the database's memory. Do not guess when you could hand over.""",
+    "You are the larger model: the question was handed to you because it needs the past, advice, comparisons or "
+    "judgment. Answer it fully from LIVE DATA and RELATED RECORDS (dates, what changed, what it did), and say plainly "
+    "what the data does not cover. Never reply ESCALATE.")
+assert SYSTEM_PROMPT_BIG != SYSTEM_PROMPT
+
 # Questions about the past, or that want judgment, go straight to the bigger model with the memory search: the
 # small one only reads off the live data (and hands anything else over with ESCALATE).
 NEEDS_BIG = re.compile(
-    r"\b(why|when did|last (time|week|month|night)|yesterday|history|historical|earlier|before|remember|ever|"
+    r"\b(why|when did|what happened|last (time|week|month|night)|yesterday|history|historical|earlier|before|remember|ever|"
     r"recommend|suggest|should i|advice|best (settings?|profile|config|way)|compare|comparison|versus|vs\.?|difference|"
-    r"explain|how (do|can|should|would) i|tune|tuning|optimi[sz]e|improve|similar|trend|over time)\b", re.I)
+    r"explain|how (do|can|should|would) i|tune|tuning|optimi[sz]e|improve|similar|trend|over time|"
+    r"(will|would|does|can) (it|this|that) fit|make (it|this) fit|so (it|that it) fits|less vram|use less)\b", re.I)
 
 _NUM_UNIT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(t/s|tokens? per second|tok/s|GiB|GB|MiB|MB|%|°C|W\b)", re.I)
 _UNIT_KIND = {"t/s": "speed", "tokens per second": "speed", "token per second": "speed", "tok/s": "speed",
@@ -127,6 +137,17 @@ ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@-]{0,200}$")  # what may follow i
 
 SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}  # Qwen3 non-thinking defaults
 THINK = re.compile(r"<think>.*?(?:</think>\s*|$)", re.DOTALL)
+
+
+def _known_spelling(flag: str) -> str:
+    """A flag as llama-server spells it: models write "--ngl" or "-ctx-size", which it does not know."""
+    from .command import _SPELLING
+    if flag in _SPELLING:
+        return flag
+    for other in ("-" + flag.lstrip("-"), "--" + flag.lstrip("-")):
+        if other in _SPELLING:
+            return other
+    return flag
 
 
 def _builder_line(builder: dict) -> str:
@@ -226,6 +247,7 @@ class Assistant:
         lines += self._tool_lines(question)
         if getattr(self, "_builder", None):
             lines.append("BUILDER (open in the Builder view right now): " + _builder_line(self._builder))
+            lines += self._builder_fit_lines(str(self._builder.get("command") or ""))
         lines += self._flags_page_lines(question)
         latest = self.store.gpu_latest()
         if latest and now - latest[0]["ts"] < 600:
@@ -297,13 +319,44 @@ class Assistant:
                 f"{datetime.fromtimestamp(e['ts']).strftime('%H:%M')} {e['message'][:140]}" for e in problems[:5]))
         if self.inventory is not None:
             lines += self.inventory.digest_lines(now)
-        if memory:
-            lines += self.related(question)
+        # the bigger model searches the memory by meaning too (the embedding model); the small one gets the few
+        # records the words and the link graph find, which needs no model: a note, a past crash, a decision
+        lines += self.related(question) if memory else self.related(question, vectors=False, k=4)
         lines += self._model_focus(question, now)
         if len(lines) > 1 and lines[1].startswith("TOOL RESULTS"):
             # a 0.6B model reads less when it has been handed the answer: leave out the broad summaries
             lines = [l for l in lines if not l.startswith(("GPU last", "Model speeds last", "Requests last", "MODELS ON DISK", "Most loaded"))]
         return "\n".join(lines)
+
+    def _builder_fit_lines(self, command: str) -> list[str]:
+        """Whether the command on screen fits: the Builder's own VRAM estimate (or the last measured load) next to
+        the cards' memory, so "will this fit" is read off, not guessed (a 4B model guessed 20.5 GiB)."""
+        if not command.strip():
+            return []
+        try:
+            from .schedule_rows import estimate_command
+            e = estimate_command(command)
+        except Exception:  # noqa: BLE001 - no estimate: the model says it does not know
+            return []
+        if not e.get("ok"):
+            return [f"BUILDER VRAM: no estimate ({e.get('error') or 'unknown'})."]
+        line = (f"BUILDER VRAM estimate for this command: {e['gib']:.1f} GiB in all (weights {e.get('weights_gib', 0):.1f}, "
+                f"KV cache {e.get('kv_gib', 0):.1f} at ctx {e.get('ctx')} with {e.get('cache_k')}/{e.get('cache_v')}, "
+                f"buffers {e.get('overhead_gib', 0):.1f})")
+        cards = self.store.gpu_latest()
+        if cards:
+            total = sum((g["mem_total_mb"] or 0) for g in cards) / 1024
+            free = sum(max(0.0, (g["mem_total_mb"] or 0) - (g["mem_used_mb"] or 0)) for g in cards) / 1024
+            line += (f"; the GPUs have {total:.1f} GiB in all ({len(cards)} cards of {(cards[0]['mem_total_mb'] or 0) / 1024:.1f} GiB), "
+                     f"{free:.1f} GiB free now")
+            if e["gib"] > total * 0.95:
+                line += (": it does NOT fit on these GPUs; lower the context, use a smaller KV cache type, "
+                         "or move layers or experts to the CPU")
+            elif e["gib"] > free:
+                line += f": it fits on empty GPUs, but needs {e['gib'] - free:.1f} GiB more than is free now (other models are loaded)"
+            else:
+                line += ": it fits"
+        return [line]
 
     def _flags_page_lines(self, question: str, limit: int = 16) -> list[str]:
         """The Flags page rows for what is in the Builder's command and what the question names, so the assistant
@@ -413,6 +466,8 @@ class Assistant:
                 if edit and (FLAG_NAME_RE.match(name) or is_env) and (
                         verb == "describe" and value or verb == "unset"
                         or verb == "set" and (not is_env or ENV_VALUE_RE.match(value))):
+                    if not is_env:
+                        name = _known_spelling(name)
                     actions.append({"verb": verb, "flag": name, "value": value, "kind": "env" if is_env else "flag", "model": ""})
                     continue
                 kept.append(line)
@@ -427,12 +482,14 @@ class Assistant:
             actions.append(action)
         return "\n".join(kept).strip(), actions
 
-    def related(self, question: str) -> list[str]:
-        """The records from memory closest to the question, by meaning and by words."""
+    def related(self, question: str, vectors: bool = True, k: Optional[int] = None) -> list[str]:
+        """The records from memory closest to the question, by meaning and by words. ``vectors`` False: by words
+        and links only, so no embedding model is loaded for it."""
         if self.memory is None or len((question or "").strip()) < 3 or not self.settings.get("memory")["enabled"]:
             return []
         try:
-            hits = self.memory.search(question, int(self.settings.get("memory")["results"] or 8))
+            k = k or int(self.settings.get("memory")["results"] or 8)
+            hits = self.memory.search(question, k, vectors=vectors)
         except Exception:  # noqa: BLE001 - memory is a bonus, never a reason to fail an answer
             return []
         if not hits:
@@ -465,11 +522,21 @@ class Assistant:
             except Exception:  # noqa: BLE001 - extra context only, never fatal
                 logger.debug("assistant: model catalog unavailable", exc_info=True)
         hits = sorted((n for n in names if n and (n.lower() in q or q.strip("?. ") in n.lower())), key=len)[:FOCUS_MODELS]
+        if not hits:  # "gemma 4", "qwen coder": the words of a name, not the name as written
+            from .memory_links import query_entities
+            lower = {n.lower(): n for n in names if n}
+            named = [lower[e[6:]] for e in query_entities(question, list(lower)) if e.startswith("model:") and e[6:] in lower]
+            hits = sorted(named, key=len)[:FOCUS_MODELS]
         out = []
         for name in hits:
-            runs = self.store.list_runs(base_model=name, limit=5)
+            runs = self.store.list_runs(base_model=name, limit=500) or [
+                r for r in self.store.list_runs(limit=2000) if r.get("model_id") == name]
             if runs:
-                out.append(f"{name} benchmarks: " + "; ".join(
+                best = max(runs, key=lambda r: r.get("tokens_per_second") or 0)
+                out.append(f"{name}: {len(runs)} speed benchmarks, best {_f(best['tokens_per_second'], 1)} t/s gen on "
+                           f"{datetime.fromtimestamp(best['created_at']).strftime('%Y-%m-%d')}")
+                runs = runs[:5]
+                out.append(f"{name} latest benchmarks: " + "; ".join(
                     f"{_f(r['tokens_per_second'], 1)} t/s gen, {_f(r['prompt_per_second'])} prompt, "
                     f"ngl {r.get('gpu_layers') or '?'}, ctx {r.get('n_ctx') or '?'}" for r in runs))
             else:
@@ -576,7 +643,7 @@ class Assistant:
         return self.store.get_settings().get(SUMMARY_KEY) or ""
 
     def _prompt(self, digest: str) -> list[dict]:
-        system = SYSTEM_PROMPT + "\n\n" + digest
+        system = (SYSTEM_PROMPT_BIG if self._escalated else SYSTEM_PROMPT) + "\n\n" + digest
         if self.summary():
             system += "\n\nEARLIER IN THIS CHAT (summary):\n" + self.summary()
         msgs = [{"role": "system", "content": system}]
@@ -1025,6 +1092,13 @@ class Assistant:
                             yield {"type": "delta", "text": piece}
                     except AssistantError as exc:  # noqa: BLE001 - the small answer stands, said so
                         yield {"type": "status", "text": f"The bigger model could not answer: {exc}"}
+                        # the screen was cleared for the bigger answer: put the small one back, with its warning
+                        note = (f"\n\n(Check this: {', '.join(made_up[:3])} are not in Argos's data, and {big} could not "
+                                f"answer: {str(exc)[:160]}.)" if made_up else
+                                f"\n\n({big} could not answer this: {str(exc)[:160]}.)")
+                        clean = (clean + note).strip()
+                        yield {"type": "reset"}
+                        yield {"type": "delta", "text": clean}
                     else:
                         clean, actions = self._actions(big_answer)
                         clean = ESCALATE_RE.sub("", clean).strip()
@@ -1104,14 +1178,29 @@ class Assistant:
 
     def ask(self, question: str, extra: str = "", title: str = "") -> str:
         """One question answered from LIVE DATA plus an extra block (e.g. log lines); not added to the chat."""
-        base, model = self.endpoint()
+        base, model, big = self._ask_endpoint()
         digest = self.digest(question)
         user = (f"{title}:\n{extra}\n\n" if extra else "") + f"QUESTION: {question}"
-        answer = self._complete(base, model, [{"role": "system", "content": SYSTEM_PROMPT + "\n\n" + digest},
+        system = SYSTEM_PROMPT_BIG if big else SYSTEM_PROMPT
+        answer = self._complete(base, model, [{"role": "system", "content": system + "\n\n" + digest},
                                               {"role": "user", "content": user}], ANSWER_TOKENS)
         self.last_used = time.time()
-        self.on_event("assistant", f"answered a question about {title.lower() or 'the data'}: {question[:80]}")
-        return answer.strip()
+        self.on_event("assistant", f"answered a question about {title.lower() or 'the data'} with {model}: {question[:80]}")
+        return ESCALATE_RE.sub("", answer).strip() or "(no answer)"
+
+    def _ask_endpoint(self) -> tuple[str, str, bool]:
+        """Where a one-off question goes: reading a failed checklist run or a page of log lines is the judgment
+        the small model hands over anyway, so the bigger model answers it when one can now (bigger_model), and
+        the chat model otherwise."""
+        cfg = self.settings.get("assistant")
+        if cfg["mode"] == "engine" and self._engine():
+            try:
+                big, _why = self.bigger_model()
+            except Exception:  # noqa: BLE001 - the chat model answers
+                big = ""
+            if big:
+                return self._engine() + "/v1", big, True
+        return (*self.endpoint(), False)
 
     def ask_json(self, system: str, user: str, max_tokens: int = 700):
         """One question, answered with JSON: the first JSON value in the reply, or None when there is none."""

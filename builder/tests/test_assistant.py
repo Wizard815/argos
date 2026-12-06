@@ -260,7 +260,7 @@ def test_the_prompt_says_where_things_live(client, app):
     pb = app.extensions["pb"]
     system = pb.assistant._prompt("LIVE DATA")[0]["content"]
 
-    for view in ("Builder", "Profiles", "Playground", "Perf"):
+    for view in ("Builder", "Profiles", "Playground", "Benchmarks", "Checklists", "Callers"):
         assert view in system, f"{view} missing from the system prompt"
     assert "WHERE THINGS LIVE" in system
 

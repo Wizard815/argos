@@ -95,6 +95,14 @@ def memory_status():
     return ok(**ctx().memory.status())
 
 
+@bp.get("/api/assistant/memory/records")
+def memory_records():
+    """The memory as it is stored, newest first: ?source=event&q=crash&before=<ts>&limit=50."""
+    a = request.args
+    before = a.get("before", type=float)
+    return ok(**ctx().memory.browse(a.get("source") or "", a.get("q") or "", before, max(1, min(a.get("limit", 50, type=int), 500))))
+
+
 @bp.post("/api/assistant/memory/search")
 def memory_search():
     d = body()
@@ -125,9 +133,11 @@ def memory_sync():
 @bp.post("/api/assistant/memory/rebuild")
 def memory_rebuild():
     c = ctx()
-    c.memory.rebuild()
-    links = c.memory.relink() if c.memory.links_on() else 0
-    c.event("memory", f"cleared the assistant's memory vectors (they are rebuilt in the background) and relinked its records ({links} links)")
+    model = str(body().get("model") or "").strip() or None  # another model's kept vectors, to free their space
+    dropped = c.memory.rebuild(model)
+    links = c.memory.relink() if c.memory.links_on() and model is None else 0
+    c.event("memory", f"cleared {dropped} memory vectors of {model or c.memory.vector_key() or 'the embedding model'}"
+            + (f" (they are rebuilt in the background) and relinked its records ({links} links)" if model is None else ""))
     return ok(**c.memory.status())
 
 

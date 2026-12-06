@@ -42,6 +42,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -297,6 +298,43 @@ class Library:
             return True
         except (OSError, LookupError):
             return False
+
+
+def memory_source(library: "Library") -> Callable[[], list]:
+    """The finished checklist runs as memory records, one each: checklist, model, sampling, score and what failed
+    and why, so "how did gemma do on tool calling" finds the run. A finished run file never changes, so each is
+    read once and remembered here; only new files are opened on the 15-second tick."""
+    seen: dict[str, tuple] = {}
+
+    def checklist_runs() -> list:
+        d = os.path.join(library.folder, "runs")
+        try:
+            names = {n[:-5] for n in os.listdir(d) if n.endswith(".json")}
+        except OSError:
+            return []
+        for gone in set(seen) - names:
+            seen.pop(gone, None)
+        for rid in names - set(seen):
+            r = library.load_run(rid)
+            if not r or r.get("state") == "running":
+                continue
+            t, sc, smp = r.get("target") or {}, r.get("score") or {}, r.get("sampling") or {}
+            failed = [i for i in r.get("items") or [] if i.get("passed") is False]
+            why = "; ".join(f"{i.get('id')}: " + (", ".join(c.get("why") or c.get("check") or "" for c in i.get("checks") or []
+                                                           if c.get("passed") is False)
+                                                 or "; ".join(str(x) for x in i.get("reasons") or []) or "failed")[:160]
+                            for i in failed[:6])
+            when = datetime.fromtimestamp(r.get("started_at") or 0).strftime("%Y-%m-%d %H:%M")
+            text = (f"Checklist run {when}: {(r.get('checklist') or {}).get('name')} on {t.get('model') or t.get('label')}"
+                    + (f" (profile {t['profile_name']})" if t.get("profile_name") else "")
+                    + f", {r.get('state')}, {sc.get('passed')}/{sc.get('total')} passed"
+                    + (f", temperature {smp['temperature']}" if smp.get("temperature") is not None else "")
+                    + (f". Failed: {why}" if why else "") + (f". Error: {r['error']}" if r.get("error") else "")
+                    + (f". Command: {t['command'][:300]}" if t.get("command") else ""))
+            seen[rid] = ("checklist", rid, r.get("ended_at") or r.get("started_at") or 0.0, text)
+        return list(seen.values())
+
+    return checklist_runs
 
 
 # ----- grading ------------------------------------------------------------------------------------

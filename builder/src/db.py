@@ -24,7 +24,8 @@ traits          every quant / cache type / split mode / spec type / flag / env v
 host_snapshots  hardware and container facts, kept when they change
 notes           sticky notes: open ones float over every page, minimized ones wait in the Notes menu
 servers         machines models run on: Local plus SSH servers, and what Check found on each
-memory_records  the assistant's memory: text from every other table, with an embedding vector each
+memory_records  the assistant's memory: text from every other table
+memory_vectors  an embedding of each record, per embedding model (kept when the model changes)
 
 Databases written by earlier versions are migrated in place on open.
 """
@@ -282,6 +283,13 @@ CREATE TABLE IF NOT EXISTS memory_records (
     indexed_at REAL, UNIQUE (source, key)
 );
 
+-- one vector per record per embedding model: switching the model and back re-embeds nothing
+CREATE TABLE IF NOT EXISTS memory_vectors (
+    record_id INTEGER NOT NULL, model TEXT NOT NULL, dims INTEGER NOT NULL, vector BLOB NOT NULL,
+    indexed_at REAL NOT NULL, PRIMARY KEY (record_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_vectors_model ON memory_vectors (model);
+
 CREATE TABLE IF NOT EXISTS memory_links (
     record_id INTEGER NOT NULL, entity TEXT NOT NULL
 );
@@ -358,7 +366,7 @@ class Store:
     # re-reads its statistics; on a table of 150,000 rows that is 15,000 rows. After a crash or a killed
     # container it also forgets how much changed, and may not re-read them for days. Meanwhile the planner
     # works from old row counts and can pass over the indexes.
-    BUSY_TABLES = ("requests", "gpu_samples", "cpu_samples", "memory_records", "memory_links", "events")
+    BUSY_TABLES = ("requests", "gpu_samples", "cpu_samples", "memory_records", "memory_vectors", "memory_links", "events")
     ANALYZE_EVERY_S = 6 * 3600
 
     def _tune_postgres(self) -> None:

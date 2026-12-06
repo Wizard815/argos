@@ -8554,29 +8554,86 @@ function initPanels() {
 async function showMemory() {
   let st;
   try { st = await api("GET", "/api/assistant/memory"); } catch (e) { return fail(e); }
-  const q = h("input", { type: "search", placeholder: "Search the memory, e.g. why did tiel crash" });
-  const results = h("div", { class: "stack" });
+  const when = (ts) => ts ? new Date(ts * 1000).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : DASH;
   const info = h("div");
-  const showStatus = (x) => fill(info, h("div", { class: "chips" },
-    h("span", { class: "chip" }, `${x.records} records`), h("span", { class: `chip` }, x.vectors_on ? `${x.embedded} with embeddings (${x.model})` : "words only: no embedding model set"),
-    x.links_on ? h("span", { class: "chip", title: "the link graph: records joined by the models, profiles, flags, variables, GPUs, failures and days they share" }, `${x.links} links over ${x.linked_things} things`) : null,
-    Object.entries(x.by_source || {}).map(([k, v]) => h("span", { class: "chip" }, `${k} ${v}`))),
-    x.error ? h("p", { class: "hint" }, x.error) : null);
+  // every embedding model that has vectors kept: switching back to one embeds nothing again
+  const kept = h("div");
+  const showStatus = (x) => {
+    st = x;
+    fill(info, h("div", { class: "chips" },
+      h("span", { class: "chip" }, `${num(x.records, 0)} records`),
+      h("span", { class: "chip" }, x.vectors_on ? `${num(x.embedded, 0)} embedded by ${x.model}${x.waiting ? `, ${num(x.waiting, 0)} waiting` : ""}` : "words and links only: no embedding model set"),
+      x.links_on ? h("span", { class: "chip", title: "the link graph: records joined by the models, profiles, flags, variables, GPUs, failures and days they share" }, `${num(x.links, 0)} links over ${num(x.linked_things, 0)} things`) : null),
+      x.error ? h("p", { class: "hint" }, x.error) : null);
+    const others = (x.vector_models || []).filter((m) => !m.in_use);
+    fill(kept, others.length ? h("div", { class: "stack", style: "gap:4px" },
+      h("p", { class: "hint", style: "margin:0" }, "Vectors kept from other embedding models. Switch back to one and nothing is embedded again; free one to get its space back."),
+      others.map((m) => h("div", { class: "row nowrap" }, h("span", { class: "mono-sm" }, m.model), h("span", { class: "muted mono-sm" }, `${num(m.vectors, 0)} vectors, ${m.dims} dims, last ${ago(m.last_indexed)}`),
+        h("span", { class: "spacer" }), btn("Free", async () => {
+          if (!(await confirmBox(`Delete the ${num(m.vectors, 0)} vectors ${m.model} made? Switching back to it would embed every record again.`, "Free"))) return;
+          try { showStatus(await api("POST", "/api/assistant/memory/rebuild", { model: m.model })); toast(`Freed ${m.model}'s vectors.`, "ok"); } catch (e) { fail(e); }
+        }, "sm")))) : null);
+  };
+  const row = (x, extra) => h("div", { class: "answer" },
+    h("div", { class: "muted mono-sm" }, `${when(x.ts)} · ${x.source}`, extra ? ` · ${extra}` : ""), x.text);
+
+  // Search: by meaning, words and links, as the assistant does
+  const q = h("input", { type: "search", placeholder: "Search the memory, e.g. why did the coder crash", "aria-label": "Search the memory" });
+  const results = h("div", { class: "stack" });
   const search = async () => {
     if (!q.value.trim()) return;
     try {
       const r = await api("POST", "/api/assistant/memory/search", { q: q.value, k: 12 });
-      fill(results, r.results.length ? r.results.map((x) => h("div", { class: "answer" },
-        h("div", { class: "muted mono-sm" }, `${x.source} · ${x.matched_by.join(" + ")}${x.similarity != null ? ` · similarity ${x.similarity}` : ""}`), x.text))
+      fill(results, r.results.length ? r.results.map((x) => row(x, `found by ${x.matched_by.join(" + ")}${x.similarity != null ? `, similarity ${x.similarity}` : ""}`))
         : h("div", { class: "empty" }, "Nothing found."));
     } catch (e) { fail(e); }
   };
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
+  const searchPane = h("div", { class: "stack" }, h("div", { class: "row nowrap" }, q, btn("Search", search, "primary sm", "search")), results);
+
+  // Browse: the records as stored, newest first, a page at a time
+  const src = h("select", { "aria-label": "Kind of record" }, h("option", { value: "" }, "Every kind"),
+    Object.entries(st.by_source || {}).sort().map(([k, v]) => h("option", { value: k }, `${k} (${num(v, 0)})`)));
+  const filt = h("input", { type: "search", placeholder: "Containing…", "aria-label": "Records containing" });
+  const list = h("div", { class: "stack" });
+  const count = h("span", { class: "muted mono-sm", role: "status", "aria-live": "polite" });
+  const more = btn("Older", () => page(false), "sm");
+  let before = null;
+  const page = async (fresh) => {
+    if (fresh) { before = null; fill(list); }
+    try {
+      const qs = new URLSearchParams({ limit: "40" });
+      if (src.value) qs.set("source", src.value);
+      if (filt.value.trim()) qs.set("q", filt.value.trim());
+      if (before != null) qs.set("before", String(before));
+      const r = await api("GET", `/api/assistant/memory/records?${qs}`);
+      list.append(...r.records.map((x) => row(x, x.embedded_by.length ? `embedded by ${x.embedded_by.join(", ")}` : "not embedded yet")));
+      if (!list.children.length) fill(list, h("div", { class: "empty" }, "No records."));
+      before = r.next_before;
+      more.style.display = before == null ? "none" : "";
+      count.textContent = `${num(list.querySelectorAll(".answer").length, 0)} of ${num(r.total, 0)}`;
+    } catch (e) { fail(e); }
+  };
+  src.onchange = () => page(true);
+  filt.addEventListener("keydown", (e) => { if (e.key === "Enter") page(true); });
+  const browsePane = h("div", { class: "stack", style: "display:none" },
+    h("div", { class: "row nowrap" }, src, filt, btn("Show", () => page(true), "sm")), count, list, more);
+
+  const tabs = h("div", { class: "seg", role: "tablist", style: "align-self:flex-start" });
+  const show = (which) => {
+    searchPane.style.display = which === "search" ? "" : "none";
+    browsePane.style.display = which === "browse" ? "" : "none";
+    tabs.querySelectorAll("button").forEach((b) => { const on = b.dataset.pane === which; b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false"); });
+    if (which === "browse" && !list.children.length) page(true);
+  };
+  tabs.append(h("button", { "data-pane": "search", role: "tab", onclick: () => show("search") }, "Search"),
+    h("button", { "data-pane": "browse", role: "tab", onclick: () => show("browse") }, "Browse"));
   showStatus(st);
-  modal("The assistant's memory", h("div", { class: "stack" }, info, h("div", { class: "row nowrap" }, q, btn("Search", search, "primary sm", "search")), results,
-    h("p", { class: "hint", style: "margin:0" }, "Every question the assistant gets also searches this, and it sees the closest records. Set the embedding model in Settings → Assistant memory.")), [
+  show("search");
+  modal("The assistant's memory", h("div", { class: "stack" }, info, kept, tabs, searchPane, browsePane,
+    h("p", { class: "hint", style: "margin:0" }, "Every question the assistant gets also searches this, and it sees the closest records. Each record is plain text from Argos's own tables (events, notes, profiles, benchmarks, checklist runs, loads, speeds). Set the embedding model in Settings → Assistant memory.")), [
     { label: "Update now", icon: "refresh", run: async () => { try { const r = await api("POST", "/api/assistant/memory/sync", { budget: 512 }); showStatus(r); toast(`Added ${r.result.added}, embedded ${r.result.embedded}.`, "ok"); } catch (e) { fail(e); } } },
-    { label: "Re-embed everything", run: async () => { try { showStatus(await api("POST", "/api/assistant/memory/rebuild")); toast("Embeddings cleared; they rebuild in the background.", "ok"); } catch (e) { fail(e); } } },
+    { label: "Re-embed everything", run: async () => { try { showStatus(await api("POST", "/api/assistant/memory/rebuild")); toast("This model's vectors were cleared; they rebuild in the background.", "ok"); } catch (e) { fail(e); } } },
     { label: "Close", run: (c) => c() }]);
 }
 

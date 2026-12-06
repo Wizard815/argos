@@ -345,6 +345,7 @@ _RUNNING_Q = re.compile(r"\b(what|which|whats|what's)\b.*\b(running|loaded|worki
                         r"\b(running|loaded) (right )?now\b|\bwhat is running\b|\bcurrent(ly)? (running|loaded)\b|"
                         r"\bhow('s| is| are)\b.*\b(doing|going|running)\b|\bwhat('s| is)\b.*\bdoing\b|\bis\b.*\b(busy|idle|working)\b|"
                         r"\bstatus of\b|\bdoing (right )?now\b", re.I)
+_GPU_Q = re.compile(r"\b(gpus?|cards?|temps?|temperatures?|hot|power|watts|utili[sz]ation)\b", re.I)
 _SHOW_Q = re.compile(r"^\s*(list|show|info|details?|tell me about|about|what about|how fast is|speeds? (of|for))\b", re.I)
 
 
@@ -386,7 +387,10 @@ def direct_answer(ctx: dict, question: str) -> Optional[str]:
                 return None
             # a model named in the question: just that one (by its id or the words of its name)
             named = [l for l in lines[1:] if l.startswith("- ") and (l[2:].split(" ", 1)[0] in q or _fuzzy(q, l[2:].split(" ", 1)[0]))]
-            return _as_markdown(lines[:1] + named if named else lines)
+            lines = lines[:1] + named if named else lines
+            if _GPU_Q.search(q):  # "how are my GPUs doing": the cards first, then what is on them
+                lines = gpu_status(ctx, q) + lines
+            return _as_markdown(lines)
         if _LIST_ALL.search(q) and not _FILTERED.search(q) and ("model" in q.lower() or "them" in q.lower()):
             return list_everything(ctx)
         if _SHOW_Q.search(q) or len(_words(q)) <= 3:

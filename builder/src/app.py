@@ -403,9 +403,11 @@ def create_app(config: dict | None = None) -> Flask:
               + (f", {s['passed']}/{s['total']} passed" if s["total"] else "") + (f" ({run.error})" if run.error else ""),
               level="warn" if run.state == "failed" else "info", data={"checklist_run": run.run_id})
     cl_dir = cfg.get("CHECKLISTS_DIR") or os.path.join(os.path.dirname(os.path.abspath(cfg["RUNS_DIR"])), "checklists")
+    cl_library = checklists_mod.Library(cl_dir)
     app.extensions["pb"].checklists = checklists_mod.Runner(
-        checklists_mod.Library(cl_dir), judge=lambda system, user: app.extensions["pb"].assistant.ask_json(system, user, 400),
+        cl_library, judge=lambda system, user: app.extensions["pb"].assistant.ask_json(system, user, 400),
         on_done=checklist_done)
+    memory.extra_sources.append(checklists_mod.memory_source(cl_library))  # graded runs, searchable by the assistant
     from . import gputools
     gputools.configure(settings.get("gpu"))
     app.config["GPU_TOOLS_DIR"] = gpu_tools_dir = cfg.get("GPU_TOOLS_DIR") or os.path.join(

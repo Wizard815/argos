@@ -358,3 +358,20 @@ def test_Checklist_a_run_keeps_the_file_its_diff_and_its_run(tmp_path):
         if run_code:
             assert it["file"]["output_diff"]["why"] == "line 1 differs: expected “hi”, got “hello”"
             assert "The file f.py" in ck.assistant_brief(r, item_id="f") and "stdout (start): hello" in ck.assistant_brief(r, item_id="f")
+
+
+def test_Checklists_finished_runs_become_memory_records(tmp_path):
+    import json as _json
+    from src.checklists import Library, memory_source
+    lib = Library(str(tmp_path))
+    run = {"run_id": "cl-1-abcd", "checklist": {"name": "Tool calling", "kind": "yaml"}, "state": "done",
+           "target": {"model": "gemma-4", "profile_name": "daily", "command": "llama-server -m g.gguf"},
+           "sampling": {"temperature": 0.2}, "score": {"passed": 1, "total": 2}, "started_at": 1.0, "ended_at": 2.0,
+           "items": [{"id": "weather", "passed": True, "checks": []},
+                     {"id": "math", "passed": False, "checks": [{"check": "contains", "passed": False, "why": "no 42 in the answer"}]}]}
+    with open(tmp_path / "runs" / "cl-1-abcd.json", "w") as f:
+        _json.dump(run, f)
+    recs = memory_source(lib)()
+    assert len(recs) == 1 and recs[0][:2] == ("checklist", "cl-1-abcd")
+    text = recs[0][3]
+    assert "Tool calling on gemma-4" in text and "1/2 passed" in text and "math: no 42 in the answer" in text

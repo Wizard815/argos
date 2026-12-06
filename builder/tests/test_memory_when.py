@@ -27,7 +27,8 @@ def test_Memory_a_record_whose_numbers_move_keeps_its_vector(app, monkeypatch):
     rows = [("speed", "1", time.time(), "speed 1: now 41 t/s"), ("event", "0", 0, "event 0 edited"), ("note", "2", 2, "note 2")]
     monkeypatch.setattr(mem, "collect", lambda **_: rows)
     mem.sync(budget=0, embed=False)
-    got = {r["source"]: r for r in mem.store._q("SELECT source, vector, text FROM memory_records")}
+    got = {r["source"]: r for r in mem.store._q("SELECT r.source, v.vector, r.text FROM memory_records r "
+                                                 "LEFT JOIN memory_vectors v ON v.record_id = r.id")}
     assert got["speed"]["vector"] is not None and got["speed"]["text"] == "speed 1: now 41 t/s", "kept, text updated"
     assert got["event"]["vector"] is None, "a record that should never change is embedded again"
     mem.search("speed", 3)  # a search embeds what is new, not the speed record again
@@ -125,6 +126,64 @@ def test_Memory_a_burst_leaves_an_unloaded_embedder_alone_for_a_few_records(app,
     _records(mem, sources=tuple(f"event{i}" for i in range(30)))
     assert mem.burst(loaded=False) > 0, "a real batch is"
     asked.clear()
-    mem.store._x("UPDATE memory_records SET indexed_at = 0, ts = 1")  # every vector is stale now
+    mem.store._x("UPDATE memory_records SET ts = 1")  # every vector is stale now
+    mem.store._x("UPDATE memory_vectors SET indexed_at = 0")
     assert mem.burst(loaded=False) == 0 and asked == [], "moved numbers never start it"
     assert mem.burst(loaded=True) > 0, "but are refreshed while it is loaded anyway"
+
+
+def test_Memory_switching_the_embedding_model_and_back_re_embeds_nothing(app, client, monkeypatch):
+    mem = app.extensions["pb"].memory
+    _records(mem)
+    asked = []
+    monkeypatch.setattr(mem, "_embed_request", lambda texts: asked.extend(texts) or [[0.6, 0.8] for _ in texts])
+    monkeypatch.setattr(mem, "vectors_on", lambda: True)
+    key = {"k": "emb-a"}
+    monkeypatch.setattr(mem, "vector_key", lambda: key["k"])
+    assert mem.burst() == 3 and mem.waiting() == 0
+    key["k"] = "emb-b"
+    assert mem.waiting() == 3, "another model needs its own vectors"
+    assert mem.burst() == 3
+    key["k"] = "emb-a"
+    asked.clear()
+    assert mem.waiting() == 0 and mem.burst() == 0 and asked == [], "back to the first model: its vectors were kept"
+    kept = {m["model"]: m["vectors"] for m in mem.status()["vector_models"]}
+    assert kept == {"emb-a": 3, "emb-b": 3}
+    assert mem.rebuild("emb-b") == 3 and mem.waiting() == 0, "freeing another model's vectors leaves this one's"
+
+
+def test_Memory_keeps_events_older_than_the_newest_it_reads(app, monkeypatch):
+    mem = app.extensions["pb"].memory
+    rows = [("event", str(i), float(i), f"event {i}") for i in range(1, 6)]
+    monkeypatch.setattr(mem, "collect", lambda **_: rows)
+    mem.sync(budget=0, embed=False)
+    rows[:] = [("event", str(i), float(i), f"event {i}") for i in range(3, 8)]  # the window moved on
+    assert mem.sync(budget=0, embed=False)["removed"] == 0
+    have = {r["key"] for r in mem.store._q("SELECT key FROM memory_records WHERE source='event'")}
+    assert have == {str(i) for i in range(1, 8)}, "an event past the window is still a true record"
+    rows[:] = [r for r in rows if r[1] != "5"]  # one inside the window is gone: that one is dropped
+    assert mem.sync(budget=0, embed=False)["removed"] == 1
+
+
+def test_Memory_a_long_catch_up_does_not_hold_up_the_tick(app, monkeypatch):
+    import threading
+    mem = app.extensions["pb"].memory
+    rows = [(f"event{i}", str(i), float(i), f"event {i}") for i in range(10)]
+    monkeypatch.setattr(mem, "collect", lambda **_: rows)
+    gate, started = threading.Event(), threading.Event()
+
+    def slow(texts):
+        started.set()
+        gate.wait(5)
+        return [[0.6, 0.8] for _ in texts]
+    monkeypatch.setattr(mem, "_embed_request", slow)
+    monkeypatch.setattr(mem, "vectors_on", lambda: True)
+    monkeypatch.setattr(mem, "vector_key", lambda: "emb")
+    t = threading.Thread(target=lambda: mem.sync(budget=100))
+    t.start()
+    assert started.wait(5)
+    t0 = time.time()
+    mem.sync(budget=0, embed=False)  # the 15-second tick
+    assert time.time() - t0 < 2, "the tick waited for the embedding model"
+    gate.set()
+    t.join(5)

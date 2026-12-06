@@ -162,9 +162,13 @@ def test_what_is_running_and_a_models_details_are_answered_in_code(client, app, 
 def test_the_small_model_reads_live_data_and_the_bigger_one_gets_the_memory(client, app, monkeypatch):
     from src.assistant import NEEDS_BIG
     a = app.extensions["pb"].assistant
-    monkeypatch.setattr(a, "related", lambda q: ["RELATED RECORDS (closest to the question, from the database):", "- [event] x"])
-    assert "RELATED RECORDS" in a.digest("anything", memory=True)
-    assert "RELATED RECORDS" not in a.digest("anything", memory=False), "no embedding search for the small model"
+    asked = []
+    monkeypatch.setattr(a, "related", lambda q, vectors=True, k=None: asked.append(vectors) or
+                        ["RELATED RECORDS (closest to the question, from the database):", "- [event] x"])
+    assert "RELATED RECORDS" in a.digest("anything", memory=True) and asked == [True]
+    asked.clear()
+    a.digest("anything", memory=False)
+    assert asked == [False], "the small model gets records by words and links only: no embedding search"
 
     for q in ("why was prefill slow yesterday?", "what settings should I use for the coder?", "compare gemma vs qwen",
               "when did the coder last crash", "recommend a context size"):
