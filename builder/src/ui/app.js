@@ -756,10 +756,12 @@ async function loadSeen() {
 const SETTINGS = [
   { name: "ctx-size", label: "Context", flag: "-c", type: "number", ph: "model default" },
   { name: "n-gpu-layers", label: "GPU layers", flag: "-ngl", ph: "99 · all · auto" },
-  { name: "batch-size", label: "Batch", flag: "-b", type: "number", ph: "2048" },
-  { name: "ubatch-size", label: "Micro-batch", flag: "-ub", type: "number", ph: "512" },
   { name: "threads", label: "Threads", flag: "-t", type: "number", ph: "auto" },
   { name: "parallel", label: "Parallel slots", flag: "-np", type: "number", ph: "auto" },
+  { name: "temp", label: "Temperature", flag: "--temp", type: "number", step: "0.05", ph: "0.8",
+    info: "The server's default: 0 always picks the likeliest word, about 0.7 is the usual chat setting, above 1 gets random. Apps that send their own temperature (most do) override it." },
+  { name: "batch-size", label: "Batch", flag: "-b", type: "number", ph: "2048", slider: [64, 128, 256, 512, 1024, 2048, 4096, 8192], dflt: 2048, info: batchInfo },
+  { name: "ubatch-size", label: "Micro-batch", flag: "-ub", type: "number", ph: "512", slider: [32, 64, 128, 256, 512, 1024, 2048, 4096], dflt: 512, info: batchInfo },
   { name: "port", label: "Port", flag: "--port", ph: "8080 or ${PORT}" },
   { name: "host", label: "Host", flag: "--host", ph: "127.0.0.1" },
   { name: "cache-type", label: "KV cache", flag: "-ctk / -ctv", combo: kvOptions },
@@ -775,9 +777,11 @@ const FILES = [
   { name: "model-draft", label: "Draft model", flag: "-md", ph: "small-draft-Q8_0.gguf", list: "list-draft", wide: true },
   // none runs the draft model on the CPU: its weights stay in system RAM and its VRAM goes to context
   { name: "spec-draft-device", label: "Draft device", flag: "-devd", ph: "default",
-    combo: () => [{ value: "", label: "default", sub: "same GPUs as the model" }, { value: "none", label: "none", sub: "CPU: draft in system RAM, no VRAM" }] },
+    combo: () => [{ value: "", label: "default (GPU)", sub: "same cards as the model: fastest, costs VRAM" }, { value: "none", label: "none (CPU)", sub: "draft in system RAM: no VRAM, slower guesses" }],
+    info: () => draftInfo() },
   { name: "spec-type", label: "Speculative", flag: "--spec-type", ph: "draft-mtp",
-    combo: () => seenOpts("spec_type", ["", "draft-mtp", "draft", "ngram-simple", "ngram-map-k", "ngram-mod", "ngram-cache"]) },
+    combo: () => seenOpts("spec_type", ["", "draft-mtp", "draft", "ngram-simple", "ngram-map-k", "ngram-mod", "ngram-cache"]),
+    info: () => specInfo() },
   { name: "spec-draft-n-max", label: "Draft tokens", flag: "--spec-draft-n-max", type: "number", ph: "3" },
 ];
 // shown in the System RAM card, not under Other flags
@@ -874,6 +878,35 @@ async function editAlways() {
     } }]);
 }
 
+// ── Builder: help under a field (static text, or a function of the command) ──
+const fmtTok = (n) => Number(n).toLocaleString();
+/** -b and -ub: what they do, and what they would do to a long prompt with the values set now. */
+function batchInfo(f) {
+  const b = Number(argValue("batch-size")) || 2048, ub = Math.min(Number(argValue("ubatch-size")) || 512, b);
+  const prompt = 8000;
+  const what = f.name === "batch-size"
+    ? "Batch: how many prompt tokens llama-server takes in one round. Bigger reads long prompts in fewer rounds; it never changes how fast the answer types. Keep it at or above the micro-batch."
+    : "Micro-batch: the chunk the GPU really works on at once. Bigger (1024 to 2048) reads prompts faster on a big GPU but reserves more VRAM for the compute buffer; smaller (128 to 256) frees that VRAM, and reads prompts slower.";
+  const demo = `Example: an ${fmtTok(prompt)}-token prompt is read in ${Math.ceil(prompt / b)} round${Math.ceil(prompt / b) > 1 ? "s" : ""} of ${fmtTok(b)}, each done as ${Math.ceil(Math.min(prompt, b) / ub)} GPU step${Math.ceil(Math.min(prompt, b) / ub) > 1 ? "s" : ""} of ${fmtTok(ub)} (${Math.ceil(prompt / ub)} steps in all).`;
+  const warn = Number(argValue("ubatch-size")) > (Number(argValue("batch-size")) || 2048) ? " Micro-batch is above batch, so llama.cpp uses the batch size for both." : "";
+  return f.name === "batch-size" ? `${what} ${demo}` : `${what}${warn}`;
+}
+/** The draft device: GPU or CPU, and when each is the right pick. */
+function draftInfo() {
+  const spec = argValue("spec-type") || "", file = argValue("model-draft");
+  if (spec === "draft-mtp" && !file) return "draft-mtp guesses with the model's own MTP layers, so there is no draft model and this setting does nothing. Leave it on default.";
+  return "GPU (default): pick this when the draft fits. The draft guesses a few words before every real step, so it must be quick; on the GPU it costs about its file size in VRAM plus a small cache. "
+    + "CPU (none): pick this when VRAM is short and you'd rather keep it for context, or the main model is already partly in RAM. Use a tiny draft (1B or less) there; a big draft on the CPU guesses so slowly that it can make answers slower than no draft at all.";
+}
+/** Which speculative type goes with what the command has. */
+function specInfo() {
+  const spec = argValue("spec-type") || "", file = argValue("model-draft");
+  if (file && spec === "draft-mtp") return "You have a draft model file but draft-mtp is set: draft-mtp ignores the file. Use draft to run the file, or clear the file to keep MTP.";
+  if (file && !spec) return "With a draft model file, llama-server uses it (draft). Set draft-mtp only for models with MTP layers and no draft file.";
+  return "draft-mtp: the model's own MTP layers guess ahead, no extra file (only models built with MTP). draft: a separate small model of the same family from Draft model (-md). ngram types: no model, they reuse words already in the chat.";
+}
+const fieldInfo = (f) => (typeof f.info === "function" ? f.info(f) : f.info || "");
+
 function argValue(name) {
   const a = (B.parsed?.args || []).find((x) => x.name === name);
   return a ? (a.value ?? "") : null;
@@ -888,7 +921,7 @@ function buildField(f) {
     control = h("select", { dataset: { fk: f.name }, onchange: (e) => edit({ [f.name]: e.target.value || null }) },
       f.options.map((o) => h("option", { value: o }, o || "default")));
   } else {
-    control = h("input", { type: f.type || "text", placeholder: f.ph || (f.combo ? "default" : ""), dataset: { fk: f.name }, list: f.list || null, spellcheck: "false" });
+    control = h("input", { type: f.type || "text", placeholder: f.ph || (f.combo ? "default" : ""), dataset: { fk: f.name }, list: f.list || null, step: f.step || null, spellcheck: "false" });
     const commit = () => {
       const val = control.value.trim();
       if (f.name === "cache-type") {
@@ -903,8 +936,36 @@ function buildField(f) {
     control.addEventListener("keydown", (e) => { if (e.key === "Enter") commit(); });
   }
   B.controls[f.name] = control;
-  const shown = f.combo ? attachCombo(control, f.combo) : control;
-  return h("label", { class: `field${f.seg ? " span2" : ""}${f.wide ? " wide" : ""}` }, h("span", {}, f.label, h("code", {}, f.flag)), shown);
+  let shown = f.combo ? attachCombo(control, f.combo) : control;
+  if (f.slider) {
+    // the slider steps through the usual powers of two; the box still takes any number
+    const steps = f.slider;
+    const range = h("input", { type: "range", min: 0, max: steps.length - 1, step: 1, style: "flex:1;min-width:120px", "aria-label": f.label });
+    range.addEventListener("input", () => { control.value = String(steps[Number(range.value)]); });
+    range.addEventListener("change", () => edit({ [f.name]: String(steps[Number(range.value)]) }));
+    control.style.width = "9ch";
+    B.controls[f.name + ":range"] = range;
+    shown = h("div", { class: "row", style: "gap:8px;align-items:center" }, range, control);
+  }
+  const info = f.info ? h("span", { class: "muted mono-sm", dataset: { info: f.name }, style: "display:block;line-height:1.4" }, fieldInfo(f)) : null;
+  const wide = f.slider || (f.info && !f.combo) ? " span2" : "";
+  return h(f.slider ? "div" : "label", { class: `field${f.seg ? " span2" : wide}${f.wide ? " wide" : ""}` }, h("span", {}, f.label, h("code", {}, f.flag)), shown, info);
+}
+/** Re-word the help under each field and move the sliders to the command's values. */
+function syncFieldInfo() {
+  for (const f of [...SETTINGS, ...FILES]) {
+    const r = B.controls[f.name + ":range"];
+    if (r && r !== document.activeElement) {
+      const v = Number(argValue(f.name)) || f.dflt;
+      let best = 0;
+      f.slider.forEach((s, i) => { if (Math.abs(Math.log2(s) - Math.log2(v)) < Math.abs(Math.log2(f.slider[best]) - Math.log2(v))) best = i; });
+      r.value = String(best);
+    }
+    if (typeof f.info === "function") {
+      const el = document.querySelector(`[data-info="${f.name}"]`);
+      if (el) el.textContent = fieldInfo(f);
+    }
+  }
 }
 
 // ── Builder: which GPUs this command may use ─────────────────
@@ -1284,6 +1345,7 @@ function renderBuilder() {
     renderOther(p.args || []);
   });
   syncGpuField();
+  syncFieldInfo();
   fill($("#bPreview"), renderCommand(p, B.layout === "multi"));
   $$("#bLayout button").forEach((b) => b.classList.toggle("on", b.dataset.v === B.layout));
   $$("#bFormat button").forEach((b) => b.classList.toggle("on", b.dataset.v === B.format));
