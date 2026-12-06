@@ -229,6 +229,16 @@ for m in ("vllm", "sglang"):
 PY
 command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/^/gpu_cuda=/'
 command -v rocm-smi >/dev/null 2>&1 && echo "rocm_smi=1"
+# the GPU tools' own paths, so Argos can run them here (Settings -> GPU tools -> Run them on); an ssh session
+# often lacks the PATH a container's image sets, so look in the usual folders too
+for t in rocm-smi nvidia-smi; do
+  p="$(command -v "$t" 2>/dev/null)"
+  for d in /opt/rocm/bin /opt/rocm*/bin /usr/bin /usr/local/bin; do
+    [ -n "$p" ] && break
+    [ -x "$d/$t" ] && p="$d/$t"
+  done
+  [ -n "$p" ] && echo "path_$t=$p"
+done
 [ -e /dev/kfd ] && echo "kfd=1"
 for d in {dirs}; do
   [ -d "$d" ] || {{ echo "dir_missing=$d"; continue; }}
@@ -314,6 +324,8 @@ def parse_facts(text: str) -> dict:
         "dirs_missing": missing,
         # [] when the probe found no kernels (unknown build): the UI only warns when this lists some
         "kv_pairs": sorted(kv_pairs),
+        # where rocm-smi / nvidia-smi are on the server, "" when it has none (gputools can run them there)
+        "smi": {t: facts.get("path_" + t, "") for t in ("rocm-smi", "nvidia-smi")},
     }
 
 
@@ -458,6 +470,17 @@ class Servers:
                 "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f"UserKnownHostsFile={self.known_hosts()}", "-o", "ConnectTimeout=8",
                 "--", server["host"], remote]
+
+    def command_argv(self, server: dict, control_dir: str = "") -> list[str]:
+        """ssh up to the host, for one command line appended by the caller. With control_dir, calls share one
+        connection for two minutes (ControlMaster), so a tool polled every few seconds does not log in each time."""
+        argv = ["ssh", "-i", self.key_path(server["id"]), "-p", str(server["port"]),
+                "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                "-o", f"UserKnownHostsFile={self.known_hosts()}", "-o", "ConnectTimeout=5"]
+        if control_dir:
+            argv += ["-o", "ControlMaster=auto", "-o", f"ControlPath={os.path.join(control_dir, 'cm-%C')}",
+                     "-o", "ControlPersist=120"]
+        return argv + ["--", server["host"]]
 
     def check(self, server_id: int, timeout: float = 30) -> dict:
         server = self.store.get_server(server_id)

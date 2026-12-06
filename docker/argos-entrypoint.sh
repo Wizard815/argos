@@ -32,6 +32,13 @@ if [ -e /app/bin/remote-llama ]; then
   chmod +x /app/bin/remote-llama 2>/dev/null || true
 fi
 
+# rocm-smi / nvidia-smi from a server: the builder writes a stand-in script per tool here
+# (Settings -> GPU tools -> Run them on). Last on PATH, so a tool installed in Argos itself
+# wins, and the engine's readings (Performance page, VRAM pool) use the stand-in unchanged.
+export ARGOS_GPU_TOOLS_DIR="${ARGOS_GPU_TOOLS_DIR:-/data/gpu-tools/bin}"
+mkdir -p "$ARGOS_GPU_TOOLS_DIR" 2>/dev/null || true
+export PATH="$PATH:$ARGOS_GPU_TOOLS_DIR"
+
 # the engine is internal only (127.0.0.1:8081); the builder on :8080 is the one public port
 /app/argos -config /app/config.yaml -config-dir /app/config.d -watch-config -listen 127.0.0.1:8081 &
 ENGINE=$!

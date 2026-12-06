@@ -11,6 +11,7 @@ can then be changed in the Settings view (stored in the database):
   ARGOS_ENGINE_URL         the engine in this container      (default none; Docker sets http://127.0.0.1:8081)
   HF_ENDPOINT / HF_TOKEN   Hugging Face mirror and token for downloads
   ARGOS_SSH_DIR            SSH keys for servers          (default <db folder>/ssh)
+  ARGOS_GPU_TOOLS_DIR      rocm-smi / nvidia-smi stand-ins that run on a server (default <db folder>/gpu-tools/bin)
   ARGOS_SERVERS_FILE       servers.yaml / .json that seeds the Servers view at start
   ARGOS_SERVERS            the same as JSON in the environment
   HOST / PORT              bind address                     (default 0.0.0.0:7861; Docker 8080)
@@ -110,6 +111,7 @@ def _env_config() -> dict:
         "HF_ENDPOINT": env("HF_ENDPOINT", ""),
         "HF_TOKEN": env("HF_TOKEN", ""),
         "SSH_DIR": env("ARGOS_SSH_DIR", ""),
+        "GPU_TOOLS_DIR": env("ARGOS_GPU_TOOLS_DIR", ""),
         "RUNNERS_DIR": env("ARGOS_RUNNERS_DIR", ""),
         "SERVERS_FILE": env("ARGOS_SERVERS_FILE", ""),
         "SERVERS_JSON": env("ARGOS_SERVERS", ""),
@@ -406,6 +408,12 @@ def create_app(config: dict | None = None) -> Flask:
         on_done=checklist_done)
     from . import gputools
     gputools.configure(settings.get("gpu"))
+    app.config["GPU_TOOLS_DIR"] = gpu_tools_dir = cfg.get("GPU_TOOLS_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(cfg["DB"])), "gpu-tools", "bin")
+    try:
+        gputools.sync_remote(servers, gpu_tools_dir)
+    except OSError as exc:  # a read-only data folder: Argos runs its own tools or none
+        event("settings", f"GPU tools: could not write the server stand-ins in {gpu_tools_dir}: {exc}", level="warn")
     app.extensions["runner"] = runner
     atexit.register(runner.stop_all)
     atexit.register(inventory.close_all)

@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -334,8 +336,36 @@ func parseRocmSmiLine(header string, line string) *GpuStat {
 	return result
 }
 
+// trySysfs reads AMD cards straight from the kernel (amdgpu's files under
+// /sys/class/drm), so Argos needs no rocm-smi or ROCm of its own to show
+// them: /sys is visible in every container, with no GPU passed in.
 func trySysfs(ctx context.Context, every time.Duration, logger *logmon.Monitor) (chan []GpuStat, error) {
-	return nil, ErrNotImplemented
+	if stats := readSysfsAt(sysfsDRM); len(stats) == 0 {
+		return nil, ErrNoGpuTool
+	}
+	if every < time.Second {
+		every = time.Second
+	}
+	ch := make(chan []GpuStat, 1)
+	go func() {
+		defer close(ch)
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if stats := readSysfsAt(sysfsDRM); len(stats) > 0 {
+					select {
+					case ch <- stats:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	return ch, nil
 }
 
 func lactSocketPath() string {
@@ -525,8 +555,131 @@ func lactGetDeviceStats(conn net.Conn, id string, name string, index int) (GpuSt
 	}, nil
 }
 
+// sysfsDRM is the kernel's DRM root. A var for tests.
+var sysfsDRM = "/sys/class/drm"
+
+var drmCard = regexp.MustCompile(`^card(\d+)$`)
+
 func readSysfs() ([]GpuStat, error) {
-	return nil, ErrNotImplemented
+	stats := readSysfsAt(sysfsDRM)
+	if len(stats) == 0 {
+		return nil, ErrNoGpuTool
+	}
+	return stats, nil
+}
+
+// readSysfsAt reads every DRM card that reports VRAM. The cards are numbered
+// 0..n-1 in DRM order, like gpumem.FromSysfs, which is HIP's usual order.
+func readSysfsAt(root string) []GpuStat {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	type found struct {
+		n   int
+		dev string
+	}
+	var cards []found
+	for _, e := range entries {
+		m := drmCard.FindStringSubmatch(e.Name())
+		if m == nil {
+			continue
+		}
+		dev := filepath.Join(root, e.Name(), "device")
+		if _, err := os.Stat(filepath.Join(dev, "mem_info_vram_total")); err != nil {
+			continue // a display output or a card without VRAM
+		}
+		n, _ := strconv.Atoi(m[1])
+		cards = append(cards, found{n, dev})
+	}
+	sort.Slice(cards, func(i, j int) bool { return cards[i].n < cards[j].n })
+
+	now := time.Now()
+	stats := make([]GpuStat, 0, len(cards))
+	for i, c := range cards {
+		const mb = 1024 * 1024
+		total, _ := readSysInt(filepath.Join(c.dev, "mem_info_vram_total"))
+		used, _ := readSysInt(filepath.Join(c.dev, "mem_info_vram_used"))
+		busy, _ := readSysInt(filepath.Join(c.dev, "gpu_busy_percent"))
+		name := strings.TrimSpace(readSysString(filepath.Join(c.dev, "product_name")))
+		if name == "" {
+			name = fmt.Sprintf("AMD GPU (card%d)", c.n)
+		}
+		st := GpuStat{
+			Timestamp:  now,
+			ID:         i,
+			Name:       name,
+			UUID:       strings.TrimSpace(readSysString(filepath.Join(c.dev, "unique_id"))),
+			GpuUtilPct: float64(busy),
+			MemUsedMB:  int(used / mb),
+			MemTotalMB: int(total / mb),
+		}
+		if total > 0 {
+			st.MemUtilPct = float64(used) / float64(total) * 100
+		}
+		readHwmon(c.dev, &st)
+		stats = append(stats, st)
+	}
+	return stats
+}
+
+// readHwmon fills temperatures, power and fan from the card's hwmon folder.
+// amdgpu labels its sensors: edge, junction (hotspot) and mem (HBM). TempC is
+// the edge reading, as rocm-smi's default; VramTempC is mem.
+func readHwmon(dev string, st *GpuStat) {
+	dirs, _ := filepath.Glob(filepath.Join(dev, "hwmon", "hwmon*"))
+	if len(dirs) == 0 {
+		return
+	}
+	h := dirs[0]
+	for i := 1; i <= 5; i++ {
+		v, err := readSysInt(filepath.Join(h, fmt.Sprintf("temp%d_input", i)))
+		if err != nil {
+			continue
+		}
+		c := int(v / 1000)
+		switch strings.TrimSpace(readSysString(filepath.Join(h, fmt.Sprintf("temp%d_label", i)))) {
+		case "edge":
+			st.TempC = c
+		case "mem":
+			st.VramTempC = c
+		case "junction":
+			if st.TempC == 0 {
+				st.TempC = c
+			}
+		default:
+			if i == 1 && st.TempC == 0 {
+				st.TempC = c
+			}
+		}
+	}
+	// microwatts; newer kernels name the average power1_input
+	for _, f := range []string{"power1_average", "power1_input"} {
+		if v, err := readSysInt(filepath.Join(h, f)); err == nil && v > 0 {
+			st.PowerDrawW = float64(v) / 1e6
+			break
+		}
+	}
+	if pwm, err := readSysInt(filepath.Join(h, "pwm1")); err == nil {
+		pmax := int64(255)
+		if m, err := readSysInt(filepath.Join(h, "pwm1_max")); err == nil && m > 0 {
+			pmax = m
+		}
+		st.FanSpeedPct = float64(pwm) / float64(pmax) * 100
+	}
+}
+
+func readSysInt(path string) (int64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+}
+
+func readSysString(path string) string {
+	data, _ := os.ReadFile(path)
+	return string(data)
 }
 
 func readSysStats() (SysStat, error) {

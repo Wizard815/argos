@@ -73,6 +73,9 @@ def env_defaults(cfg: dict) -> dict:
             "cuda_path": cfg.get("CUDA_PATH", ""),     # e.g. /usr/local/cuda-12.4
             "rocm_smi": "",                            # e.g. /opt/rocm-gfx906/bin/rocm-smi
             "nvidia_smi": "",
+            # where rocm-smi / nvidia-smi run: "auto" (here when Argos has them, else the first connected server
+            # whose Check found them), "here", or a server's name (gputools.sync_remote)
+            "smi_on": "auto",
         },
         "power": {
             # Profiles -> Power: how Argos sets the GPUs' power cap and top clock (gpu_power.py).

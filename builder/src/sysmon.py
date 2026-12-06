@@ -48,12 +48,15 @@ def smi(name: str) -> dict:
     exe = gputools.tool(name)
     if not exe:
         return {"tool": name, "found": False,
-                "text": f"{name} is not in this container. Mount it, or set its path in Settings -> GPU tools."}
+                "text": f"{name} is not in this container. Mount it, set its path in Settings -> GPU tools, or pick a "
+                        "server that has it there (Run them on), such as your llama.cpp container."}
     calls = ROCM_CALLS if name == "rocm-smi" else NVIDIA_CALLS
+    where = gputools.runs_on(name)
+    prompt = f"{where}$" if where else "$"
     parts = []
     for args in calls:
-        parts.append(f"$ {name} {' '.join(args)}".rstrip() + "\n" + _run([exe, *args]))
-    return {"tool": name, "found": True, "path": exe, "text": "\n\n".join(parts)}
+        parts.append(f"{prompt} {name} {' '.join(args)}".rstrip() + "\n" + _run([exe, *args]))
+    return {"tool": name, "found": True, "path": exe, "server": where, "text": "\n\n".join(parts)}
 
 
 # ----- top ----------------------------------------------------------------------------------------------------

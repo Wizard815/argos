@@ -430,9 +430,12 @@ def pick_backend(cfg: dict, which: Optional[Callable] = None):
     if kind == "auto":
         if any(c.get("writable") for c in read_sysfs()):
             return SysfsBackend()
+        from . import gputools
         for exe in ("rocm-smi", "amd-smi"):
             path = which(exe)
-            if path:
+            # a stand-in runs the tool on another server (Settings -> GPU tools): writing caps there is only done
+            # when Write through names rocm-smi, never picked by auto
+            if path and not gputools.is_stand_in(path):
                 return SmiBackend(path)
     return None
 
