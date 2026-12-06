@@ -60,6 +60,26 @@ def test_a_server_runs_rocm_smi_when_argos_has_none(app, fake, tmp_path):
     assert status["runs_on"] == {"rocm-smi": "llamacpp", "nvidia-smi": ""} and status["smi_on"] == "auto"
 
 
+
+def test_the_shared_connection_socket_is_not_in_the_stand_in_folder(app, fake, tmp_path, monkeypatch):
+    # /data is often a FUSE or network share (Unraid's /mnt/user), where a Unix socket cannot be made: ssh then fails
+    # every call with "Failed to connect to new control master". The socket goes in a local temp folder instead.
+    sockets = tmp_path / "sockets" / "cm"
+    monkeypatch.setenv("ARGOS_SSH_CONTROL_DIR", str(sockets))
+    checked(app.test_client(), fake)
+    text = (tmp_path / "gpu-tools" / "bin" / "rocm-smi").read_text()
+    assert f"ControlPath={sockets}/cm-%C" in text and str(tmp_path / "gpu-tools") + "/cm-" not in text
+    assert f"mkdir -p -m 700 {sockets}" in text, "a temp folder is empty after a restart, so the script makes it"
+
+
+def test_stand_in_makes_its_socket_folder(tmp_path):
+    folder = tmp_path / "made" / "here"
+    script = tmp_path / "rocm-smi"
+    script.write_text(gputools.stand_in_script(["true"], "smi", str(folder)))
+    script.chmod(0o755)
+    subprocess.run([str(script)], check=True)
+    assert folder.is_dir() and (folder.stat().st_mode & 0o777) == 0o700
+
 def test_argos_own_tool_wins_and_here_turns_servers_off(app, fake, tmp_path, monkeypatch):
     c = app.test_client()
     checked(c, fake)

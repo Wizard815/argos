@@ -33,9 +33,16 @@ prints. That folder is last on PATH for the engine and the builder, so the
 Performance page, the VRAM pool and the raw monitor (it shows `llamacpp$
 rocm-smi`) all use it with nothing else to set. Calls
 share one SSH connection for two minutes, so polling every few seconds does
-not log in each time.
+not log in each time. That connection's socket lives in the container's temp
+folder (`/tmp/argos-ssh-cm`, or `ARGOS_SSH_CONTROL_DIR`), not in `/data`.
 
 ## What goes wrong
+
+- **"Failed to connect to new control master".** The stand-ins were written
+  by an older Argos that kept the SSH socket in `/data/gpu-tools/bin`. A
+  socket cannot live on a FUSE or network share such as Unraid's `/mnt/user`.
+  Update, then press **Check** on the server (or restart Argos) so the
+  stand-ins are written again.
 
 - **The server sees fewer cards.** rocm-smi there lists only the GPUs passed
   into that container. Give it all of them, or pick a server that has them.
