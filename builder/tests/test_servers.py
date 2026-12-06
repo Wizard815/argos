@@ -146,7 +146,8 @@ def test_check_finds_what_is_installed(sclient, fake):
     assert s["status"] == "connected" and s["latency_ms"] is not None
     e = {k: v for k, v in s["engines"].items() if k != "models"}
     assert e == {"hostname": "mx-llama", "llama_server": "/app/llama-server", "vllm": "", "sglang": "",
-                 "docker": "", "gpu": "rocm", "gpus": ["Radeon VII", "Radeon VII"], "kv_pairs": ["f16-f16", "q8_0-q8_0"]}
+                 "docker": "", "gpu": "rocm", "gpus": ["Radeon VII", "Radeon VII"], "kv_pairs": ["f16-f16", "q8_0-q8_0"],
+                 "smi": {"rocm-smi": "", "nvidia-smi": ""}}
     argv, script = fake.calls[-1]
     assert argv[0] == "ssh" and "BatchMode=yes" in argv and argv[argv.index("--") + 1] == "root@mx-llama"
     assert "/app/llama-server" in script and "echo \"argos=ok\"" in script

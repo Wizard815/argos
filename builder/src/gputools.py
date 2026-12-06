@@ -11,23 +11,125 @@ from __future__ import annotations
 import glob
 import os
 import re
+import shlex
 import shutil
 import sys
+from typing import Optional
 
-_cfg: dict[str, str] = {"rocm_path": "", "cuda_path": "", "rocm_smi": "", "nvidia_smi": ""}
+_cfg: dict[str, str] = {"rocm_path": "", "cuda_path": "", "rocm_smi": "", "nvidia_smi": "", "smi_on": "auto"}
+SMI_TOOLS = ("rocm-smi", "nvidia-smi")
 
 
 def configure(values: dict) -> None:
     for k in _cfg:
         _cfg[k] = str((values or {}).get(k) or "").strip()
+    _cfg["smi_on"] = _cfg["smi_on"] or "auto"
 
 
-def tool(name: str) -> str:
-    """The configured path for nvidia-smi / rocm-smi, else the one on PATH (with the toolkit's bin first), else ""."""
+def local_tool(name: str) -> str:
+    """The configured path for nvidia-smi / rocm-smi, else the one on PATH (with the toolkit's bin first), else "".
+    Never the stand-in that runs it on a server."""
     key = {"nvidia-smi": "nvidia_smi", "rocm-smi": "rocm_smi"}.get(name)
     if key and _cfg[key] and os.path.exists(_cfg[key]):
         return _cfg[key]
-    return shutil.which(name, path=env().get("PATH")) or ""
+    path = env().get("PATH") or ""
+    if _remote["dir"]:
+        sep = ";" if sys.platform == "win32" else ":"
+        path = sep.join(p for p in path.split(sep) if os.path.abspath(p or ".") != os.path.abspath(_remote["dir"]))
+    return shutil.which(name, path=path) or ""
+
+
+def tool(name: str) -> str:
+    """The nvidia-smi / rocm-smi to run: this container's own (local_tool), else the stand-in that runs the one on
+    a server (sync_remote), else ""."""
+    found = local_tool(name)
+    if found:
+        return found
+    stand_in = os.path.join(_remote["dir"], name) if _remote["dir"] else ""
+    if name in _remote["on"] and os.path.isfile(stand_in):
+        return stand_in
+    return ""
+
+
+# ----- running rocm-smi / nvidia-smi on a server ---------------------------------------------------------------------
+# Argos need not have the GPU tools itself: the llama.cpp container it already reaches over SSH usually has them. For
+# each tool this writes a small shell script, the stand-in, into one folder (ARGOS_GPU_TOOLS_DIR, /data/gpu-tools/bin
+# in the image). It runs the tool on the server and prints what it prints. The image puts that folder LAST on PATH for
+# the engine and the builder alike, so a tool installed in Argos itself always wins, and the engine's readings (the
+# Performance page, the VRAM pool) use the stand-in with no change of their own.
+_remote: dict = {"dir": "", "on": {}}  # on: tool -> server name it runs on
+
+
+def stand_in_script(ssh_argv: list[str], program: str) -> str:
+    """POSIX sh that runs program on the server with this script's own arguments, each quoted for the remote shell."""
+    quoted = " ".join(shlex.quote(a) for a in ssh_argv)
+    return f"""#!/bin/sh
+# Written by Argos (Settings -> GPU tools -> Run them on). Runs {program} on a server; edits are overwritten.
+q=""
+for a in "$@"; do
+  q="$q '$(printf '%s' "$a" | sed "s/'/'\\\\\\\\''/g")'"
+done
+exec {quoted} {shlex.quote(shlex.quote(program))}"$q"
+"""
+
+
+def pick_server(name: str, servers: list[dict]) -> Optional[dict]:
+    """The server that runs this tool for Argos, or None: "here" never; a server's name that one when Check found the
+    tool there; "auto" only when Argos has none of its own, the first connected server that has it."""
+    want = _cfg.get("smi_on") or "auto"
+    if want == "here":
+        return None
+    found = next((s for s in servers if s.get("kind") != "local" and s.get("status") == "connected"
+                  and want in ("auto", s.get("name")) and ((s.get("engines") or {}).get("smi") or {}).get(name)), None)
+    if found and want == "auto" and local_tool(name):
+        return None
+    return found
+
+
+def sync_remote(servers, folder: str) -> dict:
+    """Write or remove the stand-ins in folder for the servers' current Check results. Returns {tool: server name}."""
+    _remote["dir"] = folder
+    on: dict = {}
+    if not folder:
+        _remote["on"] = on
+        return on
+    rows = servers.store.list_servers()
+    for name in SMI_TOOLS:
+        path = os.path.join(folder, name)
+        s = pick_server(name, rows)
+        if s is None or not servers.has_key(s["id"]):
+            if os.path.isfile(path):
+                os.remove(path)
+            continue
+        os.makedirs(folder, exist_ok=True)
+        script = stand_in_script(servers.command_argv(s, control_dir=folder), s["engines"]["smi"][name])
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(script)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+        on[name] = s["name"]
+    _remote["on"] = on
+    return on
+
+
+def resync(servers) -> None:
+    """sync_remote again into the same folder, after a Check or a settings change; quiet when it cannot write."""
+    if _remote["dir"]:
+        try:
+            sync_remote(servers, _remote["dir"])
+        except OSError:
+            pass
+
+
+def is_stand_in(path: str) -> bool:
+    """Whether path is one of the stand-ins that run a tool on a server."""
+    return bool(_remote["dir"] and path) and os.path.dirname(os.path.abspath(path)) == os.path.abspath(_remote["dir"])
+
+
+def runs_on(name: str) -> str:
+    """The server a tool runs on through its stand-in, "" when it runs here or not at all."""
+    return "" if local_tool(name) else _remote["on"].get(name, "")
 
 
 def env(base: dict | None = None, device: str = "") -> dict:
@@ -65,7 +167,8 @@ def status() -> dict:
     """What the GPU tools section shows: each path, whether it exists, and what would be used."""
     def where(p: str) -> dict:
         return {"path": p, "exists": bool(p) and os.path.exists(p)}
-    return {**{k: where(v) for k, v in _cfg.items()},
+    return {**{k: where(v) for k, v in _cfg.items() if k != "smi_on"},
+            "smi_on": _cfg["smi_on"], "runs_on": {t: runs_on(t) for t in SMI_TOOLS},
             "using": {"rocm-smi": tool("rocm-smi"), "nvidia-smi": tool("nvidia-smi"),
                       "hipconfig": rocm_compiler(),
                       "nvcc": shutil.which("nvcc", path=env().get("PATH")) or "",

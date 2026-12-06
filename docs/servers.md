@@ -91,7 +91,10 @@ Argos does not need rocm-smi, amd-smi or a ROCm of its own to show AMD cards.
 With none of them it reads the kernel's files under `/sys/class/drm`, which
 every container can see with no GPU passed in: VRAM, busy %, edge, hotspot
 and HBM temperatures, power and fan. It tries LACT, nvidia-smi and rocm-smi
-first, and uses them when they are there.
+first, and uses them when they are there. rocm-smi and nvidia-smi can also
+run on a server from this page (your llama.cpp container): Settings -> GPU
+tools -> **Run them on**. See
+[gpu-tools-on-a-server](kb/guides/configuration/gpu-tools-on-a-server.md).
 
 What goes wrong:
 

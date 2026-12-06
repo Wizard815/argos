@@ -5519,7 +5519,8 @@ const SETTINGS_FORM = [
     { k: "rocm_path", label: "ROCm location", ph: "/opt/rocm-gfx906" },
     { k: "cuda_path", label: "CUDA location", ph: "/usr/local/cuda-12.4" },
     { k: "rocm_smi", label: "rocm-smi to use", ph: "/opt/rocm-gfx906/bin/rocm-smi", hint: "blank = the one in the ROCm location, else on PATH" },
-    { k: "nvidia_smi", label: "nvidia-smi to use", ph: "/usr/bin/nvidia-smi", hint: "blank = on PATH" }] },
+    { k: "nvidia_smi", label: "nvidia-smi to use", ph: "/usr/bin/nvidia-smi", hint: "blank = on PATH" },
+    { k: "smi_on", label: "Run them on", type: "smiserver", hint: "rocm-smi and nvidia-smi need not be in Argos: a server it reaches over SSH (your llama.cpp container) can run them. Auto uses Argos' own when it has them, else the first connected server whose Check found them. Restart Argos once after the first change so the engine picks it up." }] },
   { group: "kv", title: "KV cache types", hint: "Cache types the VRAM estimate does not know yet, as name=bits per value, comma separated. Bits per value = bytes per block × 8 ÷ values per block: q8_0 is 34 bytes per 32 values = 8.5, q4_0 is 18 per 32 = 4.5. Built in: f32 f16 bf16 f8_e4m3 q8_0 q5_1 q5_0 q4_1 q4_0 iq4_nl turbo6 (6.125) turbo5 (5.125) turbo4 (4.25) turbo3 (3.5) turbo2 (2.5); a name here overrides those.", fields: [
     { k: "custom_types", label: "Custom cache types", wide: true, ph: "turbo5=3.0, mykv=4.25" }] },
   { group: "ttft", title: "Time to first token", hint: "Used by the Builder's TTFT card until a model has measured loads (Argos records each load's time and uses those instead).", fields: [
@@ -5549,7 +5550,20 @@ const SETTINGS_FORM = [
 
 function settingsField(f, val) {
   let input;
-  if (f.type === "select" || f.type === "profile") {
+  if (f.type === "smiserver") {
+    // auto, here, then each SSH server whose Check found rocm-smi or nvidia-smi
+    const fillOpts = (servers) => {
+      const named = servers.filter((sv) => sv.kind !== "local" && Object.values((sv.engines || {}).smi || {}).some(Boolean))
+        .map((sv) => [sv.name, `${sv.name} (${Object.entries(sv.engines.smi).filter(([, p]) => p).map(([t]) => t).join(", ")})`]);
+      const opts = [["auto", "Auto: Argos' own, else a server that has them"], ["here", "Only Argos' own"], ...named];
+      if (val && !opts.some(([v]) => v === val)) opts.push([val, `${val} (not found: Check it)`]);
+      fill(input, opts.map(([v, l]) => h("option", { value: v }, l)));
+      input.value = val || "auto";
+    };
+    input = h("select", {});
+    fillOpts(SV.servers);
+    if (!SV.servers.length) api("GET", "/api/servers").then((r) => { SV.servers = r.servers; fillOpts(SV.servers); }).catch(() => {});
+  } else if (f.type === "select" || f.type === "profile") {
     const opts = f.type === "profile" ? [["", "none"], ...S.profiles.map((p) => [p.profile_id, p.name])] : f.options;
     input = h("select", {}, opts.map(([v, l]) => h("option", { value: v }, l)));
     input.value = val ?? "";

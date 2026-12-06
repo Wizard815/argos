@@ -1296,6 +1296,7 @@ def settings_put(group):
     if group == "gpu":
         from .. import gputools
         gputools.configure(saved)
+        gputools.resync(c.servers)
         try:
             c.runners.apply()  # the runners' environment follows the toolkit
         except Exception:  # noqa: BLE001 - the next tick writes it

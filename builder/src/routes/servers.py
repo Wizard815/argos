@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from flask import Blueprint
 
+from .. import gputools
 from ..integrations.odysseus_api import OdysseusError, as_list
 from ..servers import LOCAL, ServerError, clean_server, from_odysseus, is_builtin_local
 from ..web import body, ctx, err, ok
@@ -61,7 +62,9 @@ def servers_update(server_id):
         return err(f"a server named {clean['name']!r} already exists")
     clean.pop("kind", None)
     clean["source"] = "ui"  # an edit in the app takes the server over from any seed file
-    return ok(server=_public(c.store.save_server(clean, server_id)))
+    saved = c.store.save_server(clean, server_id)
+    gputools.resync(c.servers)
+    return ok(server=_public(saved))
 
 
 @bp.delete("/api/servers/<int:server_id>")
@@ -73,6 +76,7 @@ def servers_delete(server_id):
     if is_builtin_local(s):
         return err("Local cannot be removed")
     c.store.delete_server(server_id)
+    gputools.resync(c.servers)
     c.event("server", f"removed server {s['name']}")
     return ok()
 
@@ -145,6 +149,7 @@ def servers_check(server_id):
         return err(str(exc), 404)
     if server["status"] == "failed":
         c.event("server", f"{server['name']}: {server['last_error']}", level="warn", data={"server_id": server_id})
+    gputools.resync(c.servers)
     return ok(server=_public(server))
 
 
