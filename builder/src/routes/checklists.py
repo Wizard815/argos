@@ -242,6 +242,27 @@ def checklists_run_export(run_id):
                     headers={"Content-Disposition": f'attachment; filename="{name}.json"'})
 
 
+@bp.post("/api/checklists/runs/<run_id>/grade")
+def checklists_grade(run_id):
+    """Grade a finished test's rubric items now: ``{judge}`` = self, assistant or an engine model."""
+    c = ctx()
+    judge = str(body().get("judge") or "").strip()
+    if not judge:
+        return err("pick a judge")
+    url = _engine(c)
+    try:
+        run = c.checklists.grade(run_id, judge, url.rstrip("/") + "/v1" if url else "")
+    except LookupError as exc:
+        return err(str(exc), 404)
+    except ChecklistError as exc:
+        return err(str(exc))
+    except RuntimeError as exc:
+        return err(str(exc), 409)
+    c.event("bench", f"checklist {run['checklist']['name']} graded with {judge}: {run['score']['passed']}/{run['score']['total']}",
+            data={"checklist_run": run_id})
+    return ok(run=run)
+
+
 @bp.post("/api/checklists/runs/<run_id>/stop")
 def checklists_run_stop(run_id):
     if not ctx().checklists.stop(run_id):
