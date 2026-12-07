@@ -4693,7 +4693,7 @@ async function loadRequests() {
   ], res.stats, { key: null, asc: false }, url ? "No requests in this range." : "No request history yet.");
   renderTable($("#rTable"), [
     { key: "ts", label: "When", cell: (r) => h("span", { class: "muted", title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)) },
-    { key: "model", label: "Model", cell: (r) => r.model || DASH },
+    { key: "model", label: "Model", cell: (r) => (r.model ? h("span", { title: r.model }, mname(r.model)) : DASH) },
     { key: "tokens_per_second", label: "Gen t/s", num: true, cell: (r) => num(r.tokens_per_second, 1) },
     { key: "prompt_per_second", label: "Prompt t/s", num: true, cell: (r) => prefillCell(r.prompt_per_second, r.prefill_high_tps, r.prefill_low_tps) },
     { label: "In / out", num: true, cell: (r) => `${num(r.input_tokens, 0)} / ${num(r.output_tokens, 0)}` },
@@ -7130,7 +7130,7 @@ function clMachineRow(m) {
     if (!m.blocked && !(await confirmBox(`Refuse every model request from ${m.name || m.addr}? Other machines keep working.`, "Block"))) return;
     try { await api("PUT", `/api/callers/${encodeURIComponent(m.addr)}`, { blocked: !m.blocked }); loadCallers(); } catch (e) { fail(e); }
   }, m.blocked ? "sm primary" : "sm danger");
-  const models = m.models.slice(0, 4).map((x) => `${x.model} (${x.requests})`).join(", ") + (m.models.length > 4 ? ` +${m.models.length - 4}` : "");
+  const models = m.models.slice(0, 4).map((x) => `${mname(x.model)} (${x.requests})`).join(", ") + (m.models.length > 4 ? ` +${m.models.length - 4}` : "");
   const show = btn("Requests", () => { CL.addr = m.addr; $(".tabs[data-tabs=callers] button[data-pane=requests]").click(); }, "sm ghost");
   return h("tr", {},
     h("td", {}, h("div", {}, m.addr, m.host ? h("span", { class: "muted" }, ` · ${m.host}`) : null), m.blocked ? h("span", { class: "pill bad" }, "blocked") : null),
@@ -7165,7 +7165,7 @@ function renderCallers() {
       h("tbody", {}, rows.map((r) => h("tr", {},
         h("td", { title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)),
         h("td", {}, clWho(r.addr, r.name, "")),
-        h("td", {}, r.model || DASH),
+        h("td", { title: r.model || "" }, r.model ? mname(r.model) : DASH),
         h("td", { title: r.agent || "" }, `${r.method} ${r.path}`),
         h("td", {}, [r.key_name && `key ${r.key_name}`, r.app].filter(Boolean).join(" · ") || DASH),
         h("td", {}, clStatus(r)))))))
@@ -7801,10 +7801,10 @@ function cardBars(cards, usage, real = {}) {
             + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
           `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`)),
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
-        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${p.id}: ${num(p.gib)} GiB` })),
+        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
           title: `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
-      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}` }, `${p.id} ${num(p.gib)}`)),
+      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}`, title: p.id }, `${mname(p.id)} ${num(p.gib)}`)),
         other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
         other ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
@@ -7956,7 +7956,7 @@ function requestsCard(rows, inFlight, opts = {}) {
   // notices only when it starts to send the answer)
   const goneFor = (model, s) => (opts.gone || []).filter((g) => g.model === model && Date.parse(g.at) >= Date.parse(s.started) - 2000).slice(-1)[0];
   const orphanRows = orphans.map(({ model, s }) => { const g = goneFor(model, s); return h("tr", { class: "req-running" },
-    h("td", { class: "muted" }, "now"), h("td", { class: "strong" }, model), h("td", {}, DASH),
+    h("td", { class: "muted" }, "now"), h("td", { class: "strong", title: model }, mname(model)), h("td", {}, DASH),
     g ? h("td", { title: `${g.src} hung up ${ago(Date.parse(g.at) / 1000)} while this slot was ${s.phase === "prefill" ? "reading its prompt" : "answering"}. llama-server only notices once it starts sending the answer, so the slot keeps working for nobody until then. Its client probably timed out: raise its request timeout.` },
       h("span", { class: "pill bad" }, "client gone"), h("div", { class: "muted mono-sm" }, g.src))
       : h("td", { class: "muted", title: "Argos is not serving a request for this slot: a client sent it straight to the llama-server port, bypassing Argos" }, "not through Argos"),
@@ -8000,7 +8000,7 @@ function requestsCard(rows, inFlight, opts = {}) {
     REQ_SHOW.map(([v, l]) => h("option", { value: String(v), selected: v === reqShow() }, l)));
   const card = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Requests"),
     running.length ? h("span", { class: "row", style: "gap:6px;margin-left:10px" },
-      running.map(([m, n]) => h("span", { class: "pill warn", title: "requests the GPU is working on now" }, `${m} · ${n} running`))) : null,
+      running.map(([m, n]) => h("span", { class: "pill warn", title: `${m}\nrequests the GPU is working on now` }, `${mname(m)} · ${n} running`))) : null,
     h("span", { class: "spacer" }), h("span", { class: "hint" }, opts.hint || "newest first · live from the engine"),
     h("label", { class: "row", style: "gap:6px;margin-left:10px" }, h("span", { class: "hint", style: "margin:0" }, "Show"), show)), table);
   show.onchange = () => {
@@ -8036,7 +8036,7 @@ function sharingCard(models, plan) {
   h("div", { class: "table-wrap" }, simpleTable(["Model", "Alone", "Beside", "Speed beside it", "Seen", ""], rows.map(({ m, sd }) => [
     h("span", { class: "strong" }, m.id), m.solo_tps ? `${num(m.solo_tps, 1)} t/s` : DASH, sd.beside,
     `${m.solo_tps ? `${num(m.solo_tps * sd.ratio, 1)} t/s · ` : ""}${pct(sd.ratio)} (−${num((1 - sd.ratio) * 100, 0)}%)`, `${sd.samples}×`,
-    sd.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a request for ${sd.beside} waits while ${m.id} answers` : "turn the share guard on in Plan to hold it" }, guard ? `holds ${sd.beside}` : "would hold") : DASH]))));
+    sd.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a request for ${mname(sd.beside)} waits while ${mname(m.id)} answers` : "turn the share guard on in Plan to hold it" }, guard ? `holds ${mname(sd.beside)}` : "would hold") : DASH]))));
 }
 /** The CPU, once a model runs on it (CPU only, or fallen back from the GPUs): how busy it is, the RAM the models
  *  take beside everything else, and what each of them is doing. The readings are the whole machine's. */
@@ -8068,7 +8068,7 @@ function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}) {
     total ? [h("div", { class: "head", style: "margin-top:8px" }, h("span", { class: "muted" }, "RAM"),
       h("span", {}, `${num(used, 1)} / ${num(total, 0)} GiB`, cpu.swap_used_mb ? h("small", { class: "muted", title: "swap in use: the machine is short of RAM, and a model in swap is very slow" }, ` · swap ${num(gibOf(cpu.swap_used_mb), 1)}`) : null)),
       h("div", { class: "vbar", title: `${num(Math.max(total - used, 0), 1)} GiB free` },
-        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / total) * 100)}%; background:${segColor(p.id)}`, title: `${p.id}: about ${num(p.gib)} GiB` })),
+        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / total) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: about ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / total) * 100)}%; background:repeating-linear-gradient(45deg, var(--muted, #888) 0 4px, transparent 4px 8px)`, title: `everything else: ${num(other, 1)} GiB` }) : null)] : null,
     h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", { class: "dense" },
       h("thead", {}, h("tr", {}, ["Model", "RAM (its own)", "CPU (its own)", "Planned", "Now"].map((x, i) => h("th", { class: i && i < 4 ? "num" : "" }, x)))),
@@ -8178,7 +8178,7 @@ function renderLive() {
   const rows = P.models.slice().sort((a, b) => (a.state === "stopped") - (b.state === "stopped") || a.id.localeCompare(b.id));
   const table = h("table");
   renderTable(table, [
-    { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), m.id)) },
+    { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
       return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Servers → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
@@ -8192,15 +8192,15 @@ function renderLive() {
     { label: "", cell: (m) => h("div", { class: "chips" }, m.persistent && h("span", { class: "chip" }, "kept loaded"),
       m.one_at_a_time && h("span", { class: "chip", title: "one request at a time; the rest wait in Argos, in order" }, "one at a time"),
       m.answer_first && h("span", { class: "chip", title: "a long new prompt waits while another chat on this model is answering" }, "answer first"), m.protected && h("span", { class: "chip", title: `Used in the last ${span(P.protect_seconds)}: ${P.protect_waits === false ? "it is evicted last when another model needs room" : "it stays loaded, and a request for another model that needs its room waits (Go next sends it anyway)"}. Ends on its own once the model sits idle that long.` }, "recently used")) },
-    { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${m.id}` }, "⋯");
+    { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${mname(m.id)}` }, "⋯");
       b.addEventListener("click", () => liveMenu(b, m)); return h("td", { class: "actions" }, b); } },
   ], rows, { key: null }, "No models.");
   const swaps = P.swaps.length ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Loading")),
     h("div", { class: "table-wrap" }, simpleTable(["Model", "Evicting", "Waiting requests", "Elapsed"],
-      P.swaps.map((s) => [s.model, s.evict.length ? s.evict.join(", ") : DASH, s.waiters, `${num(s.elapsed_seconds, 0)}s`])))) : null;
+      P.swaps.map((s) => [mname(s.model), s.evict.length ? s.evict.map(mname).join(", ") : DASH, s.waiters, `${num(s.elapsed_seconds, 0)}s`])))) : null;
   const queue = P.queue.length ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Queue"),
     h("span", { class: "spacer" }), h("span", { class: "hint" }, "waiting for room, or for a busy model to finish")),
-    h("div", { class: "table-wrap" }, simpleTable(["#", "Model", "Waited"], P.queue.map((q) => [q.position, q.model, `${num(q.waited_seconds, 0)}s`])))) : null;
+    h("div", { class: "table-wrap" }, simpleTable(["#", "Model", "Waited"], P.queue.map((q) => [q.position, mname(q.model), `${num(q.waited_seconds, 0)}s`])))) : null;
   // what the scheduler decided, newest first: each load says which models it pushed out and why
   const feed = (L.activity || []).filter((a) => !/^applied the scheduling plan/.test(a.message)).slice(0, 12);
   const activity = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "What the scheduler did"),
@@ -8361,7 +8361,7 @@ async function startMeasure(row) {
   const note = h("p", { class: "hint", style: "margin:10px 0 0" },
     "Launches this command here, waits for it to load, and reads the GPU memory and llama.cpp's own buffer sizes. Other models loading at the same time add noise.");
   let stopped = false;
-  const close = modal(`Measuring ${row.id}`, h("div", {}, msg, bar, note), [
+  const close = modal(`Measuring ${mname(row.id)}`, h("div", {}, msg, bar, note), [
     { label: "Cancel measurement", cls: "danger", run: async () => { try { await api("POST", `/api/schedule/measure/${job.job_id}/cancel`); } catch (e) { fail(e); } } },
     { label: "Close", run: (c) => c() },
   ], () => { stopped = true; });
@@ -8480,17 +8480,17 @@ function liveMenu(anchor, m) {
     ? `reading a prompt${sl.total ? ` ${pct(sl.progress)} of ${num(sl.total, 0)}` : ""}` : `generating${sl.generated ? `, ${num(sl.generated, 0)} out at ${num(sl.gen_tokens_per_second || 0, 1)} t/s` : ""}`}`, icon: "activity", run: () => {} }));
   popMenu(anchor, [
     ...slotRows,
-    loaded ? { label: "Unload model", icon: "square", run: () => act("unload", undefined, `Unloaded ${m.id}.`) }
-      : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${m.id}…`) },
-    m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${m.id} can be unloaded again.`) }
-      : { label: "Keep loaded: on (never unload it for others)", icon: "check", run: () => act("keep", { on: true }, `${m.id} stays loaded.`) },
-    m.one_at_a_time ? { label: "One at a time: off (requests go in together)", icon: "x", run: () => act("one_at_a_time", { on: false }, `${m.id}: requests go in together again.`) }
-      : { label: "One at a time: on (the rest wait, in order)", icon: "check", run: () => act("one_at_a_time", { on: true }, `${m.id}: one request at a time now.`) },
-    m.answer_first ? { label: "Answer first: off (every request goes straight in)", icon: "x", run: () => act("answer_first", { on: false }, `${m.id}: every request goes straight in.`) }
-      : { label: "Answer first: on (a long prompt waits while another chat answers)", icon: "check", run: () => act("answer_first", { on: true }, `${m.id}: a long new prompt now waits while another chat is answering.`) },
+    loaded ? { label: "Unload model", icon: "square", run: () => act("unload", undefined, `Unloaded ${mname(m.id)}.`) }
+      : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${mname(m.id)}…`) },
+    m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${mname(m.id)} can be unloaded again.`) }
+      : { label: "Keep loaded: on (never unload it for others)", icon: "check", run: () => act("keep", { on: true }, `${mname(m.id)} stays loaded.`) },
+    m.one_at_a_time ? { label: "One at a time: off (requests go in together)", icon: "x", run: () => act("one_at_a_time", { on: false }, `${mname(m.id)}: requests go in together again.`) }
+      : { label: "One at a time: on (the rest wait, in order)", icon: "check", run: () => act("one_at_a_time", { on: true }, `${mname(m.id)}: one request at a time now.`) },
+    m.answer_first ? { label: "Answer first: off (every request goes straight in)", icon: "x", run: () => act("answer_first", { on: false }, `${mname(m.id)}: every request goes straight in.`) }
+      : { label: "Answer first: on (a long prompt waits while another chat answers)", icon: "check", run: () => act("answer_first", { on: true }, `${mname(m.id)}: a long new prompt now waits while another chat is answering.`) },
     { label: pgMine.has(m.id) ? "Open in Playground" : "Add to Playground", icon: "play", run: async () => {
       rememberMine(m.id);
-      if (!loaded) await act("load", undefined, `Loading ${m.id} for the Playground…`);
+      if (!loaded) await act("load", undefined, `Loading ${mname(m.id)} for the Playground…`);
       S.sel = `engine:${m.id}`;
       show("playground");
       await refreshLaunches();
