@@ -1,4 +1,4 @@
-"""Benchmarks -> Checklists: checks, YAML checklists, runs graded with reasons, Inspect AI logs, the Assistant."""
+"""Playground -> Checklists: checks, YAML checklists, runs graded with reasons, Inspect AI logs, the Assistant."""
 import json
 import os
 import shutil

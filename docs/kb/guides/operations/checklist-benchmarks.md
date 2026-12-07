@@ -13,7 +13,7 @@ Speed tests tell you how fast a model is. A checklist tells you whether it
 still gets things right with these settings. Use it after you change a
 quant, the KV cache type, MoE offload, the context size or the temperature.
 
-Open **Benchmarks -> Checklists**, pick a checklist and a model, and press
+Open **Playground -> Checklists**, pick a checklist and a model, and press
 **Run checklist**. Every item comes back **pass** or **fail** with the reason
 ("missing “391”", "cut off at max_tokens (64)", "repeats itself"). Each run
 keeps the model's launch command, its profile and the sampling used, so

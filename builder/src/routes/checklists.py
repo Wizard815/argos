@@ -1,4 +1,4 @@
-"""Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) against a model, and the
+"""Playground -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) against a model, and the
 Assistant reading the failures."""
 from __future__ import annotations
 

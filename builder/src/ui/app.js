@@ -424,7 +424,7 @@ const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
   models: () => { loadLibrary(); loadCatalog(); loadDownloads(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
-  perf: () => { loadPerf(); if (ckPane()) loadChecklistsTab(); },
+  perf: () => loadPerf(),
   schedule: () => { loadSchedule(); loadLive(); },
   inventory: () => loadInventory(),
   logs: () => loadLogs(),
@@ -446,7 +446,9 @@ const onShow = {
     if (!S.library) loadLibrary().then(fillProfileSelect); else fillProfileSelect();
     renderLaunches(); pollSelected(true);
     (S.settings ? Promise.resolve() : loadSettings()).then(applyPlaygroundTabs).catch(() => {}).then(() => {
-      if ($(".tabs[data-tabs=playground] button.on")?.dataset.pane === "bench") loadBenchTab();
+      const pane = $(".tabs[data-tabs=playground] button.on")?.dataset.pane;
+      if (pane === "bench") loadBenchTab();
+      else if (pane === "checklists") loadChecklistsTab();
     });
   },
 };
@@ -2250,10 +2252,10 @@ setInterval(() => {
   if (onTab && BN.run && BN.run.running) pollBench();
 }, 1500);
 
-// ── Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
+// ── Playground -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
 const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [], info: null, onlySel: false,
   form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "", runCode: lsGet("argos.ck.runCode") === "1" } };
-function ckPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "checklists"; }
+function ckPane() { return S.view === "playground" && $(".tabs[data-tabs=playground] button.on")?.dataset.pane === "checklists"; }
 const ckPill = (passed) => h("span", { class: `pill ${passed === true ? "ok" : passed === false ? "bad" : "warn"}` }, passed === true ? "pass" : passed === false ? "fail" : "not graded");
 const ckScorePill = (s) => h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed}/${s.total} · ${num(s.percent, 0)}%`);
 function ckDownload(path) { const a = h("a", { href: path, download: "" }); document.body.append(a); a.click(); a.remove(); }
@@ -2579,7 +2581,7 @@ async function pollCk() {
   }
 }
 setInterval(() => {
-  if (S.view === "perf" && ckPane() && CK.run && CK.run.running) pollCk();
+  if (ckPane() && CK.run && CK.run.running) pollCk();
 }, 1500);
 function renderBench() {
   const r = BN.run;
@@ -8776,7 +8778,6 @@ function initTabs() {
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
-    else if (bar.dataset.tabs === "perf" && b.dataset.pane === "checklists") loadChecklistsTab();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
@@ -8786,6 +8787,7 @@ function initTabs() {
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "power") loadPower();
     else if (bar.dataset.tabs === "playground" && b.dataset.pane === "bench") loadBenchTab();
+    else if (bar.dataset.tabs === "playground" && b.dataset.pane === "checklists") loadChecklistsTab();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "assistant") loadSettingsAssistant();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "security") loadSecurity();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "gateway") loadGateway();
