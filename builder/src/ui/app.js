@@ -2404,7 +2404,7 @@ function renderCkForm() {
     h("div", { class: "wide" }, h("label", { class: "field" }, h("span", {}, "Temperature"),
       h("div", { class: "row nowrap", style: "gap:10px;align-items:center" }, tSlide, tShow,
         h("label", { class: "check", style: "white-space:nowrap" }, tOwn, "use the checklist's")), tWhat)),
-    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" }), "only the likeliest words that add up to this share are allowed: 0.9 cuts the odd ones, 1 allows all"),
+    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" }), "cuts off unlikely words. 1 = off. 0.9 = it never picks the rarest words (the bottom 10%), so higher temperatures stay on track. Leave empty unless answers go strange"),
     field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" }), "longest answer allowed; thinking models need room to think first, or they are cut off"),
     field("Repeats", input("repeats", { inputmode: "numeric" }), "asks each item this many times: above 0 temperature answers differ, so 3 shows how steady it is"),
   ];
