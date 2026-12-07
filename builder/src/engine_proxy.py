@@ -109,6 +109,11 @@ def _model_of(body: bytes, parsed) -> str:
     return m.group(1).decode("utf-8", "replace").strip() if m else ""
 
 
+def _with_form_model(body: bytes, model: str) -> bytes:
+    """A multipart upload with its "model" field set to model: the first one, the field _model_of read."""
+    return re.sub(rb'(name="model"\r?\n\r?\n)[^\r\n]*', lambda m: m.group(1) + model.encode("utf-8"), body, count=1)
+
+
 def _api_error(message: str, status: int, code: str) -> Response:
     return Response(json.dumps({"error": {"message": message, "type": "invalid_request_error", "code": code}}),
                     status, mimetype="application/json")
@@ -455,16 +460,21 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     from . import model_groups, providers
     provs = providers.listed(store) if store is not None else []
     pnames = {p["name"] for p in provs}
-    if model and isinstance(parsed, dict):
+    # a JSON body, or a multipart upload (audio, images): the listed name is in its "model" field either way
+    form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")
+    if model and (isinstance(parsed, dict) or form):
         bare = model_groups.resolve(model, pnames)
         if bare is not None and "/" in model and model not in model_groups._LISTED and model.count("/") == 2:
             # a folder name (server/family/profile) asked for before this Argos listed its models: list them once
             # so a profile name two servers share still reaches the right one
             _fill_listed(engine_url, store, pnames)
             bare = model_groups.resolve(model, pnames)
-        if bare is not None:
-            parsed["model"] = bare
-            body = json.dumps(parsed).encode()
+        if bare is not None and bare != model:
+            if isinstance(parsed, dict):
+                parsed["model"] = bare
+                body = json.dumps(parsed).encode()
+            else:
+                body = _with_form_model(body, bare)
             model = bare
     cloud = providers.resolve(model, provs) if (model and isinstance(parsed, dict)) else None
 

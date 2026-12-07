@@ -30,7 +30,13 @@ class Engine(BaseHTTPRequestHandler):
         self._send(404, {"error": "no"})
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if (self.headers.get("Content-Type") or "").startswith("multipart/"):  # an audio upload: just its model field
+            import re
+            found = re.search(rb'name="model"\r?\n\r?\n([^\r\n]*)', raw)
+            body = {"model": found.group(1).decode() if found else "", "multipart": True}
+        else:
+            body = json.loads(raw or b"{}")
         CALLS.append(body)
         m = body.get("model")
         if m == "broken":
@@ -385,6 +391,21 @@ def test_Gateway_family_prefix_is_optional_and_both_names_work(gw):
 def test_Gateway_upstream_takes_the_family_prefix_off(gw):
     c = gw.test_client()
     assert c.get("/upstream/gemma/gemma--big/health").status_code == c.get("/upstream/gemma--big/health").status_code
+
+
+def test_Gateway_a_listed_name_in_an_upload_reaches_the_engine_bare(gw):
+    # speech to text is a multipart form: the listed name (server/family/model) has to be resolved there too,
+    # or an app that saved the name it was shown gets "no router for requested model"
+    import io
+    c = gw.test_client()
+    c.put("/api/library/list-names", json={"mode": "tree"})
+    c.get("/v1/models")
+    c.post("/v1/audio/transcriptions", data={"model": "argos/gemma/gemma--big", "file": (io.BytesIO(b"RIFF....WAVE"), "a.wav")},
+           content_type="multipart/form-data").get_data()
+    assert CALLS[-1] == {"model": "gemma--big", "multipart": True}
+    c.post("/v1/audio/transcriptions", data={"model": "fast", "file": (io.BytesIO(b"RIFF....WAVE"), "a.wav")},
+           content_type="multipart/form-data").get_data()
+    assert CALLS[-1] == {"model": "fast", "multipart": True}, "a bare name goes through unchanged"
 
 
 def test_Gateway_tree_names_group_by_server_and_family_and_both_names_work(gw):
