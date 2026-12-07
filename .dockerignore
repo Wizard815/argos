@@ -7,3 +7,11 @@ builder/runs/
 builder/**/__pycache__/
 internal/server/ui_dist/
 setup/*.bak
+# local-only backups and runtime config (2026-12-06)
+backups-local/
+config.d/
+config.d.bak-*/
+*.bak
+*.bak-*
+*.bak2
+.env.bak*

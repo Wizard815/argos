@@ -49,6 +49,10 @@ var captureFieldsByPath = map[string]captureFields{
 	"/v1/images/edits":         captureReqHeaders | captureRespHeaders,
 	"/sdapi/v1/txt2img":        captureReqAll | captureRespHeaders,
 	"/sdapi/v1/img2img":        captureReqHeaders | captureRespHeaders,
+	// Embedding answers are just vectors: ~130 KB a call, 99.5% of the capture
+	// table (23 GB) on 2026-12-02 and useless for training. Keep the input text.
+	"/v1/embeddings": captureReqAll | captureRespHeaders,
+	"/embeddings":    captureReqAll | captureRespHeaders,
 }
 
 // captureFieldsFor returns the capture mask for a request path. Unlisted routes
