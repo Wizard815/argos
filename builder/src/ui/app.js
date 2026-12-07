@@ -424,7 +424,7 @@ const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
   models: () => { loadLibrary(); loadCatalog(); loadDownloads(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
-  perf: () => { loadPerf(); if (ckPane()) loadChecklistsTab(); },
+  perf: () => loadPerf(),
   schedule: () => { loadSchedule(); loadLive(); },
   inventory: () => loadInventory(),
   logs: () => loadLogs(),
@@ -446,7 +446,9 @@ const onShow = {
     if (!S.library) loadLibrary().then(fillProfileSelect); else fillProfileSelect();
     renderLaunches(); pollSelected(true);
     (S.settings ? Promise.resolve() : loadSettings()).then(applyPlaygroundTabs).catch(() => {}).then(() => {
-      if ($(".tabs[data-tabs=playground] button.on")?.dataset.pane === "bench") loadBenchTab();
+      const pane = $(".tabs[data-tabs=playground] button.on")?.dataset.pane;
+      if (pane === "bench") loadBenchTab();
+      else if (pane === "checklists") loadChecklistsTab();
     });
   },
 };
@@ -2250,10 +2252,10 @@ setInterval(() => {
   if (onTab && BN.run && BN.run.running) pollBench();
 }, 1500);
 
-// ── Benchmarks -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
+// ── Playground -> Checklists: graded prompt checklists (YAML or Inspect AI tasks) ──────────────
 const CK = { built: false, list: [], inspect: false, models: [], running: [], sel: "", run: null, runs: [], info: null, onlySel: false,
-  form: { target: "", judge: "assistant", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "", runCode: lsGet("argos.ck.runCode") === "1" } };
-function ckPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "checklists"; }
+  form: { target: "", judge: "self", temperature: "", top_p: "", max_tokens: "", repeats: "1", task: "", limit: "", runCode: lsGet("argos.ck.runCode") === "1" } };
+function ckPane() { return S.view === "playground" && $(".tabs[data-tabs=playground] button.on")?.dataset.pane === "checklists"; }
 const ckPill = (passed) => h("span", { class: `pill ${passed === true ? "ok" : passed === false ? "bad" : "warn"}` }, passed === true ? "pass" : passed === false ? "fail" : "not graded");
 const ckScorePill = (s) => h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed}/${s.total} · ${num(s.percent, 0)}%`);
 function ckDownload(path) { const a = h("a", { href: path, download: "" }); document.body.append(a); a.click(); a.remove(); }
@@ -2344,6 +2346,59 @@ function ckTempMeans(t) {
   if (t <= 1.2) return "Now: creative. Wording changes a lot between runs; more made-up details, broken formats and missed instructions. Run with Repeats to see how often.";
   return "Now: wild. Expect wrong facts, odd words and answers that drift off topic. Useful only to find where a model or quant falls apart.";
 }
+const CK_JUDGE_HINT = {
+  self: "the model being tested grades its own answers. Nothing else has to fit in VRAM, but it tends to pass its own mistakes",
+  later: "nothing grades the rubric items now, so the tested model can have all the VRAM. Press Grade on the test afterwards and pick any judge",
+  assistant: "the Assistant's model grades. Fairer than self-grading; it loads next to the tested model",
+};
+function ckJudgeOptions(sel, all = true) {
+  return [h("option", { value: "self", selected: sel === "self" }, "the model being tested (default)"),
+    all ? h("option", { value: "later", selected: sel === "later" }, "grade later (keep the VRAM for the test)") : null,
+    all ? h("option", { value: "assistant", selected: sel === "assistant" }, "the Assistant's model") : null,
+    CK.models.length ? h("optgroup", { label: "Another model" }, CK.models.map((m) => h("option", { value: m, selected: sel === m }, m))) : null];
+}
+function ckTopPMeans(v) {
+  if (v >= 0.995) return "Now: 1, off. Every word can be picked; temperature alone decides how adventurous it is.";
+  if (v >= 0.85) return "Now: trims the rarest words only. A common setting: answers keep their variety, but high temperatures stop producing odd words.";
+  if (v >= 0.5) return "Now: only fairly likely words. Plainer, more predictable wording; can repeat itself more.";
+  return "Now: very narrow, close to always picking the single likeliest word. Steady, but can get stuck in loops.";
+}
+function ckTopP(F, cl) {
+  const own = cl && cl.settings && cl.settings.top_p != null ? cl.settings.top_p : null;
+  const show = h("span", { class: "mono-sm", style: "min-width:9ch;text-align:right", "aria-live": "polite" });
+  const slide = h("input", { type: "range", min: 0.05, max: 1, step: 0.05, value: F.top_p === "" ? (own ?? 0.95) : F.top_p, style: "flex:1", "aria-label": "top_p" });
+  const useOwn = h("input", { type: "checkbox", checked: F.top_p === "" });
+  const what = h("p", { class: "hint", style: "margin:4px 0 0", "aria-live": "polite" });
+  const sync = () => {
+    slide.disabled = useOwn.checked; F.top_p = useOwn.checked ? "" : slide.value;
+    show.textContent = useOwn.checked ? (own != null ? `${own}` : "off") : Number(slide.value).toFixed(2);
+    what.textContent = "top_p (0.05 to 1) cuts the unlikely end off the list of words the model can pick next: 0.9 keeps only the words that make up the top 90% of the chances. "
+      + "It is like a creativity slider, but where temperature makes unlikely words more or less likely, top_p removes them. Change one of the two, usually temperature. "
+      + (useOwn.checked ? (own != null ? `Now: the checklist's ${own}.` : "Now: the checklist sets none, so it is off (1).") : ckTopPMeans(Number(slide.value)));
+  };
+  slide.addEventListener("input", sync); useOwn.addEventListener("change", sync); sync();
+  return h("div", { class: "wide" }, h("label", { class: "field" }, h("span", {}, "top_p"),
+    h("div", { class: "row nowrap", style: "gap:10px;align-items:center" }, slide, show,
+      h("label", { class: "check", style: "white-space:nowrap" }, useOwn, "use the checklist's")), what));
+}
+function ckGradeBox(run, after) {
+  const pick = h("select", { "aria-label": "Judge to grade with" },
+    h("option", { value: "assistant", selected: true }, "the Assistant's model"),
+    h("option", { value: "self" }, "the model that was tested"),
+    CK.models.length ? h("optgroup", { label: "Another model" }, CK.models.map((m) => h("option", { value: m }, m))) : null);
+  const out = h("div");
+  modal("Grade the rubric items", h("div", { class: "stack" },
+    h("p", { class: "hint", style: "margin:0" }, "The judge reads each rubric item's prompt and the answer that was saved, and passes or fails it with a reason. Unload the tested model first if the judge needs its VRAM. Items graded before are graded again."),
+    h("label", { class: "field" }, h("span", {}, "Judge"), pick), out),
+  [{ label: "Cancel", run: (c) => c() }, { label: "Grade", cls: "primary", icon: "check", run: async (c) => {
+    fill(out, h("p", { class: "hint" }, "Grading… (the judge may need to load first)"));
+    try {
+      const r = (await api("POST", `/api/checklists/runs/${run.run_id}/grade`, { judge: pick.value }, 900000)).run;
+      toast(`Graded: ${r.score.passed} of ${r.score.total} passed.`, "ok");
+      c(); after && after(r);
+    } catch (e) { fill(out, h("p", { class: "hint", style: "color:var(--danger)" }, e.message)); }
+  } }]);
+}
 async function ckLoadInfo() {
   const t = CK.form.target;
   if (!t) { CK.info = null; renderCkInfo(); return; }
@@ -2379,10 +2434,16 @@ function renderCkForm() {
     CK.running.length ? h("optgroup", { label: "Running now" }, CK.running.map((r) => h("option", { value: `r:${r.id}`, selected: F.target === `r:${r.id}` }, `${r.label} (${r.where})`))) : null);
   target.addEventListener("change", () => { F.target = target.value; ckLoadInfo(); });
   if (!F.target && target.value) F.target = target.value;
-  const judge = h("select", { "aria-label": "Judge model for rubrics" },
-    h("option", { value: "assistant", selected: F.judge === "assistant" }, "the Assistant's model"),
-    CK.models.map((m) => h("option", { value: m, selected: F.judge === m }, m)));
-  judge.addEventListener("change", () => { F.judge = judge.value; });
+  const isPy = cl && cl.kind === "inspect";
+  if (isPy && (F.judge === "later" || F.judge === "assistant")) F.judge = "self";
+  const judge = h("select", { "aria-label": "Judge model for rubrics" }, ckJudgeOptions(F.judge, !isPy));
+  const judgeHint = h("span", { class: "muted mono-sm" });
+  const judgeSync = () => {
+    F.judge = judge.value;
+    judgeHint.textContent = !isPy && cl && !cl.rubrics ? "this checklist has no rubric items: every check is exact, no judge needed"
+      : CK_JUDGE_HINT[F.judge] || "another model grades: fairer than the model grading itself, but both must fit in VRAM at once";
+  };
+  judge.addEventListener("change", judgeSync); judgeSync();
   // temperature: a slider, or the checklist's own (empty)
   const tShow = h("span", { class: "mono-sm", style: "min-width:9ch;text-align:right", "aria-live": "polite" });
   const tSlide = h("input", { type: "range", min: 0, max: 2, step: 0.05, value: F.temperature === "" ? 0.7 : F.temperature, style: "flex:1", "aria-label": "Temperature" });
@@ -2390,20 +2451,21 @@ function renderCkForm() {
   const tWhat = h("p", { class: "hint", style: "margin:4px 0 0", "aria-live": "polite" });
   const tSync = () => {
     tSlide.disabled = tOwn.checked; F.temperature = tOwn.checked ? "" : tSlide.value;
-    tShow.textContent = tOwn.checked ? "checklist's" : Number(tSlide.value).toFixed(2);
-    tWhat.textContent = tOwn.checked ? `${CK_TEMP_INTRO} Now: the checklist's own setting.` : `${CK_TEMP_INTRO} ${ckTempMeans(Number(tSlide.value))}`;
+    tShow.textContent = tOwn.checked ? (cl && cl.settings && cl.settings.temperature != null ? `${cl.settings.temperature}` : "checklist's") : Number(tSlide.value).toFixed(2);
+    tWhat.textContent = tOwn.checked ? `${CK_TEMP_INTRO} Now: the checklist's own setting${cl && cl.settings && cl.settings.temperature != null ? `, ${cl.settings.temperature}. ${ckTempMeans(Number(cl.settings.temperature))}` : "."}` : `${CK_TEMP_INTRO} ${ckTempMeans(Number(tSlide.value))}`;
   };
   tSlide.addEventListener("input", tSync); tOwn.addEventListener("change", tSync); tSync();
   const kids = [
     h("div", { class: "wide" }, field("Checklist", h("div", { class: "mono-sm" }, cl ? `${cl.name} (${cl.kind === "inspect" ? "Inspect" : "YAML"})` : "pick one above"))),
     h("div", { class: "span2" }, field("Model", target, CK.models.length || CK.running.length ? "" : "the engine lists no models")),
-    field(cl && cl.kind === "inspect" ? "Grader (model-graded scorers)" : "Judge (for rubrics)", judge),
+    h("label", { class: "field" }, h("span", {}, isPy ? "Grader (model-graded scorers)" : "Judge (for rubrics)"), judge, judgeHint),
     h("div", { id: "ckInfo", class: "wide" }),
     h("div", { class: "wide" }, h("label", { class: "field" }, h("span", {}, "Temperature"),
       h("div", { class: "row nowrap", style: "gap:10px;align-items:center" }, tSlide, tShow,
         h("label", { class: "check", style: "white-space:nowrap" }, tOwn, "use the checklist's")), tWhat)),
-    field("top_p", input("top_p", { inputmode: "decimal", placeholder: "checklist's" }), "only the likeliest words that add up to this share are allowed: 0.9 cuts the odd ones, 1 allows all"),
-    field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: "checklist's" }), "longest answer allowed; thinking models need room to think first, or they are cut off"),
+    ckTopP(F, cl),
+    field("Max tokens", input("max_tokens", { inputmode: "numeric", placeholder: cl && cl.settings && cl.settings.max_tokens ? `checklist's: ${cl.settings.max_tokens}` : "checklist's" }),
+      "the longest one answer may be, thinking included. It stops a model that loops or rambles forever. Thinking models need 4000 or more, or they are cut off before they answer. Empty = the checklist's"),
     field("Repeats", input("repeats", { inputmode: "numeric" }), "asks each item this many times: above 0 temperature answers differ, so 3 shows how steady it is"),
   ];
   const rc = h("input", { type: "checkbox", checked: F.runCode });
@@ -2524,7 +2586,9 @@ function renderCkRun() {
   $("#ckResTitle").textContent = `${r.checklist.name} on ${r.target.label || r.target.model}`;
   const s = r.score;
   fill($("#ckScore"), s.total ? h("span", { class: `pill ${s.percent >= 80 ? "ok" : s.percent >= 50 ? "warn" : "bad"}` }, `${s.passed} of ${s.total} passed (${num(s.percent, 0)}%)`) : null);
-  fill($("#ckResBtns"), r.running ? null : [btn("Details", () => ckDetail(r.run_id), "sm ghost", "eye"),
+  const hasRubric = (r.items || []).some((i) => i.rubric);
+  fill($("#ckResBtns"), r.running ? null : [hasRubric ? btn("Grade", () => ckGradeBox(r, (g) => { CK.run = g; renderCkRun(); loadCkRuns(); }), "sm ghost", "check") : null,
+    btn("Details", () => ckDetail(r.run_id), "sm ghost", "eye"),
     btn("JSON", () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=json`), "sm ghost", "download"),
     btn("CSV", () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=csv`), "sm ghost", "download")]);
   const setup = h("details", { style: "margin-bottom:10px" }, h("summary", { class: "muted mono-sm" }, "Settings this ran with"),
@@ -2555,9 +2619,10 @@ async function ckDetail(id) {
       h("summary", { class: "row nowrap", style: "gap:8px;cursor:pointer" }, ckPill(it.passed), h("b", { class: "mono-sm" }, it.id),
         it.passed ? null : h("span", { class: "muted mono-sm" }, (it.reasons || []).join("; "))), ckItemBody(it, r))),
     h("details", {}, h("summary", { class: "muted mono-sm" }, "Log"), h("pre", { class: "pre log", style: "max-height:300px" }, r.log || ""))),
-  [{ label: "Export JSON", icon: "download", run: () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=json`) },
+  [(r.items || []).some((i) => i.rubric) ? { label: "Grade", icon: "check", run: (c) => ckGradeBox(r, (g) => { c(); if (CK.run && CK.run.run_id === g.run_id) { CK.run = g; renderCkRun(); } loadCkRuns(); ckDetail(g.run_id); }) } : null,
+    { label: "Export JSON", icon: "download", run: () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=json`) },
     { label: "Export CSV", icon: "download", run: () => ckDownload(`/api/checklists/runs/${r.run_id}/export?format=csv`) },
-    { label: "Close", run: (c) => c() }]);
+    { label: "Close", run: (c) => c() }].filter(Boolean));
   $$(".modal").pop()?.classList.add("wide");
 }
 async function ckAsk(box, run, itemId = "", question = "") {
@@ -2579,16 +2644,16 @@ async function pollCk() {
   }
 }
 setInterval(() => {
-  if (S.view === "perf" && ckPane() && CK.run && CK.run.running) pollCk();
+  if (ckPane() && CK.run && CK.run.running) pollCk();
 }, 1500);
-// ── Benchmarks -> Auto-tune: give a model and what you want; Argos tries settings and saves the best ──────────
+// ── Playground -> Auto-tune: give a model and what you want; Argos tries settings and saves the best ──────────
 const AT = { built: false, opts: null, tunes: [], tune: null, filter: "all", previewing: 0,
   form: { family: "", models: [], base_profile: "", text: "", frames: {}, vision: false, mtp: false, gpus: "any",
     target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "",
     search_runs: 20, final_runs: 3, s_speed: true, s_ck: [], s_adv: false, final_same: true, f_speed: true, f_ck: [], f_adv: false,
     use_assistant: true, unload_engine: true, time_limit_min: "", save: 3 } };
 try { Object.assign(AT.form, JSON.parse(lsGet("argos.autotune.form") || "{}")); } catch (e) { /* defaults */ }
-function atPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "autotune"; }
+function atPane() { return S.view === "playground" && $(".tabs[data-tabs=playground] button.on")?.dataset.pane === "autotune"; }
 const AT_LEVEL = ["", "yes", "more"];
 const atGib = (b) => (b ? `${num(b / 2 ** 30, 1)} GiB` : "");
 function atSaveForm() { lsSet("argos.autotune.form", JSON.stringify(AT.form)); }
@@ -2881,7 +2946,7 @@ async function pollAt() {
   }
 }
 setInterval(() => {
-  if (S.view === "perf" && atPane() && AT.tune && AT.tune.running) pollAt();
+  if (atPane() && AT.tune && AT.tune.running) pollAt();
 }, 2000);
 function renderBench() {
   const r = BN.run;
@@ -4254,6 +4319,7 @@ async function loadGpuBars() {
   gpuBarsBusy = true;
   try { d = await api("GET", "/api/gpu/latest"); } catch (e) { return; } finally { gpuBarsBusy = false; }
   const sensors = d.sensors || {};
+  const names = d.names || {};
   const rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
     .map((g) => { const s = sensors[String(g.gpu)] || {}; return { ...g, power_w: g.power_w ?? s.power_w ?? null, sensors: s }; });
   const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
@@ -4267,15 +4333,24 @@ async function loadGpuBars() {
     const which = temp == null ? "" : temp === s.junction ? "junction" : temp === s.mem ? "memory" : "edge";
     const sensorsText = [["edge", s.edge ?? g.temp_c], ["junction", s.junction], ["memory", s.mem]].filter(([, v]) => v != null)
       .map(([k, v]) => `${k} ${Math.round(v)}°C`).join(" · ");
-    const title = `${g.name || "GPU " + g.gpu} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+    const label = names[String(g.gpu)] || `GPU${g.gpu}`;
+    const title = `${label !== `GPU${g.gpu}` ? label + " · " : ""}GPU${g.gpu} ${g.name || ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
       + (sensorsText ? `\n${sensorsText}` : "") + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "")
-      + (s.source ? `\n(read with ${s.source})` : "");
+      + (s.source ? `\n(read with ${s.source})` : "") + "\nClick the name to rename this card.";
     return h("span", { class: "gpu-bar", title },
-      h("span", { class: "gpu-bar-label" }, `GPU${g.gpu}`),
+      h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(g.gpu, label) }, label),
       h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
       h("span", { class: "gpu-bar-num" }, gb(used)),
       temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}`, title: `${which} ${Math.round(temp)}°C, the hottest sensor` }, `${Math.round(temp)}°`) : null);
   }), ...wattsMeter(rows, d.cpu || {}));
+}
+
+/** Your own name for a card in the header (P4, MI50 A...). Empty goes back to GPU<n>. */
+async function renameGpu(gpu, current) {
+  const name = prompt(`Name for GPU${gpu} (empty: back to GPU${gpu})`, current === `GPU${gpu}` ? "" : current);
+  if (name === null) return;
+  try { await api("PUT", "/api/gpu/names", { names: { [gpu]: name.trim() } }); } catch (e) { alert(e.message || e); return; }
+  loadGpuBars();
 }
 
 /** The header's power counter: every GPU's draw added up, and the CPU's while a model runs on it. */
@@ -5222,7 +5297,7 @@ function actionEl(a) {
   return row;
 }
 
-// "ACTION tune <model> <what for>": open Benchmarks -> Auto-tune with it filled in; the person presses Start.
+// "ACTION tune <model> <what for>": open Playground -> Auto-tune with it filled in; the person presses Start.
 function tuneActionEl(a) {
   const row = h("div", { class: "assistant-action", style: "display:flex;gap:8px;align-items:center;"
     + "margin-top:6px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;" },
@@ -5236,8 +5311,8 @@ async function atOpenWith(modelId, text) {
   if (!g) { toast("That model is not in the models folder any more.", "err"); return; }
   Object.assign(AT.form, { family: g.family, models: [modelId], text: text || "", frames: {}, base_profile: "" });
   atSaveForm();
-  show("perf");
-  $(".tabs[data-tabs=perf] button[data-pane=autotune]").click();
+  show("playground");
+  $(".tabs[data-tabs=playground] button[data-pane=autotune]").click();
   toast("Check the form, then press Start auto-tune.", "ok");
 }
 
@@ -9098,8 +9173,6 @@ function initTabs() {
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
-    else if (bar.dataset.tabs === "perf" && b.dataset.pane === "checklists") loadChecklistsTab();
-    else if (bar.dataset.tabs === "perf" && b.dataset.pane === "autotune") loadAutotuneTab();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
@@ -9109,6 +9182,8 @@ function initTabs() {
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "power") loadPower();
     else if (bar.dataset.tabs === "playground" && b.dataset.pane === "bench") loadBenchTab();
+    else if (bar.dataset.tabs === "playground" && b.dataset.pane === "checklists") loadChecklistsTab();
+    else if (bar.dataset.tabs === "playground" && b.dataset.pane === "autotune") loadAutotuneTab();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "assistant") loadSettingsAssistant();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "security") loadSecurity();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "gateway") loadGateway();

@@ -151,10 +151,12 @@ class Checklist:
     items: int = 0
     tasks: list = field(default_factory=list)
     error: str = ""
+    settings: dict = field(default_factory=dict)
+    rubrics: int = 0
 
     def to_dict(self) -> dict:
         return {"id": self.id, "kind": self.kind, "builtin": self.builtin, "name": self.name, "description": self.description,
-                "items": self.items, "tasks": self.tasks, "error": self.error, "file": os.path.basename(self.path)}
+                "items": self.items, "tasks": self.tasks, "error": self.error, "settings": self.settings, "rubrics": self.rubrics, "file": os.path.basename(self.path)}
 
 
 def _load(path: str, builtin: bool) -> Optional[Checklist]:
@@ -181,6 +183,8 @@ def _load(path: str, builtin: bool) -> Optional[Checklist]:
     try:
         doc = parse_yaml(text)
         cl.name, cl.description, cl.items = doc["name"], str(doc.get("description") or ""), len(doc["items"])
+        cl.settings = {**{"temperature": 0.2, "max_tokens": 1024}, **{k: v for k, v in (doc.get("settings") or {}).items() if k in ("temperature", "top_p", "max_tokens")}}
+        cl.rubrics = sum(1 for it in doc["items"] if it.get("rubric"))
     except ChecklistError as exc:
         cl.error = str(exc)
     return cl
@@ -680,9 +684,10 @@ class Runner:
 
     def get(self, run_id: str) -> Optional[dict]:
         with self._lock:
-            if self._current and self._current.run_id == run_id:
-                return self._current.to_dict()
-        return self.library.load_run(run_id)
+            cur = self._current if self._current and self._current.run_id == run_id else None
+        if cur and cur.state == "running":
+            return cur.to_dict()
+        return self.library.load_run(run_id) or (cur.to_dict() if cur else None)  # the saved copy: grading later changes it
 
     def stop(self, run_id: str) -> bool:
         with self._lock:
@@ -713,7 +718,7 @@ class Runner:
                 raise RuntimeError("a checklist is already running: stop it first, or wait for it")
             run = Run(run_id=f"cl-{int(time.time() * 1000)}-{os.urandom(2).hex()}",
                       checklist={"id": cl.id, "name": cl.name, "kind": cl.kind}, target=target,
-                      sampling=_sampling(doc, overrides) if doc is not None else {k: v for k, v in overrides.items() if v not in (None, "")}, judge=judge or ("assistant" if cl.kind == "yaml" else "the model itself"),
+                      sampling=_sampling(doc, overrides) if doc is not None else {k: v for k, v in overrides.items() if v not in (None, "")}, judge=judge or "self",
                       repeats=max(1, min(int(repeats or 1), 10)), run_code=bool(run_code))
             self._current = run
         work = self._yaml if doc is not None else self._inspect
@@ -758,25 +763,65 @@ class Runner:
                 "completion_tokens": usage.get("completion_tokens") or timings.get("predicted_n"),
                 "tps": timings.get("predicted_per_second")}
 
-    def _grade_rubric(self, run: Run, prompt: str, answer: str, rubric: str) -> tuple[Optional[bool], str]:
+    def _grade_rubric(self, run, prompt: str, answer: str, rubric: str, judge: str = "", target: Optional[dict] = None) -> tuple[Optional[bool], str]:
+        """A rubric graded by the judge: ``self`` = the model being tested, ``assistant`` = the Assistant's model,
+        ``later`` = not now (the test keeps it for Grade), or an engine model by name."""
+        judge = judge or (run.judge if run else "self")
+        t = target or (run.target if run else {})
+        if judge == "later":
+            return None, "waiting to be graded: press Grade on this test (pick any judge, once the GPUs are free)"
         user = f"QUESTION:\n{prompt[-4000:]}\n\nANSWER:\n{answer[-6000:]}\n\nRUBRIC:\n{rubric}"
         try:
-            if run.judge and run.judge != "assistant":
-                data = self.post(run.target["judge_url"].rstrip("/") + "/chat/completions",
-                                 {"model": run.judge, "stream": False, "temperature": 0, "max_tokens": 400,
+            if judge == "assistant":
+                if not self.judge:
+                    return None, "no judge model: set up the Assistant, or pick a judge"
+                verdict = self.judge(RUBRIC_SYSTEM, user)
+            else:
+                own = judge in ("self", "the model itself")
+                url = (t.get("base_url") if own else t.get("judge_url")) or t.get("base_url") or ""
+                data = self.post(url.rstrip("/") + "/chat/completions",
+                                 {"model": t.get("model") if own else judge, "stream": False, "temperature": 0, "max_tokens": 400,
                                   "chat_template_kwargs": {"enable_thinking": False},
                                   "messages": [{"role": "system", "content": RUBRIC_SYSTEM}, {"role": "user", "content": user}]}, 600)
                 text = strip_thinking(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")[0]
                 verdict = _first_json(text)[0]
-            elif self.judge:
-                verdict = self.judge(RUBRIC_SYSTEM, user)
-            else:
-                return None, "no judge model: set up the Assistant, or pick a judge"
         except Exception as exc:  # noqa: BLE001 - the item is ungraded, not failed
             return None, f"the judge could not grade it: {exc}"
         if not isinstance(verdict, dict) or "pass" not in verdict:
             return None, "the judge did not answer with a verdict"
-        return bool(verdict.get("pass")), "judge: " + str(verdict.get("reason") or "").strip()[:300]
+        who = "itself" if judge in ("self", "the model itself") else "the Assistant" if judge == "assistant" else judge
+        return bool(verdict.get("pass")), f"judge ({who}): " + str(verdict.get("reason") or "").strip()[:300]
+
+    def grade(self, run_id: str, judge: str, judge_url: str = "") -> dict:
+        """Grade a finished test's rubric items that are not graded yet (or all of them, again), with any judge:
+        run with "grade later" while the tested model held the GPUs, then grade with a bigger model."""
+        cur = self.current()
+        if cur and cur.run_id == run_id:
+            raise RuntimeError("wait for the test to finish")
+        run = self.library.load_run(run_id)
+        if not run:
+            raise LookupError("no such run")
+        if judge == "later":
+            raise ChecklistError("pick a judge to grade with")
+        target = {**run["target"], "judge_url": judge_url or run["target"].get("judge_url") or ""}
+        graded = 0
+        for it in run.get("items") or []:
+            if not it.get("rubric"):
+                continue
+            ok, why = self._grade_rubric(None, it.get("prompt") or "", it.get("answer") or "", it["rubric"], judge, target)
+            it["checks"] = [c for c in it.get("checks") or [] if c["check"] != "rubric"] + [{"check": "rubric", "passed": ok, "why": why}]
+            vals = [c["passed"] for c in it["checks"] if c["passed"] is not None]
+            it["passed"] = all(vals) if vals else None
+            it["reasons"] = [c["why"] for c in it["checks"] if c["passed"] is False] or [c["why"] for c in it["checks"] if c["passed"] is None]
+            graded += ok is not None
+        items = run.get("items") or []
+        done = [i for i in items if i.get("passed") is not None]
+        passed = sum(1 for i in done if i["passed"])
+        run["score"] = {"passed": passed, "total": len(done), "percent": round(100 * passed / len(done), 1) if done else None}
+        run["judge"] = f"{judge} (graded later)"
+        run["log"] = (run.get("log") or "") + f"graded {graded} rubric item(s) later with {judge}\n"
+        self.library.save_run(run)
+        return run
 
     def _yaml(self, run: Run, doc: dict) -> None:
         items = doc["items"]
@@ -811,6 +856,7 @@ class Runner:
                     row["file"], file_results = grade_file(it["file"], answer, run.run_code)
                     results += file_results
                 if it.get("rubric"):
+                    row["rubric"] = str(it["rubric"])
                     ok, why = self._grade_rubric(run, prompt, answer, str(it["rubric"]))
                     results.append(("rubric", ok, why))
                 if r["finish_reason"] == "length":
@@ -848,10 +894,10 @@ class Runner:
             argv += ["--limit", str(int(args["limit"]))]
         if run.repeats > 1:
             argv += ["--epochs", str(run.repeats)]
-        if run.judge and run.judge not in ("assistant", "the model itself"):
+        if run.judge and run.judge not in ("assistant", "the model itself", "self", "later"):
             argv += ["--model-role", f"grader=openai-api/argos/{run.judge}"]
         # the judge is an engine model; the tested model may be a Playground launch on another port
-        if run.judge not in ("assistant", "the model itself") and run.target.get("judge_url") and run.target["judge_url"] != run.target["base_url"]:
+        if run.judge not in ("assistant", "the model itself", "self", "later") and run.target.get("judge_url") and run.target["judge_url"] != run.target["base_url"]:
             argv[argv.index("--model-role") + 1] = "grader=" + json.dumps({"model": f"openai-api/argos/{run.judge}", "base_url": run.target["judge_url"]})
         env = {**os.environ, "ARGOS_API_KEY": os.environ.get("ARGOS_CHECKLIST_KEY") or "argos",
                "ARGOS_BASE_URL": run.target["base_url"], "INSPECT_LOG_DIR": logdir}

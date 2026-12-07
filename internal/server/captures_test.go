@@ -76,4 +76,7 @@ func TestServer_CaptureFieldsFor(t *testing.T) {
 	if got := captureFieldsFor("/v1/audio/speech"); got != captureReqAll|captureRespHeaders {
 		t.Fatalf("/v1/audio/speech = %b", got)
 	}
+	if got := captureFieldsFor("/v1/embeddings"); got&captureRespBody != 0 || got&captureReqBody == 0 {
+		t.Fatalf("/v1/embeddings = %b: keep the input, drop the vectors", got)
+	}
 }

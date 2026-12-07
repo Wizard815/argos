@@ -113,3 +113,10 @@ def test_LoopGuard_leaves_argos_own_temperature_sweep_alone():
              "input_tokens": 70, "output_tokens": 512, "ts": 1000 + i} for i in range(40)]
     assert find_loops(rows, repeats=25, now=1040) == []
     assert find_loops([{**r, "client": "codex"} for r in rows], repeats=25, now=1040), "the same from an app is a loop"
+
+
+def test_LoopGuard_skips_requests_that_turned_it_off():
+    """A benchmark sends X-Argos-Loop-Guard: off; the engine records loop_guard=off and it is never a loop."""
+    rows = [{**r, "loop_guard": "off"} for r in _rows(40)]
+    assert loop_guard.find_loops(rows, repeats=25) == []
+    assert len(loop_guard.find_loops(_rows(40), repeats=25)) == 1   # the same without it is one

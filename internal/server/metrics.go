@@ -202,6 +202,12 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		}
 		tm.Metadata["client"] = app
 	}
+	if loopGuardOff(r) { // a benchmark or load test: the builder leaves it out of loop finding
+		if tm.Metadata == nil {
+			tm.Metadata = make(map[string]string)
+		}
+		tm.Metadata["loop_guard"] = "off"
+	}
 
 	queueAndEmit := func() {
 		stored, ok := mp.queueMetrics(tm)

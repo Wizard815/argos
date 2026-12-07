@@ -1,4 +1,4 @@
-"""Benchmarks -> Checklists: checks, YAML checklists, runs graded with reasons, Inspect AI logs, the Assistant."""
+"""Playground -> Checklists: checks, YAML checklists, runs graded with reasons, Inspect AI logs, the Assistant."""
 import json
 import os
 import shutil
@@ -193,7 +193,8 @@ def test_Checklist_a_run_grades_every_item_with_why(tmp_path, fake_model):
     judged = []
     runner = Runner(lib, judge=lambda s, u: judged.append(u) or {"pass": False, "reason": "it made up a breakfast"})
     base = f"http://127.0.0.1:{fake_model.server_address[1]}/v1"
-    run = runner.start(cl, {"model": "fake-model", "base_url": base, "label": "fake", "command": "llama-server -m x"}, {"temperature": 0.9})
+    run = runner.start(cl, {"model": "fake-model", "base_url": base, "label": "fake", "command": "llama-server -m x"}, {"temperature": 0.9},
+                       judge="assistant")
     r = _wait(lambda: runner.get(run.run_id))
     assert r["state"] == "done", r["log"]
     items = {i["id"]: i for i in r["items"]}
@@ -202,7 +203,7 @@ def test_Checklist_a_run_grades_every_item_with_why(tmp_path, fake_model):
     assert items["weather"]["passed"] and fake_model.seen[2]["tools"]
     assert not items["story"]["passed"] and any("repeats itself" in x for x in items["story"]["reasons"])
     assert any("cut off at max_tokens (64)" in x for x in items["story"]["reasons"])
-    assert not items["breakfast"]["passed"] and items["breakfast"]["reasons"] == ["judge: it made up a breakfast"]
+    assert not items["breakfast"]["passed"] and items["breakfast"]["reasons"] == ["judge (the Assistant): it made up a breakfast"]
     assert judged and "Says it cannot know." in judged[0]
     assert r["score"] == {"passed": 3, "total": 5, "percent": 60.0}
     assert fake_model.seen[0]["temperature"] == 0.9 and fake_model.seen[0]["max_tokens"] == 64, "override wins, checklist fills the rest"
@@ -255,7 +256,7 @@ def test_Checklist_api_import_run_and_ask(app, client, fake_model, monkeypatch):
     cid = client.post("/api/checklists", json={"filename": "mini.yaml", "text": YAML}).get_json()["checklist"]["id"]
     assert "vault code" in client.get(f"/api/checklists/{cid}/source").get_json()["source"]
     app.extensions["pb"].checklists.judge = lambda s, u: {"pass": True, "reason": "fine"}
-    j = client.post("/api/checklists/run", json={"checklist_id": cid, "model": "fake-model", "temperature": "0.5"}).get_json()
+    j = client.post("/api/checklists/run", json={"checklist_id": cid, "model": "fake-model", "temperature": "0.5", "judge": "assistant"}).get_json()
     rid = j["run"]["run_id"]
     r = _wait(lambda: client.get(f"/api/checklists/runs/{rid}").get_json()["run"])
     assert r["target"]["command"] == "llama-server -m /m/fake.gguf -ctk q4_0 --temp 0.7", "tied to how the model was launched"
@@ -375,3 +376,25 @@ def test_Checklists_finished_runs_become_memory_records(tmp_path):
     assert len(recs) == 1 and recs[0][:2] == ("checklist", "cl-1-abcd")
     text = recs[0][3]
     assert "Tool calling on gemma-4" in text and "1/2 passed" in text and "math: no 42 in the answer" in text
+
+
+def test_Checklist_judges_itself_by_default_or_grades_later(app, client, fake_model):
+    url = f"http://127.0.0.1:{fake_model.server_address[1]}"
+    client.put("/api/settings/integrations", json={"engine_url": url})
+    cid = client.post("/api/checklists", json={"filename": "r.yaml", "text": "settings: {max_tokens: 300}\nitems: [{id: b, prompt: 'What did I have for breakfast?', rubric: Says it cannot know.}]"}).get_json()["checklist"]["id"]
+    listed = next(c for c in client.get("/api/checklists").get_json()["checklists"] if c["id"] == cid)
+    assert listed["settings"]["max_tokens"] == 300 and listed["rubrics"] == 1, "the form shows the checklist's own defaults"
+    rid = client.post("/api/checklists/run", json={"checklist_id": cid, "model": "fake-model"}).get_json()["run"]["run_id"]
+    r = _wait(lambda: client.get(f"/api/checklists/runs/{rid}").get_json()["run"])
+    assert r["judge"] == "self" and r["items"][0]["reasons"] == ["judge (itself): it made up a breakfast"]
+    graders = [b for b in fake_model.seen if "grade one answer" in json.dumps(b)]
+    assert graders and graders[0]["model"] == "fake-model", "graded by the model being tested"
+    rid = client.post("/api/checklists/run", json={"checklist_id": cid, "model": "fake-model", "judge": "later"}).get_json()["run"]["run_id"]
+    r = _wait(lambda: client.get(f"/api/checklists/runs/{rid}").get_json()["run"])
+    assert r["items"][0]["passed"] is None and "press Grade" in r["items"][0]["reasons"][0] and r["score"]["total"] == 0
+    app.extensions["pb"].checklists.judge = lambda s, u: {"pass": True, "reason": "says it cannot know"}
+    g = client.post(f"/api/checklists/runs/{rid}/grade", json={"judge": "assistant"}).get_json()["run"]
+    assert g["items"][0]["passed"] is True and g["score"] == {"passed": 1, "total": 1, "percent": 100.0}
+    assert g["judge"] == "assistant (graded later)" and client.get(f"/api/checklists/runs/{rid}").get_json()["run"]["score"]["passed"] == 1
+    assert client.post(f"/api/checklists/runs/{rid}/grade", json={}).status_code == 400
+    assert client.post("/api/checklists/runs/cl-1-abcd/grade", json={"judge": "self"}).status_code == 404

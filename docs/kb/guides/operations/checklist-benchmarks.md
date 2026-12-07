@@ -13,7 +13,7 @@ Speed tests tell you how fast a model is. A checklist tells you whether it
 still gets things right with these settings. Use it after you change a
 quant, the KV cache type, MoE offload, the context size or the temperature.
 
-Open **Benchmarks -> Checklists**, pick a checklist and a model, and press
+Open **Playground -> Checklists**, pick a checklist and a model, and press
 **Run checklist**. Every item comes back **pass** or **fail** with the reason
 ("missing “391”", "cut off at max_tokens (64)", "repeats itself"). Each run
 keeps the model's launch command, its profile and the sampling used, so
@@ -78,9 +78,23 @@ optional `keys`), `tool_call` (`name`, optional `args`) and `no_loops`. A
 Text checks ignore case. `<think>` blocks are taken out of the answer before
 checking. An answer cut off at `max_tokens` always fails, with that reason.
 
-A `rubric` is graded by a judge model: the Assistant's model by default, or
-any engine model picked as **Judge**. With no judge set up, rubric items show
-**not graded** instead of failing. Every item needs checks, a rubric, or both.
+A `rubric` is graded by a judge model, picked as **Judge**:
+
+- **the model being tested** (default): nothing else has to fit in VRAM, but
+  a model tends to pass its own mistakes.
+- **grade later**: rubric items wait. When the test is done (and the tested
+  model unloaded, if the judge needs its VRAM), press **Grade** on the test
+  and pick any judge. Grade can also re-grade a test with a different judge.
+- **the Assistant's model**, or any other engine model: fairer, but it loads
+  next to the tested model.
+
+A judge that cannot answer leaves the item **not graded** instead of failing
+it. Every item needs checks, a rubric, or both. Most checks are exact rules
+that need no judge at all.
+
+**Temperature** and **top_p** are sliders; tick **use the checklist's** to
+keep the checklist's own. **Max tokens** shows the checklist's value: it is
+the longest one answer may be, thinking included.
 
 ## Files the model writes
 

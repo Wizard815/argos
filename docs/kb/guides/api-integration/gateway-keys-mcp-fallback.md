@@ -41,6 +41,20 @@ A key can stand for several apps, named for the group ("litellm",
 seen through it, with their requests and tokens. The loop guard stops only
 the app that loops, and each app takes its turn in a busy model's line.
 
+A benchmark or load test repeats one request on purpose, which is what the
+loop guard looks for. Send `X-Argos-Loop-Guard: off` (or `0`, `false`, `no`)
+with those requests: they are never refused by the loop guard and never
+counted toward a loop (Argos's own temperature sweep is left out the same
+way). An agent stuck repeating a tool call does not send it, so the guard
+still catches those. From Python:
+
+```python
+requests.post(url, json=body, headers={"Authorization": f"Bearer {key}",
+                                        "X-Argos-Loop-Guard": "off"})
+# openai SDK
+client.chat.completions.create(..., extra_headers={"X-Argos-Loop-Guard": "off"})
+```
+
 An app is known by, first found: an `X-Argos-App` header; its LiteLLM key's
 alias (or team alias); an `X-Title` header; its User-Agent without the
 version. Behind LiteLLM the User-Agent is LiteLLM's own, the same for every

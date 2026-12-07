@@ -1,4 +1,4 @@
-"""Benchmarks -> Auto-tune: give a model and what you want from it; Argos launches it many ways, tests each one,
+"""Playground -> Auto-tune: give a model and what you want from it; Argos launches it many ways, tests each one,
 and saves the best as profiles named after what you asked for.
 
 A tune has three stages:

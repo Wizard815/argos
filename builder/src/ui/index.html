@@ -178,10 +178,10 @@
     <!-- PLAYGROUND -->
     <section class="view" id="view-playground">
       <div class="view-head">
-        <div><h1>Playground</h1><p class="sub">Launch, wait for the server, benchmark. Results are saved under Benchmarks.</p></div>
+        <div><h1>Playground</h1><p class="sub">Launch, wait for the server, benchmark. Speed results are saved under Benchmarks; Checklists grade whether the answers are right.</p></div>
       </div>
       <div class="tabs" data-tabs="playground">
-        <button data-pane="server" class="on">Server</button><button data-pane="bench">llama-bench</button>
+        <button data-pane="server" class="on">Server</button><button data-pane="bench">llama-bench</button><button data-pane="checklists">Checklists</button><button data-pane="autotune">Auto-tune</button>
       </div>
       <div class="pane on" data-pane="server">
       <div class="grid2">
@@ -287,27 +287,6 @@
           </div>
         </div>
       </div>
-    </section>
-
-    <!-- PERF -->
-    <section class="view" id="view-perf">
-      <div class="view-head">
-        <div><h1>Benchmarks</h1><p class="sub"><b>Speed</b>: every speed test you ran or recorded, so you never re-test what already worked. <b>Checklists</b>: does the model get things right with these settings, graded item by item. <b>Auto-tune</b>: tell it what you want, and it tries the settings for you and saves the best as profiles.</p></div>
-      </div>
-      <div class="tabs" data-tabs="perf">
-        <button data-pane="speed" class="on">Speed</button><button data-pane="checklists">Checklists</button><button data-pane="autotune">Auto-tune</button>
-      </div>
-      <div class="pane on" data-pane="speed">
-      <div class="row" style="margin-bottom:10px">
-        <p class="hint" style="margin:0;flex:1"><b>Prefill</b> is how fast the model reads your prompt, <b>decode</b> is how fast it writes the answer (tokens per second). The bar compares each row with the fastest decode in that table.</p>
-        <select id="fModel" style="width:auto; max-width:240px" aria-label="Model"></select>
-        <input type="search" id="fSearch" placeholder="Filter…" style="width:160px" aria-label="Filter benchmarks">
-        <button class="btn" id="fCsv"><i data-icon="download"></i>CSV</button>
-      </div>
-      <div class="card"><div class="card-head"><h2>Best per model</h2><span class="spacer"></span><span class="hint">each model's fastest run that worked</span></div><div class="table-wrap"><table id="fBest" class="dense"></table></div></div>
-      <div class="card"><div class="card-head"><h2>From your requests</h2><span class="spacer"></span><span class="hint">what each model really did for your apps in the last 7 days, not a test</span></div><div class="table-wrap"><table id="fLive" class="dense"></table></div></div>
-      <div class="card"><div class="card-head" id="fRunsHead"></div><div class="table-wrap"><table id="fTable" class="dense"></table></div></div>
-      </div>
       <div class="pane" data-pane="autotune">
         <div class="grid2">
           <div>
@@ -353,6 +332,7 @@
         </div>
       </div>
       <div class="pane" data-pane="checklists">
+        <p class="hint" style="margin-top:0">Does the model get things right with these settings? Prompts with checks, graded item by item, with the reasons, the launch command and the model's thinking kept for every test.</p>
         <div class="grid2">
           <div>
             <div class="card">
@@ -396,6 +376,22 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- PERF -->
+    <section class="view" id="view-perf">
+      <div class="view-head">
+        <div><h1>Benchmarks</h1><p class="sub">Every speed test you ran or recorded, so you never re-test what already worked. Whether a model gets things right: <b>Playground → Checklists</b>.</p></div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <p class="hint" style="margin:0;flex:1"><b>Prefill</b> is how fast the model reads your prompt, <b>decode</b> is how fast it writes the answer (tokens per second). The bar compares each row with the fastest decode in that table.</p>
+        <select id="fModel" style="width:auto; max-width:240px" aria-label="Model"></select>
+        <input type="search" id="fSearch" placeholder="Filter…" style="width:160px" aria-label="Filter benchmarks">
+        <button class="btn" id="fCsv"><i data-icon="download"></i>CSV</button>
+      </div>
+      <div class="card"><div class="card-head"><h2>Best per model</h2><span class="spacer"></span><span class="hint">each model's fastest run that worked</span></div><div class="table-wrap"><table id="fBest" class="dense"></table></div></div>
+      <div class="card"><div class="card-head"><h2>From your requests</h2><span class="spacer"></span><span class="hint">what each model really did for your apps in the last 7 days, not a test</span></div><div class="table-wrap"><table id="fLive" class="dense"></table></div></div>
+      <div class="card"><div class="card-head" id="fRunsHead"></div><div class="table-wrap"><table id="fTable" class="dense"></table></div></div>
     </section>
 
     <!-- MODELS -->

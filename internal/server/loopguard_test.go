@@ -137,3 +137,36 @@ func TestLoopGuard_AppLabel(t *testing.T) {
 		t.Errorf("a cut never splits a character: %q", got)
 	}
 }
+
+// A caller that sends X-Argos-Loop-Guard: off (a benchmark, a load test) is
+// never refused, even with a block on its address and model.
+func TestLoopGuard_OffHeaderIsNotRefused(t *testing.T) {
+	s := newTestServer(newStubRouter([]string{"m1"}, ""))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/guard",
+		strings.NewReader(`{"src":"192.168.20.7","model":"m1","reason":"bench"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("block: %d %s", w.Code, w.Body.String())
+	}
+	send := func(h string) int {
+		w := httptest.NewRecorder()
+		r := chatRequest("m1")
+		r.Header.Set("X-Forwarded-For", "192.168.20.7")
+		if h != "" {
+			r.Header.Set("X-Argos-Loop-Guard", h)
+		}
+		s.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := send(""); c != http.StatusTooManyRequests {
+		t.Fatalf("without the header: want 429, got %d", c)
+	}
+	for _, h := range []string{"off", "OFF", "0", "false", "no"} {
+		if c := send(h); c == http.StatusTooManyRequests {
+			t.Fatalf("X-Argos-Loop-Guard: %s was refused", h)
+		}
+	}
+	if c := send("on"); c != http.StatusTooManyRequests {
+		t.Fatalf("X-Argos-Loop-Guard: on: want 429, got %d", c)
+	}
+}

@@ -1,4 +1,4 @@
-"""Benchmarks -> Auto-tune: the form's choices, starting and watching a tune, and saving a run as a profile."""
+"""Playground -> Auto-tune: the form's choices, starting and watching a tune, and saving a run as a profile."""
 from __future__ import annotations
 
 import re
@@ -66,7 +66,7 @@ def make_rig(c) -> Rig:
         cl = c.checklists.library.get(cid)
         if not cl:
             raise LookupError(f"no checklist {cid}")
-        run = c.checklists.start(cl, target, {}, judge="tune", repeats=1)
+        run = c.checklists.start(cl, target, {}, judge="self", repeats=1)
         t0 = time.time()
         while run.state == "running":
             if stop.is_set() or time.time() - t0 > timeout:

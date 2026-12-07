@@ -9,7 +9,7 @@ updated: 2026-12-07
 
 # Auto-tune
 
-Open **Benchmarks -> Auto-tune**. Only the model is needed; everything else
+Open **Playground -> Auto-tune**. Only the model is needed; everything else
 is optional.
 
 - **Model and quants.** Pick the model, then one or more of its quants. Each

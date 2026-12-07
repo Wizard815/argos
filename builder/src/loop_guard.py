@@ -7,6 +7,9 @@ long: answers change size. So ``repeats`` requests from one client to one model 
 of the same answer size, and read about the same (within a quarter), is called a loop. A few other requests in
 between (another chat of the same client on the model's other slot) do not end the run. Embeddings are left out
 (the same text embedded again is normal), and so are requests that wrote nothing.
+
+A benchmark or load test repeats one request on purpose: it sends ``X-Argos-Loop-Guard: off`` and its requests
+are neither refused by the engine nor counted here.
 """
 from __future__ import annotations
 
@@ -33,8 +36,8 @@ def find_loops(rows: list[dict], repeats: int = 25, tolerance: int = 3, now: Opt
     for r in rows:
         if not r.get("src") or not r.get("model") or "embedding" in (r.get("path") or ""):
             continue
-        if (r.get("client") or "").endswith(OWN_APPS):
-            continue
+        if (r.get("client") or "").endswith(OWN_APPS) or r.get("loop_guard") == "off":
+            continue  # Argos's own measuring, or a caller that said X-Argos-Loop-Guard: off (a benchmark)
         groups.setdefault((r["src"], r.get("client") or "", r["model"]), []).append(r)
     out = []
     newest = now if now is not None else max((r.get("ts") or 0 for r in rows), default=0)

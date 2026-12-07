@@ -220,3 +220,33 @@ launches alike. On the server's card, **Forget host key** removes the saved key 
 To stop it coming back, keep the container's host keys on a volume, e.g. `- ./llama-ssh-keys:/etc/ssh/keys` with
 sshd's `HostKey` lines pointing there (or mount the whole `/etc/ssh`). A key that changes when nothing was recreated
 can mean something else is answering at that address: check before you forget it.
+
+## Runners on another server (Servers -> Local -> Run on)
+
+whisper.cpp and stable-diffusion.cpp can run in their own container instead of inside Argos. Add that container on
+this page first (a key, and **Check** says connected). Then on the runner's card set **Run on** to that server and, if
+the program is not on that server's `PATH`, give its name or path (`whisper-server` and `sd-server` by default). Argos
+starts it there over SSH on demand and stops it when idle, the same way it starts `llama-server`, and forwards the port
+back, so clients still use the usual `/v1/audio/transcriptions` and `/v1/images/generations`.
+
+- Install and Reinstall are hidden: the program already lives on that server.
+- The models folder must be mounted there at the same path as in Argos (`/app/models`), because model paths are passed
+  through unchanged.
+- Set **device** to what that server has (ROCm for a GPU build), so the VRAM estimate and the `-ng` (no GPU) flag are
+  right.
+- The runner gives `whisper-1` to one of its own models. A hand-written model that also has that alias stops the
+  config from loading: keep the alias in one place.
+
+Kokoro has no **Run on** server. Point it at a Kokoro that is already running (**Run on: a URL**), or write the model
+by hand with the direct form of `remote-llama`, which takes the host and the program instead of a backend name:
+
+```yaml
+kokoro:
+  cmd: /app/bin/remote-llama root@kokoro-tts kokoro-server --host 127.0.0.1 --port ${PORT}
+  useModelName: kokoro          # Kokoro only accepts its own model names
+  checkEndpoint: /health
+  aliases: [tts-1]
+```
+
+`kokoro-server` there is a small script that sets Kokoro's environment and runs its uvicorn app with the given
+arguments.
