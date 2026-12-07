@@ -6,7 +6,7 @@ import time
 from flask import Blueprint, request
 
 from ..gpu_pick import note_cards
-from ..web import ctx, err, ok
+from ..web import body, ctx, err, ok
 
 bp = Blueprint("logs", __name__)
 
@@ -76,9 +76,37 @@ def gpu_latest():
         sensors = {str(k): v for k, v in gpu_sensors().items()}
     except Exception:  # noqa: BLE001 - the header shows the stored temperature then
         sensors = {}
-    return ok(latest=latest, sensors=sensors,
+    return ok(latest=latest, sensors=sensors, names=gpu_names(c),
               cpu={"power_w": cpu.get("power_w") if fresh else None, "util": cpu.get("util") if fresh else None,
                    "models": list(c.schedule_state.get("cpu_models") or [])})
+
+
+GPU_NAMES_KEY = "_gpu_names"  # {"<gpu number>": "the name you gave it"}: the header shows it instead of GPU<n>
+
+
+def gpu_names(c) -> dict:
+    names = c.store.get_settings().get(GPU_NAMES_KEY) or {}
+    return {str(k): str(v) for k, v in names.items() if str(v).strip()} if isinstance(names, dict) else {}
+
+
+@bp.put("/api/gpu/names")
+def gpu_names_set():
+    """Your own names for the cards: {"names": {"0": "MI50 A", "2": "P4"}}. An empty name goes back to GPU<n>."""
+    c, d = ctx(), body()
+    given = d.get("names")
+    if not isinstance(given, dict):
+        return err('send {"names": {"<gpu number>": "<name>"}}')
+    names = gpu_names(c)
+    for k, v in given.items():
+        if not str(k).isdigit():
+            return err(f"{k!r} is not a GPU number")
+        v = str(v or "").strip()[:24]
+        if v:
+            names[str(int(k))] = v
+        else:
+            names.pop(str(int(k)), None)
+    c.store.set_setting(GPU_NAMES_KEY, names)
+    return ok(names=names)
 
 
 @bp.get("/api/debug/threads")

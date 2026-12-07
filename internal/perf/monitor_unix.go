@@ -33,27 +33,37 @@ func getGpuStats(ctx context.Context, every time.Duration, logger *logmon.Monito
 		logger.Debugf("LACT: %s", err.Error())
 	}
 
-	if ch, err := tryNvidiaSmi(ctx, every, logger); err == nil {
-		logger.Info("using nvidia-smi for GPU monitoring")
-		return ch, nil
-	} else {
-		logger.Debugf("nvidia-smi: %s", err.Error())
+	// NVIDIA and AMD are read side by side: a machine can have both (MI50s next to a Tesla P4), and the
+	// first tool found used to hide the other vendor's cards. See mergeGpuStreams.
+	nvCh, nvErr := tryNvidiaSmi(ctx, every, logger)
+	if nvErr != nil {
+		logger.Debugf("nvidia-smi: %s", nvErr.Error())
 	}
 
+	var amdCh chan []GpuStat
+	amdTool := ""
 	if ch, err := tryRocmSmi(ctx, every, logger); err == nil {
-		logger.Info("using rocm-smi for GPU monitoring")
-		return ch, nil
+		amdCh, amdTool = ch, "rocm-smi"
 	} else {
 		logger.Debugf("rocm-smi: %s", err.Error())
+		if ch, err := trySysfs(ctx, every, logger); err == nil {
+			amdCh, amdTool = ch, "sysfs"
+		} else {
+			logger.Debugf("sysfs: %s", err.Error())
+		}
 	}
 
-	if ch, err := trySysfs(ctx, every, logger); err == nil {
-		logger.Info("using sysfs for GPU monitoring")
-		return ch, nil
-	} else {
-		logger.Debugf("sysfs: %s", err.Error())
+	switch {
+	case nvCh != nil && amdCh != nil:
+		logger.Infof("using nvidia-smi and %s for GPU monitoring (NVIDIA cards numbered after the AMD ones)", amdTool)
+		return mergeGpuStreams(ctx, amdCh, nvCh, len(readSysfsAt(sysfsDRM))), nil
+	case nvCh != nil:
+		logger.Info("using nvidia-smi for GPU monitoring")
+		return nvCh, nil
+	case amdCh != nil:
+		logger.Infof("using %s for GPU monitoring", amdTool)
+		return amdCh, nil
 	}
-
 	return nil, ErrNoGpuTool
 }
 

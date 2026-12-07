@@ -190,6 +190,30 @@ def read_nvidia_smi() -> list[dict]:
     return parse_nvidia_csv(res.stdout)
 
 
+def combine_vendors(amd: list[dict], nvidia: list[dict]) -> list[dict]:
+    """AMD and NVIDIA cards in one list, the way the engine numbers them: AMD keep their own numbers (they match
+    HIP_VISIBLE_DEVICES and the sensors), NVIDIA cards come after them. Either list alone is returned as it is."""
+    if not amd or not nvidia:
+        return amd or nvidia
+    offset = max(int(r.get("gpu") or 0) for r in amd) + 1
+    return amd + [{**r, "gpu": offset + int(r.get("gpu") or 0)} for r in nvidia]
+
+
+def read_local_gpus() -> list[dict]:
+    """Every card this app can read itself: AMD from sysfs, NVIDIA from nvidia-smi, both when the machine has both."""
+    amd: list[dict] = []
+    nvidia: list[dict] = []
+    errors = []
+    for reader, into in ((read_amd_sysfs, amd), (read_nvidia_smi, nvidia)):
+        try:
+            into.extend(reader() or [])
+        except Exception as exc:  # noqa: BLE001 - the other vendor still counts
+            errors.append(str(exc))
+    if not amd and not nvidia and errors:
+        raise RuntimeError("; ".join(errors))
+    return combine_vendors(amd, nvidia)
+
+
 def _get_json(url: str, timeout: float = 5):
     with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310
         return json.loads(r.read().decode("utf-8"))
@@ -431,7 +455,7 @@ class Collector:
                 return rows
             readers.append(("engine", engine_reader))
         if source in ("auto", "local"):
-            readers += [("sysfs", read_amd_sysfs), ("nvidia-smi", read_nvidia_smi)]
+            readers.append(("sysfs + nvidia-smi", read_local_gpus))
         errors = []
         for name, reader in readers:
             try:
@@ -515,5 +539,5 @@ class Collector:
             self.on_event("telemetry", message, level="warn")
 
 
-__all__ = ["Collector", "read_amd_sysfs", "read_nvidia_smi", "parse_nvidia_csv", "read_engine",
+__all__ = ["Collector", "read_amd_sysfs", "read_nvidia_smi", "parse_nvidia_csv", "read_engine", "combine_vendors", "read_local_gpus",
            "fetch_activity"]
