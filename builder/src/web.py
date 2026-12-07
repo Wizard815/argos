@@ -41,6 +41,7 @@ class Ctx:
     runners: Any = None
     benches: Any = None  # llama-bench runs from the Playground
     checklists: Any = None  # graded checklist runs (checklists.Runner)
+    autotune: Any = None  # Benchmarks -> Auto-tune (autotune.Tuner)
     others_monitor: Any = None
     mcp: Any = None  # the MCP gateway (mcp_gateway.Gateway)  # VRAM of the runners outside Argos (others_vram.Monitor)
     export_state: dict = field(default_factory=dict)

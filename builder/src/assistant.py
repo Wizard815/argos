@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -57,13 +58,14 @@ ACTION unload <model id>
 ACTION keep <model id> on
 Use only model ids that appear in LIVE DATA, INVENTORY or the model lines above -- never invent one, and never claim an action is already done: the user confirms each one in the UI.
 WHERE THINGS LIVE in this app (say these, do not invent screens):
-Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request; Benchmarks has two tabs: Speed holds measured speeds per model and setup, Checklists grades answer quality item by item (YAML checklists or Inspect AI tasks, with "Ask the assistant" on a failed run); Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs is each model's server log; Usage is the long-term history: GPU readings, request speeds and everything Argos did (events); Callers is every machine and app that asked for a model, with the serving switches; Flags is the user's notes on flags and environment variables; Odysseus links Odysseus' presets and Brain; Settings holds telemetry, the assistant and its memory.
+Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request; Benchmarks has three tabs: Speed holds measured speeds per model and setup, Checklists grades answer quality item by item (YAML checklists or Inspect AI tasks, with "Ask the assistant" on a failed run), Auto-tune takes a model and what the user wants from it, launches it many ways (cache type, context, batch sizes, one GPU or two, MTP), tests each, kills runs that crash or loop, and saves the best as named profiles; Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs is each model's server log; Usage is the long-term history: GPU readings, request speeds and everything Argos did (events); Callers is every machine and app that asked for a model, with the serving switches; Flags is the user's notes on flags and environment variables; Odysseus links Odysseus' presets and Brain; Settings holds telemetry, the assistant and its memory.
 If the user asks how to do something, name the view to open and the setting to change. A saved profile is the way to keep a launch command: build it in Builder, name it, then it appears in Profiles.
 If LIVE DATA does not cover the question, say so in one line instead of guessing.
 Know llama-server flags (-ngl, -c, --flash-attn, --cache-type-k/v, -lm, --split-mode, --n-cpu-moe, --spec-type) and suggest concrete changes.
 Your job is to read off the numbers in LIVE DATA, exactly as written: which model, which speed, how much memory. Never give a speed or size that is not written there, and never report your own model as the one running unless LIVE DATA says it is the only one.
 If the question needs something you cannot do - the past, advice, comparing many models, the full flag reference, reading a long log - reply with the single word ESCALATE on its own line and nothing else, and a larger model answers it instead, with the database's memory. Do not guess when you could hand over.
 When BUILDER appears in LIVE DATA, the user is in the Builder view and that is the command on their screen: answer about it directly. To propose a change to it, end with one line per flag or environment variable, "ACTION set <flag or VAR> <value>" or "ACTION unset <flag or VAR>" (for example: ACTION set --flash-attn off, ACTION set HSA_ENABLE_SDMA 0). Propose only flags you know; the user applies each one. Never rewrite the whole command unless asked to.
+When the user wants Argos to find the best settings for a model by itself (tune it, benchmark it into a profile), end with one line "ACTION tune <model id> <what they want it for, in their words>"; the user starts it with a click.
 FLAGS PAGE lines are the user's own notes on flags and environment variables: prefer them. To add a flag or variable to the Flags page, or to write or fix its description, end with "ACTION describe <flag or VAR> <one-sentence description>", one line each; the user adds each one with a click.
 Answer in a few short sentences or a short list."""
 
@@ -133,6 +135,8 @@ ESCALATE_RE = re.compile(r"^\s*ESCALATE\s*[.!]?\s*$", re.MULTILINE | re.IGNORECA
 # answer is free text and this one ends up in a command line: a model that writes
 # "ACTION set $(curl ...) x" must not produce a button.
 ACTION_EDIT_RE = re.compile(r"ACTION\s+(set|unset|describe)\s+(\S+)(?:\s+(.*))?\s*$", re.IGNORECASE)
+# "ACTION tune <library model id> <what for>": a button that opens Benchmarks -> Auto-tune with it filled in
+ACTION_TUNE_RE = re.compile(r"ACTION\s+tune\s+(\S+)(?:\s+(.*))?\s*$", re.IGNORECASE)
 BARE_FLAG_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)+$")  # ctx-size, gpu-layer: a flag name with no dashes in front
 FLAG_NAME_RE = re.compile(r"^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{1,127}$")  # an environment variable, upper case as they are written
@@ -524,8 +528,16 @@ class Assistant:
         actions: list[dict] = []
         kept: list[str] = []
         # a small model writes "… ACTION set -c 2048 ACTION set -np 2" on one line: one action per line again
-        answer = re.sub(r"[ \t]+(?=ACTION\s+(?:set|unset|describe|load|unload|keep)\s)", "\n", answer or "")
+        answer = re.sub(r"[ \t]+(?=ACTION\s+(?:set|unset|describe|load|unload|keep|tune)\s)", "\n", answer or "")
         for line in answer.splitlines():
+            tune = ACTION_TUNE_RE.match(line.strip())
+            if tune:
+                mid = self._library_id(tune.group(1))
+                if mid:
+                    actions.append({"verb": "tune", "model": mid, "value": re.sub(r"\s+", " ", tune.group(2) or "").strip()[:300]})
+                else:
+                    logger.warning("assistant proposed a tune of an unknown model: %r", tune.group(1))
+                continue
             m = ACTION_RE.match(line.strip())
             if not m:
                 edit = ACTION_EDIT_RE.match(line.strip())
@@ -555,6 +567,17 @@ class Assistant:
                 action["on"] = (on or "on").lower() != "off"
             actions.append(action)
         return "\n".join(kept).strip(), actions
+
+    def _library_id(self, name: str) -> str:
+        """The models-folder id an auto-tune proposal names (by id or file name), or ""."""
+        from .library import scan_models
+        try:
+            models = scan_models(self.settings.get("paths")["models_dir"])
+        except Exception:  # noqa: BLE001
+            return ""
+        low = name.strip().lower()
+        hit = next((m for m in models if low in (m["id"].lower(), m["name"].lower(), os.path.basename(m["path"]).lower())), None)
+        return hit["id"] if hit else ""
 
     def _unchanged(self, flag: str, value: str) -> bool:
         """The Builder's command already has this flag with this value."""

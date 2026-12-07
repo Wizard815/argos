@@ -106,6 +106,7 @@ def _env_config() -> dict:
         "DB": env("ARGOS_DB") or env("PROFILEBUILDER_DB", os.path.join(ROOT, "data.db")),
         "RUNS_DIR": env("ARGOS_RUNS_DIR") or env("PROFILEBUILDER_RUNS_DIR", os.path.join(ROOT, "runs")),
         "CHECKLISTS_DIR": env("ARGOS_CHECKLISTS_DIR", ""),  # default: "checklists" beside the runs folder
+        "AUTOTUNE_DIR": env("ARGOS_AUTOTUNE_DIR", ""),  # default: "autotune" beside the runs folder
         "MODELS_DIR": env("MODELS_DIR", ""),
         "ENGINE_URL": env("ARGOS_ENGINE_URL", ""),
         "HF_ENDPOINT": env("HF_ENDPOINT", ""),
@@ -408,6 +409,17 @@ def create_app(config: dict | None = None) -> Flask:
         cl_library, judge=lambda system, user: app.extensions["pb"].assistant.ask_json(system, user, 400),
         on_done=checklist_done)
     memory.extra_sources.append(checklists_mod.memory_source(cl_library))  # graded runs, searchable by the assistant
+    from .autotune import Tuner
+    from .routes.autotune import make_rig
+
+    def tune_done(tune):
+        event("bench", f"auto-tune {tune.title()}: {tune.state}"
+              + (f", saved {', '.join(p['name'] for p in tune.profiles)}" if tune.profiles else "")
+              + (f" ({tune.error})" if tune.error else ""),
+              level="warn" if tune.state == "failed" else "info", data={"tune_id": tune.tune_id})
+    tune_dir = cfg.get("AUTOTUNE_DIR") or os.path.join(os.path.dirname(os.path.abspath(cfg["RUNS_DIR"])), "autotune")
+    app.extensions["pb"].autotune = Tuner(tune_dir, lambda: make_rig(app.extensions["pb"]), on_done=tune_done,
+                                          context=app.app_context)
     from . import gputools
     gputools.configure(settings.get("gpu"))
     app.config["GPU_TOOLS_DIR"] = gpu_tools_dir = cfg.get("GPU_TOOLS_DIR") or os.path.join(
@@ -570,9 +582,9 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)

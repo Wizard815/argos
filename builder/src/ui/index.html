@@ -292,10 +292,10 @@
     <!-- PERF -->
     <section class="view" id="view-perf">
       <div class="view-head">
-        <div><h1>Benchmarks</h1><p class="sub"><b>Speed</b>: every speed test you ran or recorded, so you never re-test what already worked. <b>Checklists</b>: does the model get things right with these settings, graded item by item.</p></div>
+        <div><h1>Benchmarks</h1><p class="sub"><b>Speed</b>: every speed test you ran or recorded, so you never re-test what already worked. <b>Checklists</b>: does the model get things right with these settings, graded item by item. <b>Auto-tune</b>: tell it what you want, and it tries the settings for you and saves the best as profiles.</p></div>
       </div>
       <div class="tabs" data-tabs="perf">
-        <button data-pane="speed" class="on">Speed</button><button data-pane="checklists">Checklists</button>
+        <button data-pane="speed" class="on">Speed</button><button data-pane="checklists">Checklists</button><button data-pane="autotune">Auto-tune</button>
       </div>
       <div class="pane on" data-pane="speed">
       <div class="row" style="margin-bottom:10px">
@@ -307,6 +307,50 @@
       <div class="card"><div class="card-head"><h2>Best per model</h2><span class="spacer"></span><span class="hint">each model's fastest run that worked</span></div><div class="table-wrap"><table id="fBest" class="dense"></table></div></div>
       <div class="card"><div class="card-head"><h2>From your requests</h2><span class="spacer"></span><span class="hint">what each model really did for your apps in the last 7 days, not a test</span></div><div class="table-wrap"><table id="fLive" class="dense"></table></div></div>
       <div class="card"><div class="card-head" id="fRunsHead"></div><div class="table-wrap"><table id="fTable" class="dense"></table></div></div>
+      </div>
+      <div class="pane" data-pane="autotune">
+        <div class="grid2">
+          <div>
+            <div class="card" data-explain>
+              <div class="card-head"><h2>What you want</h2><span class="spacer"></span><span class="hint">nothing but the model is needed</span></div>
+              <div id="atForm"></div>
+            </div>
+            <div class="card" data-explain>
+              <div class="card-head"><h2>Tests and run length</h2></div>
+              <div id="atTests"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Plan</h2><span class="spacer"></span><span id="atState" class="hint" style="margin:0" role="status" aria-live="polite"></span></div>
+              <div id="atPreview"></div>
+              <div class="row" style="margin-top:10px">
+                <button class="btn primary" id="atStart"><i data-icon="play"></i>Start auto-tune</button>
+                <button class="btn danger" id="atStop" disabled><i data-icon="square"></i>Stop</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Earlier tunes</h2></div>
+              <div id="atList"></div>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-head"><h2 id="atTitle">Tune</h2><span class="spacer"></span><span id="atPill"></span></div>
+              <div id="atNow" role="status" aria-live="polite"><div class="empty">Start a tune, or pick an earlier one.</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Profiles it saved</h2></div>
+              <div id="atProfiles"><div class="empty">The best configs are saved here when the final tests pass.</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Runs</h2><span class="spacer"></span><div class="seg" role="group" aria-label="Show runs" id="atFilter"></div></div>
+              <div class="table-wrap" style="max-height:520px;overflow:auto"><table id="atRuns" class="dense"></table></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Watcher</h2><span class="spacer"></span><span class="hint">what it killed and why, and the assistant's notes</span></div>
+              <div id="atLog"></div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="pane" data-pane="checklists">
         <div class="grid2">

@@ -1241,7 +1241,7 @@ function builderAssistToggle() {
 
 function builderActionEl(a) {
   // A model action (load, unload, keep) is the same button wherever it appears.
-  if (a.verb === "load" || a.verb === "unload" || a.verb === "keep") return actionEl(a);
+  if (a.verb === "load" || a.verb === "unload" || a.verb === "keep" || a.verb === "tune") return actionEl(a);
   const label = a.verb === "describe" ? `Flags page: ${a.flag} — ${a.value}`
     : a.verb === "unset" ? `Remove ${a.flag}` : `Set ${a.flag}${a.value ? (a.kind === "env" ? "=" : " ") + a.value : ""}`;
   const btn = h("button", { class: "btn sm" }, a.verb === "describe" ? "Add" : "Apply");
@@ -2581,6 +2581,308 @@ async function pollCk() {
 setInterval(() => {
   if (S.view === "perf" && ckPane() && CK.run && CK.run.running) pollCk();
 }, 1500);
+// ── Benchmarks -> Auto-tune: give a model and what you want; Argos tries settings and saves the best ──────────
+const AT = { built: false, opts: null, tunes: [], tune: null, filter: "all", previewing: 0,
+  form: { family: "", models: [], base_profile: "", text: "", frames: {}, vision: false, mtp: false, gpus: "any",
+    target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "",
+    search_runs: 20, final_runs: 3, s_speed: true, s_ck: [], s_adv: false, final_same: true, f_speed: true, f_ck: [], f_adv: false,
+    use_assistant: true, unload_engine: true, time_limit_min: "", save: 3 } };
+try { Object.assign(AT.form, JSON.parse(lsGet("argos.autotune.form") || "{}")); } catch (e) { /* defaults */ }
+function atPane() { return $(".tabs[data-tabs=perf] button.on")?.dataset.pane === "autotune"; }
+const AT_LEVEL = ["", "yes", "more"];
+const atGib = (b) => (b ? `${num(b / 2 ** 30, 1)} GiB` : "");
+function atSaveForm() { lsSet("argos.autotune.form", JSON.stringify(AT.form)); }
+
+async function loadAutotuneTab() {
+  if (!AT.built) {
+    AT.built = true;
+    $("#atStart").onclick = atStart;
+    $("#atStop").onclick = async () => {
+      if (!AT.tune) return;
+      try { await api("POST", `/api/autotune/${AT.tune.tune_id}/stop`); toast("Stopping: the model in testing is shut down first.", "ok"); } catch (e) { fail(e); }
+    };
+    fill($("#atFilter"), [["all", "All"], ["ok", "Worked"], ["failed", "Failed"]].map(([v, l]) =>
+      h("button", { type: "button", "aria-pressed": String(AT.filter === v), class: AT.filter === v ? "on" : "", onclick: () => { AT.filter = v; loadAutotuneTab.renderFilter(); renderAtRuns(); } }, l)));
+  }
+  try {
+    AT.opts = await api("GET", "/api/autotune/options");
+  } catch (e) { fail(e); return; }
+  if (!AT.opts.models.some((g) => g.family === AT.form.family)) {
+    AT.form.family = (AT.opts.models[0] || {}).family || "";
+    AT.form.models = AT.form.family ? [AT.opts.models[0].quants[0].id] : [];
+  }
+  renderAtForm(); renderAtTests(); atPreview();
+  await loadAtList();
+  if (!AT.tune) {
+    const cur = AT.tunes.find((t) => t.running) || AT.tunes[0];
+    if (cur) await showAt(cur.tune_id);
+  }
+  renderAt();
+}
+loadAutotuneTab.renderFilter = () => $$("#atFilter button").forEach((b, i) => {
+  const on = ["all", "ok", "failed"][i] === AT.filter;
+  b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
+});
+
+function atField(label, input, info) {
+  return h("label", { class: "field" }, h("span", {}, label), input, info ? h("span", { class: "hint", "data-info": "" }, info) : null);
+}
+function atNumber(key, placeholder, opts = {}) {
+  return h("input", { type: "number", min: opts.min ?? "0", step: opts.step || "any", value: AT.form[key] ?? "", placeholder, "aria-label": opts.label || placeholder,
+    oninput: (e) => { AT.form[key] = e.target.value; atSaveForm(); atPreviewSoon(); } });
+}
+function atToggle(key, label, disabled, why) {
+  return h("label", { class: "check", title: disabled ? why : "" },
+    h("input", { type: "checkbox", checked: !!AT.form[key] && !disabled, disabled, onchange: (e) => { AT.form[key] = e.target.checked; atSaveForm(); atPreviewSoon(); } }),
+    ` ${label}`, disabled ? h("span", { class: "muted" }, ` (${why})`) : null);
+}
+function renderAtForm() {
+  const f = AT.form, o = AT.opts;
+  const fam = o.models.find((g) => g.family === f.family);
+  const famSel = h("select", { "aria-label": "Model", onchange: (e) => {
+    f.family = e.target.value;
+    const g = o.models.find((x) => x.family === f.family);
+    f.models = g ? [g.quants[0].id] : [];
+    atSaveForm(); renderAtForm(); atPreviewSoon();
+  } }, o.models.length ? o.models.map((g) => h("option", { value: g.family, selected: g.family === f.family }, `${g.family}${g.quants.length > 1 ? ` (${g.quants.length} quants)` : ""}`))
+    : h("option", { value: "" }, "No models in the models folder"));
+  const quants = fam ? h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, fam.quants.map((q) => {
+    const on = f.models.includes(q.id);
+    return h("button", { type: "button", class: `chip${on ? " on" : ""}`, "aria-pressed": String(on), style: "padding:5px 10px",
+      title: q.name, onclick: () => {
+        f.models = on ? f.models.filter((x) => x !== q.id) : [...f.models, q.id];
+        if (!f.models.length) f.models = [q.id];
+        atSaveForm(); renderAtForm(); atPreviewSoon();
+      } }, on ? "✓ " : "", q.quant || q.name, h("span", { class: "muted" }, ` ${atGib(q.size)}`),
+      q.vision ? h("span", { class: "muted" }, " · vision") : null, q.mtp ? h("span", { class: "muted" }, " · MTP") : null);
+  })) : null;
+  const bubbles = h("div", { class: "row", style: "gap:6px;flex-wrap:wrap", role: "group", "aria-label": "What it is for" }, o.frames.map((fr) => {
+    const lv = f.frames[fr.id] || 0;
+    return h("button", { type: "button", class: `chip${lv ? " on" : ""}`, "aria-pressed": String(lv > 0), style: `padding:5px 10px;${lv === 2 ? "font-weight:600" : ""}`,
+      title: "Click: yes. Again: more. Again: off.", onclick: () => { f.frames = { ...f.frames, [fr.id]: (lv + 1) % 3 }; atSaveForm(); renderAtForm(); atPreviewSoon(); } },
+      fr.label, lv ? h("span", { class: "muted" }, ` · ${AT_LEVEL[lv]}`) : null);
+  }));
+  const gpuSeg = h("div", { class: "seg", role: "group", "aria-label": "GPUs" }, [["any", "Let it try"], ["1", "One GPU"], ["2", "Two GPUs"]].map(([v, l]) =>
+    h("button", { type: "button", class: f.gpus === v ? "on" : "", "aria-pressed": String(f.gpus === v), onclick: () => { f.gpus = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
+  const profSel = h("select", { "aria-label": "Start from a profile", onchange: (e) => { f.base_profile = e.target.value; atSaveForm(); atPreviewSoon(); } },
+    h("option", { value: "" }, "Settings -> Prefab (default)"), o.profiles.map((p) => h("option", { value: p.profile_id, selected: p.profile_id === f.base_profile }, p.name)));
+  const cards = o.gpus.length ? `${o.gpus.length} GPU${o.gpus.length > 1 ? "s" : ""}: ${o.gpus.map((g) => `${g.gpu} (${num(g.gib, 0)} GiB)`).join(", ")}` : "no GPUs seen: sizes are not checked";
+  fill($("#atForm"), h("div", { class: "at-form" },
+    atField("Model", famSel, "Pick the model; then the quants below. Pick two or more quants and the tune tries each."),
+    fam ? atField("Quants", quants, "Each picked quant is a setting the search tries, like any other.") : null,
+    atField("What do you want from it?", h("textarea", { rows: 3, placeholder: "e.g. a fast coding helper for Hermes, long files, on my two MI50s", "aria-label": "What do you want from it",
+      oninput: (e) => { f.text = e.target.value; atSaveForm(); atPreviewSoon(); } }, f.text),
+      "Plain words. The assistant reads it to plan the tune; with no bubbles picked, the words pick them (\"coding\", \"story\", \"long documents\", \"fast\")."),
+    atField("What it is for", bubbles, "Click once for yes, twice for more. Coding and long documents value reading speed and context; creative and reasoning value writing speed; chat and agents value a quick first token."),
+    h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
+      atToggle("vision", "Vision", fam && !fam.vision, "no mmproj file"), atToggle("mtp", "MTP drafting", fam && !fam.mtp, "no MTP head"),
+      h("span", { class: "row nowrap", style: "gap:6px" }, h("span", { class: "muted" }, "GPUs"), gpuSeg)),
+    h("p", { class: "hint", "data-info": "" }, cards),
+    h("div", { class: "at-grid3" },
+      atField("Writing speed to aim for (t/s)", atNumber("target_decode", "any"), "Past this, more speed counts only a little: context and reading speed win instead."),
+      atField("Reading speed at least (t/s)", atNumber("min_prefill", "any"), "Prompt reading (prefill). Runs below it lose points."),
+      atField("First token within (ms)", atNumber("max_ttft_ms", "any"), "Time to first token on a short question."),
+      atField("KV cache at most (GiB)", atNumber("cache_gib", "any"), "Caps the context: the biggest context whose cache fits this is tried first."),
+      atField("Context at least (tokens)", atNumber("min_ctx", "any", { step: "1024" }), "Never go below this."),
+      atField("Profile name (optional)", h("input", { type: "text", value: f.name, placeholder: "named from what you asked for", "aria-label": "Profile name",
+        oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special).")),
+    atField("Start from", profSel, "Tune one of your profiles instead of the Prefab command.")));
+}
+function atCkPicker(listKey) {
+  const f = AT.form;
+  return h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, AT.opts.checklists.map((c) => {
+    const on = f[listKey].includes(c.id);
+    return h("button", { type: "button", class: `chip${on ? " on" : ""}`, "aria-pressed": String(on), style: "padding:4px 9px",
+      onclick: () => { f[listKey] = on ? f[listKey].filter((x) => x !== c.id) : [...f[listKey], c.id]; atSaveForm(); renderAtTests(); atPreviewSoon(); } },
+    on ? "✓ " : "", c.name, h("span", { class: "muted" }, c.kind === "inspect" ? " · Inspect" : ` · ${c.items} items`));
+  }));
+}
+function atSlider(key, lo, hi, label) {
+  const out = h("b", {}, String(AT.form[key]));
+  return h("label", { class: "field" }, h("span", {}, label, " ", out),
+    h("input", { type: "range", min: lo, max: hi, value: AT.form[key], "aria-label": label,
+      oninput: (e) => { AT.form[key] = Number(e.target.value); out.textContent = e.target.value; atSaveForm(); atPreviewSoon(); } }));
+}
+function atTestPick(prefix) {
+  const f = AT.form;
+  return h("div", { class: "stack", style: "gap:6px" },
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: f[`${prefix}_speed`], onchange: (e) => { f[`${prefix}_speed`] = e.target.checked; atSaveForm(); renderAtTests(); } }),
+      " Simple: speed (reading, writing, first token)"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: f[`${prefix}_adv`], onchange: (e) => { f[`${prefix}_adv`] = e.target.checked; atSaveForm(); renderAtTests(); } }),
+      " Advanced: checklists"),
+    f[`${prefix}_adv`] ? atCkPicker(`${prefix}_ck`) : null,
+    !f[`${prefix}_speed`] && !(f[`${prefix}_adv`] && f[`${prefix}_ck`].length) ? h("p", { class: "hint warn" }, "Pick at least one test: speed is used otherwise.") : null);
+}
+function renderAtTests() {
+  const f = AT.form;
+  fill($("#atTests"), h("div", { class: "at-form" },
+    h("p", { class: "hint", "data-info": "" }, "1. Default: the model as Prefab launches it, once, to compare with. 2. Search: each run changes one setting of the best so far and keeps it if it helps. 3. Final: the best configs again, with harder tests (three answers, three speed tests, a prompt half the context long). A run counts only if the model loads, answers in time and does not loop; anything else is killed and the next config is tried."),
+    h("h3", { class: "sub-h" }, "Search"),
+    atSlider("search_runs", 5, 100, "Runs that work:"),
+    atTestPick("s"),
+    h("h3", { class: "sub-h" }, "Final"),
+    atSlider("final_runs", 1, 10, "Best configs to test again:"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.final_same, onchange: (e) => { f.final_same = e.target.checked; atSaveForm(); renderAtTests(); } }),
+      " Same tests as the search"),
+    f.final_same ? null : atTestPick("f"),
+    h("h3", { class: "sub-h" }, "Options"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.use_assistant, disabled: !AT.opts.assistant, onchange: (e) => { f.use_assistant = e.target.checked; atSaveForm(); } }),
+      " Let the assistant plan it, suggest configs and name the profiles", AT.opts.assistant ? null : h("span", { class: "muted" }, " (set up the assistant in Settings first)")),
+    h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.unload_engine, onchange: (e) => { f.unload_engine = e.target.checked; atSaveForm(); } }),
+      " Free the GPUs before each launch (the engine unloads its models)"),
+    h("div", { class: "at-grid2" },
+      atField("Stop after (minutes)", atNumber("time_limit_min", "no limit", { step: "1" }), "When time is up it skips to the final tests with what it found."),
+      atField("Profiles to save (1-3)", atNumber("save", "3", { min: "1", step: "1" }), "The best, the fastest writer and the longest context, when they differ.")),
+    h("p", { class: "hint", "data-info": "" }, "Checklists are graded by the model under test itself, so no second model needs room on the GPUs. Every speed test is also saved to Benchmarks -> Speed.")));
+}
+function atRequest() {
+  const f = AT.form;
+  const tests = (p) => ({ speed: f[`${p}_speed`], checklists: f[`${p}_adv`] ? f[`${p}_ck`] : [] });
+  return { models: f.models, base_profile: f.base_profile, text: f.text, frames: f.frames, vision: f.vision, mtp: f.mtp, gpus: f.gpus,
+    target_decode: f.target_decode, min_prefill: f.min_prefill, max_ttft_ms: f.max_ttft_ms, cache_gib: f.cache_gib, min_ctx: f.min_ctx,
+    name: f.name, search_runs: f.search_runs, final_runs: f.final_runs, use_assistant: f.use_assistant && AT.opts.assistant,
+    unload_engine: f.unload_engine, time_limit_min: f.time_limit_min, save: f.save,
+    tests: { search: tests("s"), final: { same: f.final_same, ...tests("f") } } };
+}
+const atPreviewSoon = debounce(() => atPreview(), 400);
+const AT_W = { decode: "writing", prefill: "reading", ttft: "first token", ctx: "context", quality: "checklists" };
+async function atPreview() {
+  if (!AT.form.models.length && !AT.form.base_profile) { fill($("#atPreview"), h("div", { class: "empty" }, "Pick a model.")); return; }
+  const n = ++AT.previewing;
+  let r;
+  try { r = await api("POST", "/api/autotune/preview", atRequest()); } catch (e) {
+    if (n === AT.previewing) fill($("#atPreview"), h("p", { class: "hint warn" }, e.message));
+    return;
+  }
+  if (n !== AT.previewing) return;
+  const s = r.start;
+  fill($("#atPreview"), h("div", { class: "stack", style: "gap:6px" },
+    h("div", {}, h("b", {}, "Starts from: "), s.desc, s.gib ? h("span", { class: "muted" }, ` · about ${num(s.gib, 1)} GiB`) : null,
+      s.fits ? null : h("span", { class: "pill warn", style: "margin-left:6px" }, "may not fit"), s.why ? h("span", { class: "muted" }, ` ${s.why}`) : null),
+    h("div", {}, h("b", {}, "Tries: "), r.dims.map((d) => `${({ model: "quant", gpus: "GPUs", split: "split", ctk: "KV cache", ctx: "context", ub: "ubatch", b: "batch", fa: "flash attention", np: "parallel chats", draft: "MTP draft" })[d.setting] || d.setting} (${d.values.length})`).join(", ")),
+    h("div", {}, h("b", {}, "Counts most: "), Object.entries(r.weights).filter(([k]) => k !== "quality" || r.request.tests.search.checklists.length || r.request.tests.final.checklists.length)
+      .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${AT_W[k]} ${num(v, 1)}`).join(" · ")),
+    h("p", { class: "hint" }, `About ${1 + r.request.search_runs + r.request.final_runs} launches. Each one loads the model, so a big model takes a while.`)));
+}
+async function atStart() {
+  try {
+    const r = await api("POST", "/api/autotune", atRequest());
+    AT.tune = r.tune;
+    toast("Auto-tune started.", "ok");
+    await loadAtList();
+    renderAt();
+  } catch (e) { fail(e); }
+}
+async function loadAtList() {
+  try { AT.tunes = (await api("GET", "/api/autotune")).tunes; } catch (e) { return; }
+  fill($("#atList"), AT.tunes.length ? h("div", { class: "ody-list" }, AT.tunes.map((t) => h("div", {
+    class: `launch${AT.tune && AT.tune.tune_id === t.tune_id ? " sel" : ""}`, role: "button", tabindex: "0", onclick: () => showAt(t.tune_id),
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showAt(t.tune_id); } } },
+    h("span", { class: `pill ${t.running ? "warn" : t.state === "done" ? "ok" : "bad"}` }, t.running ? "running" : t.state),
+    h("div", { class: "who" }, h("div", { class: "t" }, t.title),
+      h("div", { class: "s" }, `${ago(t.started_at)} · ${t.counts.search.ok} search runs worked, ${t.counts.search.failed + t.counts.final.failed + t.counts.default.failed} failed`
+        + (t.profiles && t.profiles.length ? ` · saved ${t.profiles.map((p) => p.name).join(", ")}` : ""))),
+    t.running ? null : iconBtn("trash", "Delete this tune (its profiles stay)", async (e) => {
+      e.stopPropagation();
+      if (!(await confirmBox(`Delete the tune ${t.title}? Its profiles and Benchmarks rows stay.`))) return;
+      try { await api("DELETE", `/api/autotune/${t.tune_id}`); if (AT.tune && AT.tune.tune_id === t.tune_id) AT.tune = null; loadAtList(); renderAt(); } catch (er) { fail(er); }
+    }, "ghost sm"))))
+    : h("div", { class: "empty" }, "No tunes yet."));
+}
+async function showAt(id) {
+  try { AT.tune = (await api("GET", `/api/autotune/${encodeURIComponent(id)}`)).tune; } catch (e) { fail(e); return; }
+  renderAt();
+  loadAtList();
+}
+const AT_STAGE = { default: "1/3 default launch", search: "2/3 search", final: "3/3 final tests", naming: "naming the profiles", done: "done" };
+function renderAt() {
+  const t = AT.tune;
+  $("#atStop").disabled = !(t && t.running);
+  $("#atStart").disabled = !!(t && t.running);
+  $("#atState").textContent = t && t.running ? "a tune is running" : "";
+  if (!t) return;
+  $("#atTitle").textContent = t.title;
+  fill($("#atPill"), h("span", { class: `pill ${t.running ? "warn" : t.state === "done" ? "ok" : "bad"}` }, t.running ? "running" : t.state));
+  const c = t.counts, req = t.request;
+  const best = t.runs.find((r) => r.n === t.best);
+  fill($("#atNow"), h("div", { class: "stack", style: "gap:6px" },
+    t.running ? h("div", {}, h("b", {}, AT_STAGE[t.stage] || t.stage), t.step ? ` · ${t.step}` : "") : h("div", {}, h("b", {}, t.state === "done" ? "Finished" : t.state === "stopped" ? "Stopped" : "Failed"), t.ended_at ? ` ${ago(t.ended_at)}, took ${Math.max(1, Math.round((t.ended_at - t.started_at) / 60))} min` : ""),
+    h("div", { class: "muted" }, `Search: ${c.search.ok} of ${req.search_runs} worked, ${c.search.failed} failed, ${c.search.skipped} skipped · Final: ${c.final.ok} of ${req.final_runs}`),
+    best ? h("div", {}, h("b", {}, t.running ? "Best so far: " : "Best: "), `#${best.n} ${best.desc} · writes ${num(best.metrics.decode)} t/s, reads ${num(best.metrics.prefill, 0)} t/s, first token ${num(best.metrics.ttft_ms, 0)} ms`) : null,
+    t.error ? h("p", { class: "hint warn" }, t.error) : null,
+    t.plan && t.plan.notes ? h("p", { class: "hint" }, "Assistant: ", t.plan.notes) : null));
+  fill($("#atProfiles"), t.profiles.length ? h("div", { class: "stack", style: "gap:8px" },
+    t.summary ? h("p", { style: "margin:0" }, t.summary) : null,
+    t.profiles.map((p) => h("div", { class: "launch" },
+      h("span", { class: "pill ok" }, { best: "best", fastest: "fastest", context: "longest context" }[p.role] || p.role),
+      h("div", { class: "who" }, h("div", { class: "t" }, p.name),
+        h("div", { class: "s" }, `${p.desc} · writes ${num(p.metrics.decode)} t/s · reads ${num(p.metrics.prefill, 0)} t/s · first token ${num(p.metrics.ttft_ms, 0)} ms`)),
+      btn("Builder", () => openCommand(p.command, { name: p.name, source: "auto-tune" }), "sm ghost"))))
+    : h("div", { class: "empty" }, t.running ? "The best configs are saved here when the final tests pass." : (t.summary || "No profile was saved.")));
+  renderAtRuns();
+  fill($("#atLog"), t.log && t.log.length ? h("div", { class: "stack", style: "gap:2px;max-height:260px;overflow:auto" },
+    t.log.slice(-60).reverse().map((l) => h("div", { class: "mono-sm" }, h("span", { class: "muted" }, new Date(l.t * 1000).toLocaleTimeString(), " "),
+      l.level !== "info" ? h("span", { class: `pill ${l.level === "error" ? "bad" : "warn"}` }, l.level === "error" ? "error" : "killed / warn") : null, " ", l.text)))
+    : h("div", { class: "empty" }, "Nothing yet."));
+}
+function renderAtRuns() {
+  const t = AT.tune;
+  if (!t) return;
+  const rows = t.runs.filter((r) => AT.filter === "all" || (AT.filter === "ok" ? r.status === "ok" : r.status === "failed" || r.status === "skipped"));
+  const statusPill = (r) => h("span", { class: `pill ${r.status === "ok" ? (r.perfect === false ? "warn" : "ok") : r.status === "running" ? "warn" : r.status === "skipped" ? "" : "bad"}` },
+    r.status === "ok" ? (r.perfect ? "passed all" : "worked") : r.status);
+  const ck = (r) => { const q = r.metrics.quality; return q == null ? DASH : `${num(q, 0)}%`; };
+  fill($("#atRuns"), h("thead", {}, h("tr", {}, ["#", "Stage", "Change", "Writes", "Reads", "1st tok", "Ctx", "Checks", "Score", ""].map((x) => h("th", {}, x)))),
+    h("tbody", {}, rows.length ? rows.slice().reverse().map((r) => h("tr", { class: r.n === t.best ? "sel" : "", style: "cursor:pointer", tabindex: "0", title: r.reason || r.desc,
+      onclick: () => atRunDetails(r), onkeydown: (e) => { if (e.key === "Enter") atRunDetails(r); } },
+      h("td", {}, r.n, r.n === t.best ? h("span", { class: "chip", style: "margin-left:4px" }, "best") : null),
+      h("td", {}, r.stage), h("td", { style: "max-width:200px" }, r.label, r.status !== "ok" && r.reason ? h("div", { class: "muted mono-sm" }, r.reason) : null),
+      h("td", {}, num(r.metrics.decode)), h("td", {}, num(r.metrics.prefill, 0)), h("td", {}, r.metrics.ttft_ms != null ? `${num(r.metrics.ttft_ms, 0)}ms` : DASH),
+      h("td", {}, r.metrics.ctx ? `${Math.round(r.metrics.ctx / 1024)}K` : DASH), h("td", {}, ck(r)), h("td", {}, r.score != null ? num(r.score, 2) : DASH),
+      h("td", {}, statusPill(r)))) : h("tr", {}, h("td", { colspan: 10, class: "muted" }, "No runs yet."))));
+}
+async function atRunDetails(r) {
+  const t = AT.tune;
+  const log = h("pre", { class: "pre log", style: "max-height:260px" }, r.log_tail || "loading…");
+  const body = h("div", { class: "stack", style: "gap:8px" },
+    h("div", {}, h("b", {}, r.desc), h("span", { class: "muted" }, ` · ${r.stage} · ${r.label}`)),
+    r.reason ? h("p", { class: "hint warn", style: "margin:0" }, "Why it failed: ", r.reason) : null,
+    r.misses && r.misses.length ? h("p", { class: "hint", style: "margin:0" }, "Misses: ", r.misses.join("; ")) : null,
+    h("div", { class: "muted" }, `Loaded in ${num(r.metrics.load_s)} s · writes ${num(r.metrics.decode)} t/s · reads ${num(r.metrics.prefill, 0)} t/s · first token ${num(r.metrics.ttft_ms, 0)} ms · ${r.metrics.ctx ? Math.round(r.metrics.ctx / 1024) + "K context per chat" : ""}`
+      + (r.metrics.quality != null ? ` · checklists ${num(r.metrics.quality, 0)}%` : "") + (r.score != null ? ` · score ${num(r.score, 2)}` : "")),
+    h("pre", { class: "pre mono-sm", style: "white-space:pre-wrap" }, r.command),
+    h("table", { class: "dense" }, h("tbody", {}, r.tests.map((x) => h("tr", {},
+      h("td", {}, h("span", { class: `pill ${x.passed ? "ok" : "bad"}` }, x.passed ? "pass" : "fail")), h("td", {}, x.test),
+      h("td", {}, x.ttft_ms != null ? `${num(x.ttft_ms, 0)} ms first token` : x.decode != null ? `${num(x.decode)} t/s writing, ${num(x.prefill, 0)} t/s reading` : x.score ? `${x.score.passed}/${x.score.total}` : ""),
+      h("td", { class: "mono-sm", style: "max-width:320px;white-space:pre-wrap" }, x.why || (x.answer ? x.answer.slice(0, 300) : "")))))),
+    h("h3", { class: "sub-h" }, "Server log"), log);
+  modal(`Run #${r.n}`, body, [
+    { label: "Copy command", run: () => copyText(r.command) },
+    { label: "Open in Builder", run: (close) => { close(); openCommand(r.command, { name: "", source: "auto-tune" }); } },
+    r.status === "ok" ? { label: "Save as profile", run: (close) => {
+      const input = h("input", { type: "text", value: `${t.title} #${r.n}`.slice(0, 60), "aria-label": "Profile name" });
+      modal("Save as profile", atField("Name", input), [{ label: "Save", cls: "primary", run: async (c2) => {
+        try { await api("POST", `/api/autotune/${t.tune_id}/save`, { run: r.n, name: input.value }); toast(`Saved ${input.value}.`, "ok"); c2(); close(); } catch (e) { fail(e); }
+      } }]);
+    } } : null,
+    { label: "Close", run: (close) => close() }].filter(Boolean));
+  if (r.launch_id) {
+    try { const res = await api("GET", `/api/autotune/${t.tune_id}/log/${r.n}?tail=60000`); log.textContent = res.log || "(empty)"; } catch (e) { log.textContent = r.log_tail || "(the log is gone)"; }
+  } else log.textContent = r.log_tail || "(no launch)";
+}
+async function pollAt() {
+  if (!AT.tune) return;
+  const was = AT.tune.running;
+  try { AT.tune = (await api("GET", `/api/autotune/${AT.tune.tune_id}`)).tune; } catch (e) { return; }
+  renderAt();
+  if (was && !AT.tune.running) {
+    loadAtList();
+    toast(`Auto-tune ${AT.tune.state}${AT.tune.profiles.length ? `: saved ${AT.tune.profiles.length} profile(s)` : ""}.`, AT.tune.state === "failed" ? "err" : "ok");
+  }
+}
+setInterval(() => {
+  if (S.view === "perf" && atPane() && AT.tune && AT.tune.running) pollAt();
+}, 2000);
 function renderBench() {
   const r = BN.run;
   $("#bnStop").disabled = !(r && r.running);
@@ -4894,6 +5196,7 @@ function visibleAnswer(t) {
 // One proposed action, with the confirmation it requires. The assistant never
 // performs these itself, so a wrong model id costs a click, not a launch.
 function actionEl(a) {
+  if (a.verb === "tune") return tuneActionEl(a);
   const what = a.verb === "keep"
     ? `${a.on ? "Keep loaded" : "Allow unloading"}: ${mname(a.model)}`
     : `${a.verb === "load" ? "Load" : "Unload"}: ${mname(a.model)}`;
@@ -4917,6 +5220,25 @@ function actionEl(a) {
     }
   };
   return row;
+}
+
+// "ACTION tune <model> <what for>": open Benchmarks -> Auto-tune with it filled in; the person presses Start.
+function tuneActionEl(a) {
+  const row = h("div", { class: "assistant-action", style: "display:flex;gap:8px;align-items:center;"
+    + "margin-top:6px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;" },
+    h("span", { style: "flex:1;min-width:0;font-size:12px;" }, `Auto-tune: ${mname(a.model)}${a.value ? ` for ${a.value}` : ""}`),
+    h("button", { class: "btn sm", onclick: () => atOpenWith(a.model, a.value) }, "Set it up"));
+  return row;
+}
+async function atOpenWith(modelId, text) {
+  try { AT.opts = await api("GET", "/api/autotune/options"); } catch (e) { fail(e); return; }
+  const g = AT.opts.models.find((x) => x.quants.some((q) => q.id === modelId));
+  if (!g) { toast("That model is not in the models folder any more.", "err"); return; }
+  Object.assign(AT.form, { family: g.family, models: [modelId], text: text || "", frames: {}, base_profile: "" });
+  atSaveForm();
+  show("perf");
+  $(".tabs[data-tabs=perf] button[data-pane=autotune]").click();
+  toast("Check the form, then press Start auto-tune.", "ok");
 }
 
 async function sendChat() {
@@ -8777,6 +9099,7 @@ function initTabs() {
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
     else if (bar.dataset.tabs === "perf" && b.dataset.pane === "checklists") loadChecklistsTab();
+    else if (bar.dataset.tabs === "perf" && b.dataset.pane === "autotune") loadAutotuneTab();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
