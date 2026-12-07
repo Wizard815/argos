@@ -3954,6 +3954,7 @@ async function loadGpuBars() {
   gpuBarsBusy = true;
   try { d = await api("GET", "/api/gpu/latest"); } catch (e) { return; } finally { gpuBarsBusy = false; }
   const sensors = d.sensors || {};
+  const names = d.names || {};
   const rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
     .map((g) => { const s = sensors[String(g.gpu)] || {}; return { ...g, power_w: g.power_w ?? s.power_w ?? null, sensors: s }; });
   const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
@@ -3967,15 +3968,24 @@ async function loadGpuBars() {
     const which = temp == null ? "" : temp === s.junction ? "junction" : temp === s.mem ? "memory" : "edge";
     const sensorsText = [["edge", s.edge ?? g.temp_c], ["junction", s.junction], ["memory", s.mem]].filter(([, v]) => v != null)
       .map(([k, v]) => `${k} ${Math.round(v)}°C`).join(" · ");
-    const title = `${g.name || "GPU " + g.gpu} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+    const label = names[String(g.gpu)] || `GPU${g.gpu}`;
+    const title = `${label !== `GPU${g.gpu}` ? label + " · " : ""}GPU${g.gpu} ${g.name || ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
       + (sensorsText ? `\n${sensorsText}` : "") + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "")
-      + (s.source ? `\n(read with ${s.source})` : "");
+      + (s.source ? `\n(read with ${s.source})` : "") + "\nClick the name to rename this card.";
     return h("span", { class: "gpu-bar", title },
-      h("span", { class: "gpu-bar-label" }, `GPU${g.gpu}`),
+      h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(g.gpu, label) }, label),
       h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
       h("span", { class: "gpu-bar-num" }, gb(used)),
       temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}`, title: `${which} ${Math.round(temp)}°C, the hottest sensor` }, `${Math.round(temp)}°`) : null);
   }), ...wattsMeter(rows, d.cpu || {}));
+}
+
+/** Your own name for a card in the header (P4, MI50 A...). Empty goes back to GPU<n>. */
+async function renameGpu(gpu, current) {
+  const name = prompt(`Name for GPU${gpu} (empty: back to GPU${gpu})`, current === `GPU${gpu}` ? "" : current);
+  if (name === null) return;
+  try { await api("PUT", "/api/gpu/names", { names: { [gpu]: name.trim() } }); } catch (e) { alert(e.message || e); return; }
+  loadGpuBars();
 }
 
 /** The header's power counter: every GPU's draw added up, and the CPU's while a model runs on it. */

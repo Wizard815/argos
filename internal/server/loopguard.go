@@ -37,6 +37,18 @@ type loopBlock struct {
 
 func newLoopGuard() *loopGuard { return &loopGuard{blocks: map[string]loopBlock{}} }
 
+// loopGuardOff: the caller sent X-Argos-Loop-Guard: off (or 0, false, no). A
+// benchmark or load test repeats one request on purpose: its requests are not
+// refused, and the builder does not count them toward a loop (the request is
+// recorded with loop_guard=off). An agent stuck in a loop does not send it.
+func loopGuardOff(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("X-Argos-Loop-Guard"))) {
+	case "off", "0", "false", "no":
+		return true
+	}
+	return false
+}
+
 func guardKey(src, client, model string) string { return src + "\x00" + client + "\x00" + model }
 
 // clientApp is the app that sent a request: what tells two agents on one
@@ -102,7 +114,7 @@ func (g *loopGuard) list() []loopBlock {
 func CreateLoopGuardMiddleware(s *Server) chain.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if data, ok := swaputil.ReadContext(r.Context()); ok && data.ModelID != "" {
+			if data, ok := swaputil.ReadContext(r.Context()); ok && data.ModelID != "" && !loopGuardOff(r) {
 				if b, stop := s.guard.blocked(clientIP(r), clientApp(r), data.ModelID); stop {
 					w.Header().Set("Retry-After", "60")
 					who := "this app's"

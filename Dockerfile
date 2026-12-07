@@ -45,6 +45,13 @@ RUN UV_PYTHON_INSTALL_DIR=/opt/python uv venv --python 3.14 /opt/venv \
 ARG ARGOS_INSPECT=1
 COPY builder/requirements-inspect.txt /tmp/requirements-inspect.txt
 RUN if [ "$ARGOS_INSPECT" = "1" ]; then uv pip install --python /opt/venv/bin/python -r /tmp/requirements-inspect.txt; fi
+# ffmpeg for the ffmpeg add-on (uploaded m4a/mp3/ogg/webm -> the 16 kHz WAV whisper reads). Installed with the
+# add-on's own Install it lives in the container and is gone after every rebuild; built in here it is not.
+# docker-compose passes ARGOS_FFMPEG from .env: set ARGOS_FFMPEG=1 to build it in.
+ARG ARGOS_FFMPEG=0
+RUN if [ "$ARGOS_FFMPEG" = "1" ] && ! command -v ffmpeg >/dev/null 2>&1; then apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*; fi
 
 # uv brings its own Python and the base image may have none at all, so `python`
 # is not on PATH by default. Put the venv's first: the app's own interpreter is

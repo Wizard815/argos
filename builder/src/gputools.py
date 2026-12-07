@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
 from typing import Optional
 
 _cfg: dict[str, str] = {"rocm_path": "", "cuda_path": "", "rocm_smi": "", "nvidia_smi": "", "smi_on": "auto"}
@@ -60,12 +61,22 @@ def tool(name: str) -> str:
 _remote: dict = {"dir": "", "on": {}}  # on: tool -> server name it runs on
 
 
-def stand_in_script(ssh_argv: list[str], program: str) -> str:
-    """POSIX sh that runs program on the server with this script's own arguments, each quoted for the remote shell."""
+def control_dir() -> str:
+    """Where the stand-ins keep their shared SSH connection (ControlMaster socket). Not the stand-ins' own folder:
+    that sits under /data, which is often a network or FUSE share (Unraid's /mnt/user is), and a Unix socket cannot
+    live there - ssh then fails every call with "Failed to connect to new control master". The container's own temp
+    folder always can. ARGOS_SSH_CONTROL_DIR overrides it."""
+    return os.environ.get("ARGOS_SSH_CONTROL_DIR") or os.path.join(tempfile.gettempdir(), "argos-ssh-cm")
+
+
+def stand_in_script(ssh_argv: list[str], program: str, socket_dir: str = "") -> str:
+    """POSIX sh that runs program on the server with this script's own arguments, each quoted for the remote shell.
+    With socket_dir, the script makes that folder first: a temp folder is empty again after a restart."""
     quoted = " ".join(shlex.quote(a) for a in ssh_argv)
+    mkdir = f"mkdir -p -m 700 {shlex.quote(socket_dir)} 2>/dev/null\n" if socket_dir else ""
     return f"""#!/bin/sh
 # Written by Argos (Settings -> GPU tools -> Run them on). Runs {program} on a server; edits are overwritten.
-q=""
+{mkdir}q=""
 for a in "$@"; do
   q="$q '$(printf '%s' "$a" | sed "s/'/'\\\\\\\\''/g")'"
 done
@@ -102,7 +113,8 @@ def sync_remote(servers, folder: str) -> dict:
                 os.remove(path)
             continue
         os.makedirs(folder, exist_ok=True)
-        script = stand_in_script(servers.command_argv(s, control_dir=folder), s["engines"]["smi"][name])
+        sockets = control_dir()
+        script = stand_in_script(servers.command_argv(s, control_dir=sockets), s["engines"]["smi"][name], sockets)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(script)

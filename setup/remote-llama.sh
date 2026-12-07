@@ -33,9 +33,19 @@ name="$1"; shift
 NAME="${name^^}"
 
 get() { local v="${NAME}_$1"; printf '%s' "${!v:-$2}"; }
-host="$(get SSH_HOST "")"
-[[ -n "$host" ]] || { echo "remote-llama: ${NAME}_SSH_HOST is not set" >&2; exit 2; }
-user="$(get SSH_USER root)"; sport="$(get SSH_PORT 22)"; bin="$(get SSH_BIN llama-server)"
+if [[ "$name" == *@* ]]; then
+  # Direct form, used by Servers -> Local runners set to "Other server":
+  #   remote-llama user@host[:port] <program on that server> <its args...>
+  # (whisper-server, sd-server, Kokoro) - no <NAME>_SSH_* variables needed.
+  [[ $# -ge 1 ]] || { echo "usage: remote-llama user@host[:port] <program> <args...>" >&2; exit 2; }
+  user="${name%%@*}"; host="${name#*@}"; sport=22
+  if [[ "$host" == *:* ]]; then sport="${host##*:}"; host="${host%:*}"; fi
+  bin="$1"; shift
+else
+  host="$(get SSH_HOST "")"
+  [[ -n "$host" ]] || { echo "remote-llama: ${NAME}_SSH_HOST is not set" >&2; exit 2; }
+  user="$(get SSH_USER root)"; sport="$(get SSH_PORT 22)"; bin="$(get SSH_BIN llama-server)"
+fi
 key="${REMOTE_SSH_KEY:-/run/secrets/argos_ssh_key}"
 # Without the key ssh only says "Permission denied (publickey)", which reads like the far side's fault.
 [[ -r "$key" ]] || { echo "remote-llama: no SSH key at $key. Set REMOTE_SSH_KEY_FILE in .env to the private key on the host and mount it there (docker-compose.override.yaml: \${REMOTE_SSH_KEY_FILE}:/run/secrets/argos_ssh_key:ro), then recreate the container." >&2; exit 2; }
@@ -73,12 +83,77 @@ done
 [[ $bench == 1 || "$lport" =~ ^[0-9]+$ ]] || { echo "remote-llama: no --port <n> in the llama-server args" >&2; exit 2; }
 
 # remote command: exec env K=V... <bin> <args...>, every word shell-quoted
-rcmd="exec env"
+# CPU-only models (HIP_VISIBLE_DEVICES=-1, e.g. the CPU embedding model): llama-server
+# would take a thread per core and starve everything else on the box (games, the
+# other apps). Cap them at REMOTE_CPU_THREADS (8) unless the args set threads, and
+# start them at nice REMOTE_CPU_NICE (10) so other work wins. (RaidLab, 2026-11-27)
+cpu_only=0
+if [[ "${HIP_VISIBLE_DEVICES:-}" == "-1" && $bench == 0 ]]; then
+  cpu_only=1
+  has_t=0
+  for a in "${args[@]}"; do case "$a" in -t|--threads|--threads=*|-t*) has_t=1 ;; esac; done
+  [[ $has_t == 1 ]] || args+=(--threads "${REMOTE_CPU_THREADS:-8}" --threads-batch "${REMOTE_CPU_THREADS:-8}")
+fi
+if [[ $cpu_only == 1 ]]; then rcmd="exec nice -n ${REMOTE_CPU_NICE:-10} env"; else rcmd="exec env"; fi
 for v in $passthru; do
   [[ -n "${!v:-}" ]] && rcmd+=" $(printf '%q' "$v=${!v}")"
 done
 rcmd+=" $(printf '%q' "$bin")"
 for a in "${args[@]}"; do rcmd+=" $(printf '%q' "$a")"; done
+
+# Before starting a server: a card this model will use may still hold memory that
+# no running Argos model accounts for - a model that was just unloaded (above all a
+# whole-machine sidecar such as Maya or Llaminar) is still giving it back. Starting
+# now fails with "out of memory". So wait until that memory is released, the reading
+# has been steady for REMOTE_VRAM_STEADY s (another app that keeps it, e.g. a CI job),
+# or REMOTE_VRAM_WAIT s (90) have passed. Reads the engine's own /api/pool (live
+# reading vs. its accounting). REMOTE_VRAM_WAIT=0 turns it off. (RaidLab, 2026-11-27)
+wait_vram_release() {
+  [[ "${REMOTE_VRAM_WAIT:-90}" == 0 || "${HIP_VISIBLE_DEVICES:-}" == "-1" ]] && return 0
+  command -v python3 >/dev/null || return 0
+  python3 - "${HIP_VISIBLE_DEVICES:-}" "${REMOTE_VRAM_WAIT:-90}" "${REMOTE_VRAM_SLACK_GIB:-2}" "${REMOTE_VRAM_STEADY:-15}" <<'PY' || true
+import json, sys, time, urllib.request
+vis, wait, slack, steady = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+want = [c.strip() for c in vis.split(",") if c.strip()] or None
+t0 = time.time(); said = False; last = None; last_change = t0
+while True:
+    try:
+        p = json.load(urllib.request.urlopen("http://127.0.0.1:8081/api/pool", timeout=3))
+    except Exception:
+        sys.exit(0)
+    acc = {}
+    for m in p.get("models", []):
+        if m.get("state") not in ("ready", "busy") or not m.get("cards"):
+            continue
+        share = (m.get("size_gib") or 0) / len(m["cards"])
+        for c in m["cards"]:
+            acc[str(c)] = acc.get(str(c), 0) + share
+    extra = {}
+    for c in p.get("cards", []):
+        cid = str(c.get("id"))
+        if want is None or cid in want:
+            e = (c.get("live_used_gib") or 0) - acc.get(cid, 0)
+            if e > slack:
+                extra[cid] = e
+    now = time.time()
+    if not extra:
+        if said:
+            print("remote-llama: cards free after %.0fs" % (now - t0), file=sys.stderr)
+        sys.exit(0)
+    total = sum(extra.values())
+    if last is None or abs(total - last) > 0.5:
+        last, last_change = total, now
+    if not said:
+        print("remote-llama: waiting for memory still being released: " + " ".join("card%s=%.1fGiB" % kv for kv in extra.items()), file=sys.stderr)
+        said = True
+    if now - last_change >= steady:
+        print("remote-llama: %.1f GiB held steady for %.0fs (another app?), starting" % (total, steady), file=sys.stderr); sys.exit(0)
+    if now - t0 >= wait:
+        print("remote-llama: still busy after %.0fs, starting anyway" % wait, file=sys.stderr); sys.exit(0)
+    time.sleep(1)
+PY
+}
+[[ $bench == 1 ]] || wait_vram_release
 
 if [[ $bench == 1 ]]; then
   exec ssh -tt -i "$key" -p "$sport" \
