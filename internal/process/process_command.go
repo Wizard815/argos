@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wizard815/Argos/internal/config"
+	"github.com/Wizard815/Argos/internal/enginelog"
 	"github.com/Wizard815/Argos/internal/event"
 	"github.com/Wizard815/Argos/internal/logmon"
 	"github.com/Wizard815/Argos/internal/swaputil"
@@ -625,8 +627,15 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 
 	cmdCtx, cmdCancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(cmdCtx, args[0], args[1:]...)
-	cmd.Stderr = p.processLogger
-	cmd.Stdout = p.processLogger
+	// The output also goes to a file on persistent disk (internal/enginelog),
+	// fsynced every second, so a host reset does not take it with it.
+	elog := enginelog.Start(p.id, p.config.Aliases, args, launchEnv)
+	var out io.Writer = p.processLogger
+	if elog != nil {
+		out = io.MultiWriter(p.processLogger, elog)
+	}
+	cmd.Stderr = out
+	cmd.Stdout = out
 	cmd.Env = append(cmd.Environ(), launchEnv...)
 	cmd.Dir = p.config.Cwd
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
@@ -636,7 +645,9 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	p.proxyLogger.Debugf("<%s> Executing start command: %s, env: %s", p.id, strings.Join(args, " "), strings.Join(launchEnv, ", "))
 
 	cmdDone := make(chan struct{})
+	var argosStop atomic.Bool // the start was aborted: Argos killed it
 	if err := cmd.Start(); err != nil {
+		elog.Close(err, false)
 		cmdCancel()
 		return startResult{err: fmt.Errorf("failed to start command '%s': %w", strings.Join(args, " "), err)}
 	}
@@ -658,10 +669,12 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 				p.proxyLogger.Debugf("<%s> process exited with error: %v", p.id, waitErr)
 			}
 		}
+		elog.Close(waitErr, argosStop.Load() || p.State() == StateStopping || p.State() == StateShutdown)
 		close(cmdDone)
 	}()
 
 	abort := func(err error) startResult {
+		argosStop.Store(true)
 		p.killProcess(cmd, cmdCancel, cmdDone, 5*time.Second)
 		return startResult{err: err}
 	}
