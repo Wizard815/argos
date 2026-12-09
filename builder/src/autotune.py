@@ -460,6 +460,7 @@ class Rig:
     save_profile: Callable[[str, str, dict, str], dict]  # (name, command, model, notes) -> profile
     profile_names: Callable[[], set]
     event: Callable[..., None] = lambda *a, **k: None
+    close: Optional[Callable[[str], Any]] = None  # the tune ended (its state): close its log
 
 
 PLAN_SYSTEM = ("You plan an automatic tuning of a llama.cpp model for a person. Reply with JSON only: "
@@ -583,6 +584,11 @@ class Tuner:
             tune.state, tune.error = "failed", str(exc)
             tune.note(f"the tune stopped: {exc}", "error")
         tune.ended_at, tune.stage, tune.step = time.time(), "done", ""
+        if rig is not None and getattr(rig, "close", None):
+            try:
+                rig.close(tune.state)  # its log in Logs -> Benchmarks
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.save(tune)
             self._prune()

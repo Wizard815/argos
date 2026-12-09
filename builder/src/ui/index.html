@@ -486,6 +486,22 @@
           </div>
         </div>
       </div>
+      <div class="card" style="margin-top:14px" id="rlCard">
+        <div class="card-head"><h2>Saved runs</h2><span class="spacer"></span>
+          <span class="hint" id="rlNote" style="margin:0"></span>
+          <button class="btn sm ghost" id="rlRefresh"><i data-icon="refresh"></i>Refresh</button></div>
+        <p class="hint">Engine output kept on disk, written as it happens (synced every second), so it survives a crash or a host reset: the last model runs, benchmarks and checklist runs. A log that was <b>never closed</b> ended with Argos or the host going down: its last lines are what the engine printed last.</p>
+        <div class="table-wrap"><table id="rlTable" class="dense"></table></div>
+        <div id="rlViewer" style="display:none;margin-top:12px">
+          <div class="card-head"><h2 id="rlTitle" class="mono-sm" style="overflow:hidden;text-overflow:ellipsis"></h2><span class="spacer"></span>
+            <input type="search" id="rlFilter" placeholder="Filter lines…" style="width:160px">
+            <label class="row muted mono-sm" title="Show only the end of the log (with its header), and keep reading it while it grows"><input type="checkbox" id="rlTail" checked> tail</label>
+            <label class="row muted mono-sm"><input type="checkbox" id="rlFollow" checked> follow</label>
+            <a class="btn sm ghost" id="rlDownload" href="#" download><i data-icon="download"></i>Download</a>
+            <button class="btn sm ghost" id="rlClose">Close</button></div>
+          <pre class="log logs-big" id="rlLog"></pre>
+        </div>
+      </div>
       <div class="card" style="margin-top:14px">
         <div class="card-head"><h2>GPU processes</h2><span class="spacer"></span>
           <span class="hint" id="gpuProcNote" style="margin:0"></span>

@@ -52,6 +52,16 @@ def make_rig(c) -> Rig:
     from .core import _custom_cache, refresh_schedule
 
     rig = Rig()
+    # the whole tune is one entry in Logs -> Benchmarks: every launch's output, in order
+    # (opened at the first launch: a preview or a profile save builds a rig too, and launches nothing)
+    from .. import runlogs
+    logs: list = []
+
+    def tune_log():
+        if not logs:
+            logs.append(runlogs.open_run("bench", f"autotune-{int(time.time() * 1000)}", "auto-tune", "", None,
+                                         notes={"kind": "auto-tune: every launch it tried, in order"}))
+        return logs[0]
 
     def launch(command: str, label: str):
         always = c.settings.get("always")
@@ -60,13 +70,22 @@ def make_rig(c) -> Rig:
             command = on_server(parse_command(command), c.servers.default_parts()).to_string()
         except ValueError:
             pass
-        return c.runner.launch(command, base_model="", profile_name=f"auto-tune: {label}"[:120])
+        run = c.runner.launch(command, base_model="", profile_name=f"auto-tune: {label}"[:120])
+        tune_log().line(f"launch {run.launch_id} ({label}): {runlogs.redact_command(command)}")
+        tune_log().line(f"gpus: {runlogs.gpus(command, run.env)}")
+        tune_log().follow(run.log_path, "[launch] ")
+        return run
+
+    def stop(run) -> None:
+        c.runner.stop(run.launch_id)
+        tune_log().unfollow(run.log_path)
+        tune_log().line(f"launch {run.launch_id} stopped ({runlogs.exit_text(run.exit_code)})")
 
     def checklist(cid: str, target: dict, stop, timeout: float) -> dict:
         cl = c.checklists.library.get(cid)
         if not cl:
             raise LookupError(f"no checklist {cid}")
-        run = c.checklists.start(cl, target, {}, judge="self", repeats=1)
+        run = c.checklists.start(cl, target, {}, judge="self", repeats=1, keep_log=False)
         t0 = time.time()
         while run.state == "running":
             if stop.is_set() or time.time() - t0 > timeout:
@@ -122,7 +141,8 @@ def make_rig(c) -> Rig:
 
     rig.launch = launch
     rig.health = lambda run: c.runner.health(run, timeout=1.0)
-    rig.stop = lambda run: c.runner.stop(run.launch_id)
+    rig.stop = stop
+    rig.close = lambda state="": logs and logs[0].close("exit status 0" if state != "failed" else "exit status 1", state)
     rig.read_log = lambda run, tail: c.runner.read_log(run.launch_id, tail_bytes=tail) or ""
     rig.base_url = lambda run: c.runner._url(run, "")
     rig.bench = lambda url, words, n, timeout: Runner.bench_url(url, prompt_words=words, n_predict=n, timeout=timeout)

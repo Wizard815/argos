@@ -118,6 +118,8 @@ class Runner:
                         "its launcher, e.g. /app/bin/remote-llama rocm."
                     ) from exc
                 raise LaunchError(f"could not start {cmd.program!r}: {exc.strerror or exc}") from exc
+        from . import runlogs
+        runlogs.watch_fsync(log_path, proc)  # fsynced every second while it runs: a host reset loses about a second
         run = Run(launch_id=launch_id, command=cmd.to_string(), env=dict(cmd.env),
                   base_model=base_model, profile_name=profile_name,
                   host=host, port=s["port"] or 8080, log_path=log_path,

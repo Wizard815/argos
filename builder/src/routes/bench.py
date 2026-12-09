@@ -110,6 +110,9 @@ def bench_start():
         model_file = cmd.summary()["model"] if cmd else ""
         meta = {"profile_name": m["profile_name"], "base_model": m["base_model"], "command": m["command"],
                 "params": d.get("params") or {}, "running": m["id"]}
+        launch = c.runner.get(m["id"]) if m["where"] != "engine" else None
+        if launch:  # a Playground launch: its log goes into the benchmark's log as it runs
+            meta["follow_log"] = launch.log_path
         if c.benches.current():
             return err("a benchmark is already running: stop it first, or wait for it", 409)
         pid = next((p["profile_id"] for p in c.store.list_profiles() if p["name"] == m["profile_name"]), "") if m["profile_name"] else ""

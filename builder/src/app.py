@@ -429,6 +429,8 @@ def create_app(config: dict | None = None) -> Flask:
     except OSError as exc:  # a read-only data folder: Argos runs its own tools or none
         event("settings", f"GPU tools: could not write the server stand-ins in {gpu_tools_dir}: {exc}", level="warn")
     app.extensions["runner"] = runner
+    from . import runlogs
+    runlogs.clear_markers()  # no benchmark or checklist runs yet: the engine appends to none
     atexit.register(runner.stop_all)
     atexit.register(inventory.close_all)
     if cfg["BACKGROUND"]:

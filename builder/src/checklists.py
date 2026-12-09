@@ -650,6 +650,15 @@ class Run:
     log: str = ""
     stop_event: Any = field(default_factory=threading.Event)
     run_code: bool = False  # run the files the model writes (file.run), sandboxed
+    runlog: Any = None  # its file on persistent disk (runlogs.RunLog): Logs -> Checklist runs
+
+    def __setattr__(self, name, value):
+        # what is added to the run's log also goes to its file, as it happens
+        if name == "log":
+            rl, old = self.__dict__.get("runlog"), self.__dict__.get("log", "")
+            if rl and isinstance(value, str) and len(value) > len(old) and value.startswith(old):
+                rl.line(value[len(old):])
+        object.__setattr__(self, name, value)
 
     def score(self) -> dict:
         graded = [i for i in self.items if i.get("passed") is not None]
@@ -703,7 +712,8 @@ class Runner:
         return True
 
     def start(self, cl: Checklist, target: dict, overrides: dict, judge: str = "", repeats: int = 1,
-              inspect_args: Optional[dict] = None, run_code: bool = False) -> Run:
+              inspect_args: Optional[dict] = None, run_code: bool = False, keep_log: bool = True) -> Run:
+        """``keep_log``: write the run to Logs -> Checklist runs (an auto-tune's checks go in its own log)."""
         if cl.error:
             raise ChecklistError(f"{cl.name}: {cl.error}")
         doc = None
@@ -721,6 +731,8 @@ class Runner:
                       sampling=_sampling(doc, overrides) if doc is not None else {k: v for k, v in overrides.items() if v not in (None, "")}, judge=judge or "self",
                       repeats=max(1, min(int(repeats or 1), 10)), run_code=bool(run_code))
             self._current = run
+        if keep_log:
+            run.runlog = _open_runlog(run)
         work = self._yaml if doc is not None else self._inspect
         threading.Thread(target=self._wrap, args=(run, work, doc if doc is not None else (cl, inspect_args or {})),
                          daemon=True, name=f"checklist-{run.run_id}").start()
@@ -736,6 +748,11 @@ class Runner:
             run.state, run.error = "failed", str(exc)
             run.log += f"error: {exc}\n"
         run.ended_at = time.time()
+        if run.runlog:
+            s = run.score()
+            run.runlog.line(f"{run.state}" + (f": {s['passed']}/{s['total']} passed" if s["total"] else "")
+                            + (f" ({run.error})" if run.error else ""))
+            run.runlog.close("exit status 0" if run.state != "failed" else "exit status 1", run.state)
         try:
             self.library.save_run(run.to_dict())
         except OSError as exc:
@@ -921,6 +938,26 @@ class Runner:
                 run.error = str((data.get("error") or {}).get("message") or data.get("status"))
         finally:
             shutil.rmtree(logdir, ignore_errors=True)
+
+
+SPECIAL_JUDGES = ("assistant", "the model itself", "self", "later")
+
+
+def _open_runlog(run: Run):
+    """The run's file in Logs -> Checklist runs. The engine adds the output of the model asked (and of an engine
+    judge) while the run lasts; a Playground launch's own log file is copied in as it grows."""
+    from . import runlogs
+    t = run.target or {}
+    follow = t.get("launch_log") or ""
+    models = [] if follow else [t.get("engine_model") or t.get("model") or ""]
+    if run.judge and run.judge not in SPECIAL_JUDGES:
+        models.append(run.judge)
+    rl = runlogs.open_run("checklist", run.run_id, t.get("model") or "model", t.get("command") or "", None, models,
+                          notes={"checklist": (run.checklist or {}).get("name"), "profile": t.get("profile_name"),
+                                 "judge": run.judge, "sampling": json.dumps(run.sampling), "repeats": run.repeats})
+    if follow:
+        rl.follow(follow, "[launch] ")
+    return rl
 
 
 def _score_passed(value) -> Optional[bool]:

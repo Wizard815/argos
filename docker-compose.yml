@@ -43,6 +43,11 @@ services:
       # GPU nodes: other PCs running argos-node (docker/node) lend their GPUs. The same long random
       # string on Argos and on every node; empty turns nodes off. See docs/kb/guides/routing/gpu-nodes.md
       - ARGOS_NODE_TOKEN=${ARGOS_NODE_TOKEN:-}
+      # Engine run logs (Logs -> Saved runs): every engine's output, fsynced every second, the last
+      # ARGOS_ENGINE_LOG_KEEP model runs, benchmarks and checklist runs each. Empty turns them off.
+      # Keep it on real disk: a log on a RAM disk is gone with the crash it should explain.
+      - ARGOS_ENGINE_LOG_DIR=${ARGOS_ENGINE_LOG_DIR-/data/engine-logs}
+      - ARGOS_ENGINE_LOG_KEEP=${ARGOS_ENGINE_LOG_KEEP:-5}
     depends_on:
       postgres:
         condition: service_healthy

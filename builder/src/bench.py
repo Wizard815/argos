@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from . import runlogs
 from .command import LaunchCommand, parse_command
 
 # form field -> llama-bench flag; a value may be a comma list, which llama-bench sweeps
@@ -218,6 +219,7 @@ class BenchRun:
     proc: Any = None
     saved: int = 0
     stop_event: Any = None  # set to stop a run against a running server
+    runlog: Any = field(default_factory=runlogs.off)  # its file on persistent disk: Logs -> Benchmarks
 
     @property
     def running(self) -> bool:
@@ -255,6 +257,9 @@ class Benches:
                                         env={**os.environ, **env}, start_new_session=True)
         except OSError as exc:
             raise RuntimeError(f"could not start {argv[0]}: {exc}") from None
+        model = meta.get("profile_name") or meta.get("base_model") or os.path.basename(argv[argv.index("-m") + 1] if "-m" in argv[:-1] else "")
+        run.runlog = runlogs.open_run("bench", run.bench_id, model or "llama-bench", argv, env,
+                                      notes={"kind": "llama-bench", "profile": meta.get("profile_name")})
         with self._lock:
             self._runs[run.bench_id] = run
             self._order = (self._order + [run.bench_id])[-20:]
@@ -273,6 +278,17 @@ class Benches:
         run = BenchRun(bench_id=f"bench-{int(time.time() * 1000)}-{os.urandom(2).hex()}",
                        argv=["requests to", bench.base], env={}, meta={**meta, "mode": "running"})
         run.stop_event = threading.Event()
+        # the engine model behind ".../upstream/<model>": its output goes to this run's log while it runs
+        engine_model = ""
+        if "/upstream/" in bench.base:
+            from urllib.parse import unquote
+            engine_model = unquote(bench.base.rsplit("/upstream/", 1)[1])
+        run.runlog = runlogs.open_run("bench", run.bench_id, engine_model or meta.get("base_model") or "server",
+                                      meta.get("command") or "", None, [engine_model] if engine_model else [],
+                                      notes={"kind": "requests to a running server", "url": bench.base,
+                                             "profile": meta.get("profile_name")})
+        if meta.get("follow_log"):  # a Playground launch: its own log file
+            run.runlog.follow(meta["follow_log"], "[launch] ")
         with self._lock:
             self._runs[run.bench_id] = run
             self._order = (self._order + [run.bench_id])[-20:]
@@ -295,13 +311,16 @@ class Benches:
                     with self._lock:
                         run.results.append(r)
                         run.output += f"{r['test']}: {avg:.2f} ± {sd:.2f} t/s\n"
+                    run.runlog.line(f"{r['test']}: {avg:.2f} ± {sd:.2f} t/s")
             except InterruptedError:
                 pass
             except Exception as exc:  # noqa: BLE001 - reported in the run's output
                 ok = False
                 run.output += f"error: {exc}\n"
+                run.runlog.line(f"error: {exc}")
             run.exit_code = 0 if ok else 1
             run.ended_at = time.time()
+            run.runlog.close(runlogs.exit_text(run.exit_code), "stopped" if run.stopped else "done" if ok else "failed")
             if self.on_done:
                 try:
                     self.on_done(run)
@@ -309,12 +328,14 @@ class Benches:
                     pass
 
         run.output = f"{len(tests)} test(s) × {reps} against {bench.base}: nothing is unloaded or restarted\n"
+        run.runlog.line(run.output)
         threading.Thread(target=work, daemon=True, name=f"bench-{run.bench_id}").start()
         return run
 
     def _read(self, run: BenchRun) -> None:
         for raw in iter(run.proc.stdout.readline, b""):
             line = raw.decode("utf-8", "replace").replace("\r", "")
+            run.runlog.write(line)
             r = parse_line(line)
             with self._lock:
                 if r:
@@ -326,6 +347,7 @@ class Benches:
                     run.output += line
         run.exit_code = run.proc.wait()
         run.ended_at = time.time()
+        run.runlog.close(runlogs.exit_text(run.exit_code), "stopped" if run.stopped else "done" if run.exit_code == 0 else "failed")
         if self.on_done:
             try:
                 self.on_done(run)

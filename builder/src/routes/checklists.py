@@ -36,8 +36,15 @@ def _target(c, d: dict) -> dict:
         m = next((x for x in _running(c) if x["id"] == d["running"]), None)
         if not m:
             raise LookupError("that model is not running (or not ready yet)")
-        return {"model": m["base_model"] or "model", "base_url": m["url"].rstrip("/") + "/v1", "label": m["label"],
-                "profile_name": m["profile_name"], "command": m["command"], "judge_url": url.rstrip("/") + "/v1" if url else ""}
+        t = {"model": m["base_model"] or "model", "base_url": m["url"].rstrip("/") + "/v1", "label": m["label"],
+             "profile_name": m["profile_name"], "command": m["command"], "judge_url": url.rstrip("/") + "/v1" if url else ""}
+        launch = c.runner.get(m["id"]) if m["where"] != "engine" else None
+        if launch:  # a Playground launch: Logs -> Checklist runs copies its log file
+            t["launch_log"] = launch.log_path
+        elif "/upstream/" in m["url"]:  # the engine's own name for it, which its log is under
+            from urllib.parse import unquote
+            t["engine_model"] = unquote(m["url"].rstrip("/").rsplit("/upstream/", 1)[1])
+        return t
     model = str(d.get("model") or "").strip()
     if not model:
         raise LookupError("pick a model to test")

@@ -788,16 +788,24 @@ def launch_bench(launch_id):
         n_predict = max(1, min(int(d.get("n_predict", 128)), 8192))
     except (TypeError, ValueError):
         return err("prompt_words and n_predict must be integers")
+    from .. import runlogs
     eng = _engine_launch(launch_id)
     if eng:
         url, launch = eng
         mid = launch["base_model"]
+        # Logs -> Benchmarks: the request, and the engine's output while it runs
+        rl = runlogs.open_run("bench", f"quick-{int(time.time() * 1000)}", mid, launch.get("command") or "", None, [mid],
+                              notes={"kind": f"one request: {words} words in, {n_predict} tokens out"})
         try:
             timings = c.runner.bench_url(f"{url.rstrip('/')}/upstream/{quote(mid, safe='')}/completion",
                                          prompt_words=words, n_predict=n_predict, where=f"through the engine ({mid})")
         except LaunchError as exc:
+            rl.line(f"failed: {exc}")
+            rl.close("exit status 1", "failed")
             c.event("bench", f"benchmark failed for {mid}: {exc}", level="error")
             return err(str(exc), 502)
+        rl.line(f"{timings.get('tokens_per_second') or 0:.2f} t/s generation, {timings.get('prompt_per_second') or 0:.1f} t/s prompt")
+        rl.close("exit status 0", "done")
         rec = c.recorder.record(launch_id, timings=timings, note=d.get("note") or "", run=_EngineRun(launch),
                                 log_text=_engine_log(url, mid))
         c.assistant.warm_embed()  # the new numbers are worth searching: start the embedder
@@ -807,11 +815,19 @@ def launch_bench(launch_id):
     run = _run_or_404(launch_id)
     if not run.running:
         return err("process is not running")
+    rl = runlogs.open_run("bench", f"quick-{int(time.time() * 1000)}", run.profile_name or run.base_model or run.launch_id,
+                          run.command, run.env, notes={"kind": f"one request: {words} words in, {n_predict} tokens out",
+                                                       "launch": run.launch_id})
+    rl.follow(run.log_path, "[launch] ")
     try:
         timings = c.runner.bench(run, prompt_words=words, n_predict=n_predict)
     except LaunchError as exc:
+        rl.line(f"failed: {exc}")
+        rl.close("exit status 1", "failed")
         c.event("bench", f"benchmark failed for {run.base_model or run.launch_id}: {exc}", level="error")
         return err(str(exc), 502)
+    rl.line(f"{timings.get('tokens_per_second') or 0:.2f} t/s generation, {timings.get('prompt_per_second') or 0:.1f} t/s prompt")
+    rl.close("exit status 0", "done")
     rec = c.recorder.record(run.launch_id, timings=timings, note=d.get("note") or "")
     c.assistant.warm_embed()  # the new numbers are worth searching: start the embedder
     c.event("bench", f"benchmark {rec['base_model']}: {rec['tokens_per_second'] or 0:.1f} t/s gen, "

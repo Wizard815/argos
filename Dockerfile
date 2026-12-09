@@ -92,6 +92,7 @@ ENV ARGOS_ENGINE_URL=http://127.0.0.1:8081 \
     # contend for its lock, and when one wins the other's reads block forever.
     ARGOS_DB=/data/argos.db \
     ARGOS_RUNS_DIR=/data/runs \
+    ARGOS_ENGINE_LOG_DIR=/data/engine-logs \
     ARGOS_SCHEDULE_FILE=/app/config.d/scheduler.generated.yaml \
     HOST=0.0.0.0 \
     PORT=8080

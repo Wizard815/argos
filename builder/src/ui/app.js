@@ -428,7 +428,7 @@ const onShow = {
   schedule: () => { loadSchedule(); loadLive(); },
   inventory: () => loadInventory(),
   logs: () => loadLogs(),
-  serverlogs: () => { loadServerLogs(true); loadGpuProcs(); },
+  serverlogs: () => { loadServerLogs(true); loadGpuProcs(); loadRunLogs(); },
   assistant: () => loadAssistant(),
   env: () => loadEnv(),
   servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
@@ -5028,6 +5028,79 @@ async function loadServerLogs(force) {
     ]);
   } catch (e) { /* the engine may be restarting */ }
 }
+// ── Logs → Saved runs: engine output on persistent disk (model runs, benchmarks, checklist runs) ──
+const RL = { data: null, sel: null, len: -1, closed: new Set(), sort: { key: null, asc: false }, busy: false };
+const RL_ORDER = ["model", "bench", "checklist"];
+function rlSize(b) {
+  if (b == null) return DASH;
+  return b < 1024 ? `${b} B` : b < 1 << 20 ? `${num(b / 1024, 0)} KB` : b < 1 << 30 ? `${num(b / (1 << 20), 1)} MB` : `${num(b / (1 << 30), 2)} GB`;
+}
+function rlWhen(ts) { return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : DASH; }
+function rlStatus(r) {
+  const cls = { ok: "ok", running: "", failed: "bad", "not-closed": "warn" }[r.status] ?? "";
+  const label = { ok: "closed", running: "running", failed: "failed", "not-closed": "never closed" }[r.status] || r.status;
+  return h("span", { class: `pill ${cls}`, title: r.status_text || "" }, label);
+}
+async function loadRunLogs() {
+  if (RL.busy) return;
+  RL.busy = true;
+  try { RL.data = await api("GET", "/api/runlogs"); } catch (e) { RL.data = null; } finally { RL.busy = false; }
+  renderRunLogs();
+  if (RL.sel) loadRunLog(false);
+}
+function renderRunLogs() {
+  const D = RL.data;
+  if (!D) { fill($("#rlTable"), h("tbody", {}, h("tr", {}, h("td", {}, h("div", { class: "empty" }, "Could not read the saved runs."))))); return; }
+  fill($("#rlNote"), D.dir ? `${D.dir} · last ${D.keep} of each` : "off: ARGOS_ENGINE_LOG_DIR is not set");
+  const rows = RL_ORDER.flatMap((c) => (D.logs[c] || []));
+  renderTable($("#rlTable"), [
+    { key: "model", label: "Model", cell: (r) => h("td", { class: "mono-sm", title: `${r.model}${r.run ? `\nrun ${r.run}` : ""}\n${r.command || ""}` }, mname(r.model) || r.name) },
+    { key: "started", label: "Started", cell: (r) => h("td", { title: r.name }, rlWhen(r.started)) },
+    { key: "dur", label: "Ran", num: true, sort: (r) => (r.ended || r.last_write || 0) - (r.started || 0),
+      cell: (r) => h("td", { class: "num", title: r.ended ? `ended ${rlWhen(r.ended)}` : `last written ${rlWhen(r.last_write)}` }, dur((r.ended || r.last_write || r.started) - r.started)) },
+    { key: "size", label: "Size", num: true, cell: (r) => rlSize(r.size) },
+    { key: "gpus", label: "GPUs", cell: (r) => h("td", { class: "mono-sm", title: r.gpus }, (r.gpus || "").startsWith("not pinned") ? "any" : (r.gpus || DASH).replace(/_VISIBLE_DEVICES/g, "")) },
+    { key: "status", label: "Status", cell: (r) => h("td", {}, rlStatus(r), r.exit && r.status !== "ok" ? h("span", { class: "muted mono-sm", style: "margin-left:6px" }, r.exit) : null) },
+  ], rows, RL.sort, "No saved runs yet: the next model start, benchmark or checklist run writes one.", {
+    group: (r) => ({ key: r.category, label: D.labels[r.category] || r.category }),
+    groupOrder: (a, b) => RL_ORDER.indexOf(a.key) - RL_ORDER.indexOf(b.key),
+    collapsed: RL.closed,
+    onToggle: (k) => { RL.closed.has(k) ? RL.closed.delete(k) : RL.closed.add(k); renderRunLogs(); },
+    onRow: (r) => { RL.sel = { category: r.category, name: r.name, model: r.model }; RL.len = -1; renderRunLogs(); loadRunLog(true); },
+    rowClass: (r) => (RL.sel && RL.sel.category === r.category && RL.sel.name === r.name ? "sel" : ""),
+  });
+}
+async function loadRunLog(force) {
+  const sel = RL.sel;
+  const box = $("#rlViewer");
+  if (!sel) { box.style.display = "none"; return; }
+  box.style.display = "";
+  const url = `/api/runlogs/${encodeURIComponent(sel.category)}/${encodeURIComponent(sel.name)}`;
+  $("#rlDownload").href = `${url}?download=1`;
+  $("#rlTitle").textContent = `${RL.data?.labels?.[sel.category] || sel.category} · ${sel.name}`;
+  try {
+    const res = await fetch(`${url}${$("#rlTail").checked ? "?tail=400000" : ""}`);
+    const text = res.ok ? await res.text() : `(no log: HTTP ${res.status}: it may have been rotated out)`;
+    if (sel !== RL.sel || (!force && text.length === RL.len)) return;
+    RL.len = text.length;
+    const q = $("#rlFilter").value.trim().toLowerCase();
+    const lines = text.split("\n").filter((l) => !q || l.toLowerCase().includes(q));
+    const pre = $("#rlLog");
+    const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    fill(pre, lines.length ? lines.map((line) => {
+      const cls = line.startsWith("#argos ") || line.startsWith("[argos]") ? "muted" : SL_ERR.test(line) ? "ln-err" : SL_PERF.test(line) ? "ln-perf"
+        : /listening|all slots are idle|model loaded/i.test(line) ? "ln-ok" : "";
+      return [cls ? h("span", { class: cls }, line) : line, "\n"];
+    }) : h("span", { class: "muted" }, text ? "No line matches." : "Empty."));
+    if ($("#rlFollow").checked && (atBottom || force)) pre.scrollTop = pre.scrollHeight;
+  } catch (e) { /* the app may be restarting */ }
+}
+function initRunLogs() {
+  $("#rlRefresh").onclick = () => loadRunLogs();
+  $("#rlClose").onclick = () => { RL.sel = null; renderRunLogs(); loadRunLog(true); };
+  $("#rlTail").addEventListener("change", () => loadRunLog(true));
+  $("#rlFilter").addEventListener("input", debounce(() => loadRunLog(true), 150));
+}
 /** Schedule -> Live: the loop guard. A client sending the same request again and again is flagged, and its
  * requests to that model stopped when set to; let it run, or stop one by hand. */
 function guardCard(G) {
@@ -9143,7 +9216,11 @@ async function tick() {
   try {
     await refreshLaunches();
     busy = S.launches.some((l) => l.running && !l.engine);
-    if (S.view === "serverlogs") loadServerLogs(false);
+    if (S.view === "serverlogs") {
+      loadServerLogs(false);
+      if (RL.sel && $("#rlFollow").checked) loadRunLog(false);  // a log still being written grows here
+      if (tickCount % 5 === 0) loadRunLogs();
+    }
     if (S.view === "playground") await pollSelected(false);
     const downloading = S.downloads.some((d) => d.status === "running" || d.status === "queued");
     if (downloading || (S.view === "models" && tickCount % 4 === 0)) { await loadDownloads(); busy = busy || downloading; }
@@ -9279,6 +9356,7 @@ function boot() {
   initBuilder();
   initPlayground();
   initServerLogs();
+  initRunLogs();
   initCallers();
   initAssistant();
   fillImportSelect();

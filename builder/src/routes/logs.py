@@ -281,3 +281,45 @@ def gpu_process_kill(pid):
     ctx().event("launch", f"{result}: PID {pid} ({row['name']}), which held {row['vram_gib'] or '?'} GiB of GPU memory",
                 level="warn", data={"pid": pid})
     return ok(result=result)
+
+
+# ----- Logs -> Saved runs: engine output on persistent disk (runlogs.py, the engine's internal/enginelog) -----
+@bp.get("/api/runlogs")
+def runlogs_list():
+    """The kept logs, by set: model runs, benchmarks, checklist runs (newest first)."""
+    from .. import runlogs
+    return ok(dir=runlogs.root(), keep=runlogs.keep(), labels=runlogs.LABELS, logs=runlogs.list_logs())
+
+
+@bp.get("/api/runlogs/<category>/<name>")
+def runlogs_read(category, name):
+    """One log as text: ``?tail=<bytes>`` for its end (with its header), ``?download=1`` for the whole file."""
+    from flask import abort, current_app
+    from .. import runlogs
+    path = runlogs.file_path(category, name)
+    if not path:
+        abort(404)
+    if request.args.get("download") == "1":
+        # the file may still grow (a running engine): send it as it is now, to that length
+        import os
+        size = os.path.getsize(path)
+
+        def chunks():
+            left = size
+            with open(path, "rb") as f:
+                while left > 0:
+                    b = f.read(min(left, 1 << 20))
+                    if not b:
+                        return
+                    left -= len(b)
+                    yield b
+        return current_app.response_class(chunks(), mimetype="text/plain", headers={
+            "Content-Disposition": f'attachment; filename="argos-{category}-{name}"', "Content-Length": str(size),
+            "Cache-Control": "no-store"})
+    tail = max(0, min(request.args.get("tail", 0, type=int), 64 << 20))
+    try:
+        text = runlogs.read(path, tail)
+    except OSError:
+        abort(404)
+    from .core import ANSI
+    return current_app.response_class(ANSI.sub("", text), mimetype="text/plain", headers={"Cache-Control": "no-store"})
