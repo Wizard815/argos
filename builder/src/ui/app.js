@@ -4010,11 +4010,19 @@ function libraryGroupOf(m) {
   if (ML.by === "kind") { const k = KIND_GROUPS.find(([v]) => v === m.kind); return { key: `k:${m.kind}`, label: k ? k[1] : cap1(m.kind) }; }
   if (ML.by === "family") { const f = modelFamily(m); return { key: `f:${f}`, label: f }; }
   if (ML.by === "folder") return { key: `d:${m.dir}`, label: m.dir === "." ? "(top of the models folder)" : m.dir };
+  if (ML.by === "pc") {
+    // which PC has the file: this machine only, this machine and a node, or only a node (it runs there)
+    const on = m.on || ["local"], others = on.filter((n) => n !== "local");
+    if (!others.length) return { key: "p:0", label: "This machine only" };
+    return on.includes("local") ? { key: `p:1:${others.join(",")}`, label: `This machine and ${others.join(", ")}` }
+      : { key: `p:2:${others.join(",")}`, label: `Only on ${others.join(", ")}` };
+  }
   const g = myGroupOf(m);
   return g ? { key: `g:${g.name}`, label: g.name } : { key: "g:", label: "Ungrouped" };
 }
 function libraryGroupOrder(a, b) {
   if (ML.by === "kind") return KIND_GROUPS.findIndex(([v]) => `k:${v}` === a.key) - KIND_GROUPS.findIndex(([v]) => `k:${v}` === b.key);
+  if (ML.by === "pc") return a.key.localeCompare(b.key);
   if (ML.by === "mine") {
     const i = (g) => (g.key === "g:" ? 1e6 : ML.groups.findIndex((x) => `g:${x.name}` === g.key));
     return i(a) - i(b);
@@ -4180,7 +4188,7 @@ function renderLibrary() {
 
   // grouping controls
   const by = h("select", { title: "Group the list", "aria-label": "Group by" }, [["kind", "Group: kind"], ["family", "Group: name (Qwen, Gemma…)"], ["folder", "Group: folder"],
-    ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
+    ["pc", "Group: PC"], ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
   by.value = ML.by;
   by.addEventListener("change", () => { ML.by = by.value; mlSave(); renderLibrary(); });
   const keys = () => [...new Set(rows.map((m) => libraryGroupOf(m).key))];
