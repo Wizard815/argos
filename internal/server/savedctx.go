@@ -501,7 +501,23 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, up := s.RunningModels()[c.Model]; !up {
-			fail(http.StatusConflict, "model "+c.Model+" isn't loaded. Send it a message first, then restore")
+			// load it as the model starts, before its first request (the
+			// slot cache's ready hook), unless a restart's own save waits
+			key, _ := strconv.ParseUint(c.Key, 10, 64)
+			slotCache.Lock()
+			_, busy := slotCache.pending[c.Model]
+			if !busy {
+				slotCache.pending[c.Model] = []savedSlot{{slot: 0, file: c.File, sig: c.Sig, at: time.Now(), key: key, first: c.First, name: c.Name}}
+				if slotCache.log == nil {
+					slotCache.log = s.proxylog
+				}
+			}
+			slotCache.Unlock()
+			if busy {
+				fail(http.StatusConflict, "model "+c.Model+" isn't loaded and already has a cache waiting for its start. Send it a message first, then restore")
+				return
+			}
+			reply(http.StatusOK, map[string]any{"ok": true, "context": c, "queued": true, "note": "model " + c.Model + " isn't loaded; " + c.Name + " loads as it starts, before its first request"})
 			return
 		}
 		if req.IfNeeded {

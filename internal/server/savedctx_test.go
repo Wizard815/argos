@@ -213,3 +213,26 @@ func TestSavedCtx_RestoreIfNeededSkipsWhenASlotHoldsTheChat(t *testing.T) {
 	assert.Nil(t, out["skipped"])
 	assert.Len(t, *calls, 2, "restored")
 }
+
+func TestSavedCtx_RestoreOfAStoppedModelWaitsForItsStart(t *testing.T) {
+	s, calls, _ := ctxServer(t, "--slot-save-path /tmp", "")
+	send(s, turn("sys", "Plan the projectX garage shelves"))
+	code, _ := ctxCall(s, http.MethodPost, "/api/ctx/save", `{"name":"p","match":"Plan the projectX garage shelves"}`)
+	require.Equal(t, http.StatusOK, code)
+	stub := s.local.(*stubRouter)
+	stub.running = map[string]process.ProcessState{}
+	t.Cleanup(func() {
+		slotCache.Lock()
+		delete(slotCache.pending, "par")
+		slotCache.Unlock()
+	})
+	code, out := ctxCall(s, http.MethodPost, "/api/ctx/restore", `{"name":"p"}`)
+	require.Equal(t, http.StatusOK, code, out)
+	assert.Equal(t, true, out["queued"])
+	assert.Len(t, *calls, 1, "nothing loaded yet")
+	// the model comes up: the ready hook loads it into slot 0
+	restoreSlots("par", s.cfg.Models["par"].Proxy, s.cfg.Models["par"].Cmd)
+	require.Len(t, *calls, 2)
+	assert.Equal(t, "/slots/0?action=restore ctx-p.bin", (*calls)[1])
+	assert.True(t, sharedAffinity.holds("par", "Plan the projectX garage shelves"))
+}
