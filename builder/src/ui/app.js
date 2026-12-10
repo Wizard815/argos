@@ -7028,6 +7028,7 @@ document.addEventListener("DOMContentLoaded", () => {
 const ND = { data: null, timer: null };
 
 async function loadNodes() {
+  try { ND.mode = await api("GET", "/api/cluster/mode"); } catch (e) { ND.mode = null; }
   try {
     ND.data = await api("GET", "/api/nodes");
     const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
@@ -7083,10 +7084,66 @@ function ndModelRow(m, names) {
   return h("tr", {}, name, h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
 }
 
+/** How the other PCs are used: one pool (argos-node, Argos picks the PC) or peers (each PC its own Argos, picked by
+ * name as <pc>/<model>). One is on at a time: they would compete for the same GPUs. */
+function clusterModeCard() {
+  const m = ND.mode;
+  if (!m) return null;
+  const pick = async (mode) => {
+    if (mode === m.mode) return;
+    const why = mode === "peers"
+      ? "Switch to picking the PC by name? The GPU nodes are switched off (their models unload), and each peer PC's models are listed as <pc>/<model>."
+      : "Switch to one pool? Argos picks the PC for each profile again: the GPU nodes switched off for peers come back on, and the peers' models leave the list.";
+    if (!(await confirmBox(why, "Switch"))) return;
+    try {
+      const r = await api("PUT", "/api/cluster/mode", { mode });
+      toast(`${mode === "peers" ? "Peers: pick the PC by name" : "One pool: Argos picks the PC"}${r.nodes.length ? `. Switched ${mode === "peers" ? "off" : "on"}: ${r.nodes.join(", ")}` : ""}.`, r.problems.length ? "err" : "ok");
+      if (r.problems.length) toast(r.problems.join("; "), "err");
+      loadNodes();
+    } catch (e) { fail(e); }
+  };
+  const opt = (v, title, sub) => h("button", { type: "button", class: m.mode === v ? "on" : "", "aria-pressed": String(m.mode === v), onclick: () => pick(v) },
+    h("b", {}, title), h("div", { class: "muted mono-sm" }, sub));
+  const peers = m.mode === "peers" ? h("div", { class: "stack", style: "margin-top:12px" },
+    m.peers.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, ["PC", "Its Argos", "Models", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, m.peers.map((p) => h("tr", {}, h("td", {}, h("span", { class: "strong" }, p.name)), h("td", { class: "mono-sm" }, p.url),
+        h("td", {}, p.model_count == null ? h("span", { class: "muted" }, "reading…") : `${p.model_count} as ${p.name}/…`),
+        h("td", { class: "actions" }, iconBtn("trash", `Remove ${p.name}`, async () => {
+          if (!(await confirmBox(`Remove ${p.name}? Its models leave the list; apps calling ${p.name}/… get an error.`, "Remove"))) return;
+          try { await api("DELETE", `/api/providers/${encodeURIComponent(p.name)}`); loadNodes(); } catch (e) { fail(e); }
+        }, "ghost"))))))) : h("p", { class: "hint" }, "No peer PCs yet. Add each PC that runs its own Argos."),
+    btn("Add a PC", addPeerBox, "sm primary", "plus")) : null;
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "How the other PCs are used")),
+    h("div", { class: "seg cluster-mode", role: "group", "aria-label": "Cluster mode" },
+      opt("pool", "One pool: Argos picks the PC", "Other PCs run argos-node. Profiles go to a PC with the file and room; apps see one name."),
+      opt("peers", "Peers: pick the PC by name", "Other PCs run their own Argos. Their models show here as pc2/model; apps pick the PC.")),
+    peers);
+}
+
+function addPeerBox() {
+  const name = h("input", { type: "text", placeholder: "codebox", spellcheck: "false" });
+  const url = h("input", { type: "text", placeholder: "http://192.168.1.20:8080/v1", spellcheck: "false" });
+  const key = h("input", { type: "password", placeholder: "its API key, if it has keys on", autocomplete: "off" });
+  modal("Add a PC by name", h("div", { class: "stack" },
+    h("p", { class: "hint", style: "margin:0" }, "A PC that runs its own Argos. Every model it lists shows here as <name>/<model>, and requests for those go to it."),
+    h("label", { class: "field" }, h("span", {}, "Name (starts its models' names)"), name),
+    h("label", { class: "field" }, h("span", {}, "Its Argos, ending in /v1"), url),
+    h("label", { class: "field" }, h("span", {}, "API key"), key)), [
+    { label: "Cancel", run: (c) => c() },
+    { label: "Add", cls: "primary", icon: "plus", run: async (c) => {
+      try {
+        await api("POST", "/api/providers", { name: name.value.trim(), url: url.value.trim(), api_key: key.value, peer: true, all_models: true, label: "peer PC" });
+        c(); toast(`${name.value.trim()} added. Its models show up within a minute.`, "ok"); setTimeout(loadNodes, 1500);
+      } catch (e) { fail(e); }
+    } }]);
+}
+
 function renderNodes() {
   const d = ND.data;
   if (!d) return;
-  const out = [];
+  const out = [clusterModeCard()];
   if (!d.enabled) {
     out.push(h("div", { class: "card" }, h("h2", {}, "Nodes are off"),
       h("p", { class: "hint" }, "Set ARGOS_NODE_TOKEN in Argos's .env (any long random string) and restart Argos. "

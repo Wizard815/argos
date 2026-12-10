@@ -17,6 +17,22 @@ Without nodes, a llama.cpp container on another PC (a Server over SSH) only
 changes where `llama-server` starts. The pool still plans with this
 machine's cards, so the other PC's VRAM is never counted.
 
+## Two ways to use another PC
+
+The Cluster page switches between them. One is on at a time: they would
+compete for the same GPUs.
+
+- **One pool** (this guide): the other PC runs argos-node. Argos picks the
+  PC for each profile, and apps see one name.
+- **Peers:** the other PC runs its own full Argos. Add it on the Cluster
+  page with a name, its `/v1` URL and its API key. Every model it lists
+  shows here as `<name>/<model>`, e.g. `codebox/fast`, and apps pick the
+  PC by picking the name. Switching to peers switches the GPU nodes off
+  (their models unload); switching back turns on only the ones it
+  switched off.
+  The peer's list is read every minute in the background. A peer that is
+  down keeps its last list, and calls to it fail with its error.
+
 ## How it works
 
 - Every 5 seconds the node posts its GPUs (total and used VRAM) and the

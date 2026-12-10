@@ -228,6 +228,15 @@ def set_model_machines(base_url: str, model_id: str, machines: list, timeout: fl
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
 
 
+def set_node_enabled(base_url: str, name: str, enabled: bool, timeout: float = 30.0) -> dict:
+    """Switch a GPU node on or off (off: its models unload and the pool places nothing there)."""
+    req = urllib.request.Request(base_url.rstrip("/") + f"/api/nodes/{urllib.parse.quote(name, safe='')}",
+                                 data=json.dumps({"enabled": enabled}).encode(), method="PUT",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
 def inflight(base_url: str, timeout: float = 3.0) -> list[dict]:
     """The engine's ``GET /api/inflight``: requests still running, oldest first, each with ``elapsed_ms``.
     An engine without the endpoint has none to show."""
