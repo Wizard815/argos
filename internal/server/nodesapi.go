@@ -16,6 +16,7 @@ import (
 //
 //	POST   /api/nodes/heartbeat      a node reports itself (node token, not a key)
 //	GET    /api/nodes                machines, their GPUs, and where each model may run
+//	GET    /api/nodes/files          the model files each node has (for the Models library)
 //	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
 //	PUT    /api/nodes/{name}         {"enabled": false} switches a node off (its models unload)
 //	DELETE /api/nodes/{name}         forget a node until its next heartbeat
@@ -181,6 +182,27 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 		view.RPC = w
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// nodeFiles is one node's model files, for the Models library: a model whose
+// file is only on a node is listed there too, marked with the node.
+type nodeFiles struct {
+	Name     string       `json:"name"`
+	Online   bool         `json:"online"`
+	Disabled bool         `json:"disabled"`
+	Files    []nodes.File `json:"files"`
+}
+
+func (s *Server) handleAPINodeFiles(w http.ResponseWriter, r *http.Request) {
+	out := []nodeFiles{}
+	for _, n := range nodes.Default.List() {
+		files := n.Files
+		if files == nil {
+			files = []nodes.File{}
+		}
+		out = append(out, nodeFiles{Name: n.Name, Online: n.Online, Disabled: n.Disabled, Files: files})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": nodes.Default.Token() != "", "nodes": out})
 }
 
 // modelArg is the -m path of a command.

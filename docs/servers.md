@@ -135,7 +135,7 @@ keep the compiler in `llvm/bin`, TheRock builds (the gfx906 ones) in
 
 ## Running whisper, Kokoro or sd-server outside Argos
 
-Each runner card (Servers -> Others) has **Where it runs**. Anything outside
+Each runner card (Engines -> Others) has **Where it runs**. Anything outside
 Argos survives an Argos rebuild, and Argos needs no ROCm SDK for it.
 
 | Where it runs | Who starts it | VRAM | For |
@@ -221,7 +221,7 @@ To stop it coming back, keep the container's host keys on a volume, e.g. `- ./ll
 sshd's `HostKey` lines pointing there (or mount the whole `/etc/ssh`). A key that changes when nothing was recreated
 can mean something else is answering at that address: check before you forget it.
 
-## Runners on another server (Servers -> Local -> Run on)
+## Runners on another server (Engines -> Local -> Run on)
 
 whisper.cpp and stable-diffusion.cpp can run in their own container instead of inside Argos. Add that container on
 this page first (a key, and **Check** says connected). Then on the runner's card set **Run on** to that server and, if

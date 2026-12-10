@@ -410,7 +410,7 @@ const S = {
   lastBench: {},        // launch id -> last recorded run
 };
 const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
-  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Servers", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
+  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Cluster", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
 function once(key, fn) {
@@ -431,7 +431,8 @@ const onShow = {
   serverlogs: () => { loadServerLogs(true); loadGpuProcs(); },
   assistant: () => loadAssistant(),
   env: () => loadEnv(),
-  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
+  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); },
+  cluster: () => loadNodes(),
   integrations: () => loadIntegrations(),
   callers: () => loadCallers(),
   settings: () => loadSettings().then(renderSettings).then(loadIntegrations).then(() => {
@@ -803,7 +804,73 @@ const B = { cmd: "", parsed: null, profileId: null, source: "", layout: "multi",
 
 const isDirty = () => !!B.parsed && (B.cmd !== B.saved.cmd || $("#bName").value.trim() !== B.saved.name);
 function markSaved() { B.saved = { cmd: B.cmd, name: $("#bName").value.trim(), base: $("#bBase").value }; renderDirty(); }
-function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); }
+function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); renderRunsOn(); }
+
+// ── Runs on: which PC runs this preset ───────────────────────
+// With a GPU node (argos-node) connected, a preset can run on this machine or on a node that has the model's file.
+// The pick is the engine's own (Cluster shows the same one), keyed by the preset's Argos model id.
+const RUN = { for: undefined, data: null, busy: false };
+async function renderRunsOn(force = false) {
+  const field = $("#bRunsField"), sel = $("#bRuns");
+  if (!field) return;
+  const key = B.profileId || "";
+  if (force || RUN.for !== key) {
+    RUN.for = key;
+    RUN.data = null;
+    if (key) {
+      try { RUN.data = await api("GET", `/api/profiles/${encodeURIComponent(key)}/machines`); } catch (e) { RUN.data = null; }
+      if (RUN.for !== key) return; // another preset was opened meanwhile
+    }
+  }
+  const m = builderModel();
+  const libOn = (m && m.on) || [];
+  const nodesNow = (RUN.data && RUN.data.machines) || (S.library && S.library.machines) || [];
+  if (!nodesNow.length && !(m && m.remote)) { field.hidden = true; return; }
+  field.hidden = false;
+  if (!B.profileId) {
+    fill(sel, h("option", { value: "" }, "Save the preset first"));
+    sel.disabled = true;
+    field.title = "Where a preset runs is set once it is saved";
+    return;
+  }
+  const row = RUN.data && RUN.data.model;
+  const has = new Set([...libOn, ...((row && row.file_on) || [])]);
+  const withFile = nodesNow.filter((n) => has.has(n));
+  const remote = !!(m && m.remote);
+  const opts = [{ v: "", l: remote ? "Automatic: a PC that has the file" : `Follow config (${((row && row.configured) || ["local"]).map(machineName).join(" → ")})` }];
+  if (!remote) opts.push({ v: "local", l: "This machine only" });
+  for (const n of withFile) {
+    if (!remote) {
+      opts.push({ v: `${n},local`, l: `${n} first, else this machine` });
+      opts.push({ v: `local,${n}`, l: `This machine first, else ${n}` });
+    }
+    opts.push({ v: n, l: `Only ${n}` });
+  }
+  if (remote && withFile.length > 1) for (const n of withFile) opts.push({ v: [n, ...withFile.filter((x) => x !== n)].join(","), l: `${n} first, then the others` });
+  // one copy on this machine and one on each node, behind the one name: the second starts when the first is busy
+  if (!remote && withFile.length) opts.push({ v: "each", l: withFile.length > 1 ? "Every PC (one copy on each)" : "Both PCs (one copy on each)" });
+  const cur = ((row && row.pick) || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: row.pick.map(machineName).join(" → ") });
+  fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
+  sel.value = cur;
+  sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
+  const now = row && row.machine ? `Running now on ${machineName(row.machine)}. ` : "";
+  field.title = !(RUN.data && RUN.data.engine) ? "No Argos URL set, so there is nowhere to save the pick"
+    : `${now}A change applies the next time it loads; unload it to move it now.${withFile.length < nodesNow.length ? ` ${nodesNow.filter((n) => !has.has(n)).join(", ")} ${nodesNow.length - withFile.length > 1 ? "do" : "does"} not have the file.` : ""}`;
+}
+const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n === "each" ? "every PC (a copy on each)" : n);
+async function setRunsOn() {
+  const sel = $("#bRuns");
+  if (!B.profileId) return;
+  if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
+  RUN.busy = true;
+  try {
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: sel.value ? sel.value.split(",") : [] });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(", then ") : "what the config says"}. ${r.note || ""}`, "ok");
+  } catch (e) { fail(e); }
+  RUN.busy = false;
+  renderRunsOn(true);
+}
 
 // The model's default profile: what a client asking for the model's own name gets (Hermes keeps that one
 // name selected, so changing the default here needs no refresh there). Same switch as "serve" on Profiles.
@@ -1082,6 +1149,7 @@ function initBuilder() {
   $("#bSave").onclick = () => saveProfile(false);
   $("#bSaveNew").onclick = () => saveProfile(true);
   $("#bDefault").onclick = toggleBuilderDefault;
+  $("#bRuns").addEventListener("change", setRunsOn);
   $("#bLaunch").onclick = async () => { await B.queue; launch(B.cmd, $("#bBase").value.trim(), $("#bName").value.trim(), B.profileId); };
   $("#bCopy").onclick = async () => { await B.queue; copyText(B.layout === "multi" ? (B.parsed.run_multiline || B.parsed.multiline) : (B.parsed.run_command || B.parsed.command)); };
   $("#bRaw").onclick = () => { $("#bRawText").value = B.parsed.multiline; $("#bRawBox").hidden = false; $("#bPreview").hidden = true; $("#bRawText").focus(); };
@@ -3945,11 +4013,19 @@ function libraryGroupOf(m) {
   if (ML.by === "kind") { const k = KIND_GROUPS.find(([v]) => v === m.kind); return { key: `k:${m.kind}`, label: k ? k[1] : cap1(m.kind) }; }
   if (ML.by === "family") { const f = modelFamily(m); return { key: `f:${f}`, label: f }; }
   if (ML.by === "folder") return { key: `d:${m.dir}`, label: m.dir === "." ? "(top of the models folder)" : m.dir };
+  if (ML.by === "pc") {
+    // which PC has the file: this machine only, this machine and a node, or only a node (it runs there)
+    const on = m.on || ["local"], others = on.filter((n) => n !== "local");
+    if (!others.length) return { key: "p:0", label: "This machine only" };
+    return on.includes("local") ? { key: `p:1:${others.join(",")}`, label: `This machine and ${others.join(", ")}` }
+      : { key: `p:2:${others.join(",")}`, label: `Only on ${others.join(", ")}` };
+  }
   const g = myGroupOf(m);
   return g ? { key: `g:${g.name}`, label: g.name } : { key: "g:", label: "Ungrouped" };
 }
 function libraryGroupOrder(a, b) {
   if (ML.by === "kind") return KIND_GROUPS.findIndex(([v]) => `k:${v}` === a.key) - KIND_GROUPS.findIndex(([v]) => `k:${v}` === b.key);
+  if (ML.by === "pc") return a.key.localeCompare(b.key);
   if (ML.by === "mine") {
     const i = (g) => (g.key === "g:" ? 1e6 : ML.groups.findIndex((x) => `g:${x.name}` === g.key));
     return i(a) - i(b);
@@ -4042,12 +4118,12 @@ function modelMenu(btnEl, m) {
   popMenu(btnEl, [
     { label: "Rename…", icon: "pencil", run: () => renameModel(m) },
     { label: "Move to group…", icon: "layers", run: () => newGroupBox(m) },
-    m.listed_only ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
+    m.listed_only || m.remote ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
     m.listed_only ? null : ML.listed.has(m.id)
       ? { label: "Hide the base model from apps", icon: "x", run: () => setListed(m, false) }
       : { label: "Show the base model to apps", icon: "plug", run: () => setListed(m, true) },
     g ? { label: `Take out of ${g.name}`, icon: "x", run: () => saveGroups(ML.groups.map((x) => ({ name: x.name, models: x.models.filter((id) => id !== m.id) }))) } : null,
-    { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
+    m.remote ? null : { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
   ]);
 }
 
@@ -4105,17 +4181,17 @@ async function helpersBox(m) {
 function renderLibrary() {
   const lib = S.library;
   if (!lib) return;
-  $("#mSub").textContent = `Every model in ${lib.models_dir}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
+  $("#mSub").textContent = `Every model in ${lib.models_dir}${(lib.machines || []).length ? ` and on ${lib.machines.join(", ")} (GPU nodes)` : ""}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
   const q = $("#mSearch").value.trim().toLowerCase();
   const media = lib.media || [];
   const all = [...lib.models, ...media];
-  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
+  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${(m.on || []).join(" ")} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
   const audio = media.filter((m) => m.kind === "audio").length, image = media.length - audio;
   $("#mCount").textContent = [`${lib.models.length} model${lib.models.length === 1 ? "" : "s"}`, audio ? `${audio} audio` : null, image ? `${image} image` : null].filter(Boolean).join(" · ");
 
   // grouping controls
   const by = h("select", { title: "Group the list", "aria-label": "Group by" }, [["kind", "Group: kind"], ["family", "Group: name (Qwen, Gemma…)"], ["folder", "Group: folder"],
-    ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
+    ["pc", "Group: PC"], ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
   by.value = ML.by;
   by.addEventListener("change", () => { ML.by = by.value; mlSave(); renderLibrary(); });
   const keys = () => [...new Set(rows.map((m) => libraryGroupOf(m).key))];
@@ -4161,6 +4237,7 @@ function renderLibrary() {
       m.mmproj.length ? h("span", { class: "chip", title: `Vision projector (the first is used):\n${m.mmproj.join("\n")}` }, m.mmproj.length > 1 ? `mmproj ×${m.mmproj.length}` : "mmproj") : null,
       (m.mtp_head || []).length ? h("span", { class: "chip", title: `MTP head (the first is used):\n${m.mtp_head.join("\n")}` }, m.mtp_head.length > 1 ? `MTP head ×${m.mtp_head.length}` : "MTP head") : null,
       m.format && m.format !== "gguf" ? h("span", { class: "chip" }, m.format) : null,
+      machinePills(m),
       ML.listed && ML.listed.has(m.id) ? h("span", { class: "pill ok", title: "Apps see this base model in the model list and can call it. ⋯ → Hide the base model from apps." }, "shown to apps") : null,
       m.decision ? h("span", { class: "chip", title: "A llama.cpp decision model: apps ask it at POST /v1/systemone" }, `decision: ${m.decision}`) : null) },
     { key: "profiles", label: "Profiles", num: true, cell: (m) => (m.profiles
@@ -4176,11 +4253,20 @@ function renderLibrary() {
   ], rows, librarySort, empty, { ...groupOpts, subRows: (m) => (ML.files.has(m.path) ? modelFileRows(m) : []) });
 }
 
+/** Which PC has a model's file, once a GPU node (argos-node) is connected: "on pc2" for a model whose file is only
+ * on that PC (it runs there), "also on pc2" for one this machine has too. Nothing without nodes. */
+function machinePills(m) {
+  const on = m.on || [];
+  if (m.remote) return h("span", { class: "pill accent", title: `The file is only on ${on.join(" and ")}, not on this machine. Its profiles run there; this machine is never used for it.` }, `on ${on.join(", ")}`);
+  const others = on.filter((n) => n !== "local");
+  return others.length ? h("span", { class: "chip", title: `${others.join(" and ")} ${others.length > 1 ? "have" : "has"} this file too, so its profiles can run there. Pick where in the profile's Runs on.` }, `also on ${others.join(", ")}`) : null;
+}
+
 /** What happens to an audio or image model: the runner that serves it, or why none does. llama-server runs
- * neither, so these have no profile; a runner (Servers -> Others) is what serves them. */
+ * neither, so these have no profile; a runner (Engines -> Others) is what serves them. */
 function mediaStatus(m) {
   const st = m.runner_status;
-  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Servers → Others serves them." }, "listed only");
+  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Engines → Others serves them." }, "listed only");
   if (st.state === "served") return h("span", { class: "pill ok", title: st.why }, `served by ${st.label}`);
   const go = () => { show("servers"); const t = document.querySelector(`[data-tabs="servers"] [data-pane="local"]`); if (t) t.click(); };
   if (st.state === "own_model") return h("span", { class: "muted mono-sm", title: st.why }, `${st.label} uses its own model`);
@@ -6464,7 +6550,7 @@ const svAuto = (i) => SV_COLORS[1 + (i % (SV_COLORS.length - 1))][0];
 const blankServer = () => ({ id: null, name: "", kind: "ssh", host: "", port: 22, gpu: "auto", env_kind: "none", env_value: "", llama_server: "",
   model_dirs: [], download_dir: "", color: "", status: "unknown", engines: {}, has_key: false, is_default: false });
 
-// ── Servers → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
+// ── Engines → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
 const LC = { data: null, polling: {}, open: new Set(), catalog: {}, pick: {} };
 /** The models a runner can download: a dropdown of every choice (grouped) and a Download button. */
 function catalogRow(r) {
@@ -6952,7 +7038,7 @@ async function loadNodes() {
   } catch (e) { fail(e); }
   clearTimeout(ND.timer);
   // keep it live while the tab is open
-  if (S.view === "servers" && $(".tabs[data-tabs=servers] button.on")?.dataset.pane === "nodes") ND.timer = setTimeout(loadNodes, 5000);
+  if (S.view === "cluster") ND.timer = setTimeout(loadNodes, 5000);
 }
 
 const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
@@ -6994,7 +7080,11 @@ function ndModelRow(m, names) {
     : h("span", { class: "muted" }, m.state);
   const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
   const rpc = m.rpc && m.rpc.length ? m.rpc.join(", ") : h("span", { class: "muted" }, DASH);
-  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, rpc), h("td", {}, where));
+  // a saved profile is its own Argos model, <model>--<profile>: show the profile's name over its model
+  const [base, label] = m.id.includes("--") ? [m.id.slice(0, m.id.indexOf("--")), m.id.slice(m.id.indexOf("--") + 2)] : [m.id, ""];
+  const name = label ? h("td", { title: m.id }, h("span", { class: "strong" }, label), h("div", { class: "muted mono-sm" }, base))
+    : h("td", { title: m.id }, base, h("div", { class: "muted mono-sm" }, "the model's own command"));
+  return h("tr", {}, name, h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, rpc), h("td", {}, where));
 }
 
 /** rpc-server workers (pool.rpc): whether each answers and which models also use it. */
@@ -7048,9 +7138,9 @@ function renderNodes() {
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
   out.push(h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
-      h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
-    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Also uses (RPC)", "Now"].map((t) => h("th", {}, t)))),
+    h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room, never split across PCs; the default is this machine only. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Profile", "VRAM", "File on", "May run on", "Also uses (RPC)", "Now"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
   out.push(ndRPC(d.rpc || []));
   fill($("#ndList"), out);
@@ -8203,7 +8293,7 @@ function renderLive() {
     { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
-      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Servers → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
+      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
         : h("span", { class: "chip", title: "llama-server, on the default server" }, "llama.cpp"); } },
     { label: "GPU", cell: (m) => m.cards.length ? m.cards.join(", ") : DASH },
     { label: "Size", num: true, cell: (m) => m.size_known ? gib(m.size_gib) : h("span", { class: "pill warn", title: "no size: this model runs alone" }, "unknown") },
@@ -9198,7 +9288,6 @@ function initTabs() {
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
-    else if (bar.dataset.tabs === "servers" && b.dataset.pane === "nodes") loadNodes();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "defaults") loadServed();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "moe") loadMoe();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,6 +165,9 @@ type poolSwapper struct {
 	machines    map[string][]string
 	defMachines []string
 	modelFile   map[string]string
+	// nodeOnly models have no -m file on this machine: their file is only on
+	// a node, so they never run here (see machinesFor).
+	nodeOnly map[string]bool
 
 	mu     sync.RWMutex
 	placed map[string][]string // model -> card ids chosen at its last swap
@@ -253,6 +257,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		now:         time.Now,
 		machines:    make(map[string][]string),
 		modelFile:   make(map[string]string),
+		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
 	}
 	p.protectWaits = pc.ProtectWaits == nil || *pc.ProtectWaits
@@ -288,6 +293,11 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.machines[id] = pc.MachinesFor(id)
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
+			if f := p.modelFile[id]; strings.HasSuffix(strings.ToLower(f), ".gguf") {
+				if _, err := os.Stat(f); errors.Is(err, os.ErrNotExist) {
+					p.nodeOnly[id] = true
+				}
+			}
 		}
 		p.sizes[id] = modelVRAMGiB(mc)
 		if mc.VRAM <= 0 && pc.Sizes[id] > 0 {
@@ -636,6 +646,9 @@ func (p *poolSwapper) machinesFor(target string) []string {
 		return []string{nodes.Local}
 	}
 	out := p.nodes.Expand(list)
+	if p.nodeOnly[target] {
+		return p.nodeOnlyMachines(target, out)
+	}
 	if slices.Contains(out, nodes.Local) {
 		return out
 	}
@@ -647,6 +660,32 @@ func (p *poolSwapper) machinesFor(target string) []string {
 	// None of its machines is connected with the model file: run it here
 	// rather than not at all (the second PC is off, say).
 	return append(out, nodes.Local)
+}
+
+// nodeOnlyMachines is where a model whose file is not on this machine may
+// run: the nodes in its list that have the file, in order, else every online
+// node that has it. This machine is left out, since llama-server cannot open
+// a file that is not there; it stays only when no node has the file, so the
+// start fails with llama-server's own "file not found".
+func (p *poolSwapper) nodeOnlyMachines(target string, listed []string) []string {
+	var out []string
+	for _, m := range listed {
+		if m != nodes.Local && p.sizeOn(target, m) > 0 {
+			out = append(out, m)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, n := range p.nodes.Online() {
+		if p.sizeOn(target, n.Name) > 0 {
+			out = append(out, n.Name)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	return []string{nodes.Local}
 }
 
 // sizeOn is the GiB target needs on node m: its configured or estimated

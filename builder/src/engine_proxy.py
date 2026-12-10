@@ -384,6 +384,22 @@ def _fill_listed(engine_url: str, store, pnames: set) -> None:
         pass
 
 
+# What apps never see in the model list: the launch command (file paths, flags) and env. They need the name only;
+# Argos's own pages read the engine directly.
+HIDDEN_META = ("cmd", "env")
+
+
+def hide_launch(rows: list) -> list:
+    """The list rows without the launch details in ``meta.argos`` (``HIDDEN_META``)."""
+    out = []
+    for r in rows:
+        argos = ((r.get("meta") or {}).get("argos")) if isinstance(r, dict) else None
+        if isinstance(argos, dict) and any(k in argos for k in HIDDEN_META):
+            r = {**r, "meta": {**r["meta"], "argos": {k: v for k, v in argos.items() if k not in HIDDEN_META}}}
+        out.append(r)
+    return out
+
+
 def may_push(key: dict | None) -> bool:
     """May this request ask for X-Argos-Priority: high? A key with scheduler access "control", a logged-in browser
     (the Playground), or something inside the container."""
@@ -735,7 +751,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), key["rules"], groups)]
                 if arules and arules.get("models"):
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), arules, groups)]
-                listing["data"] = model_groups.arrange_for(store, rows, pnames)
+                listing["data"] = hide_launch(model_groups.arrange_for(store, rows, pnames))
                 data = json.dumps(listing).encode()
             except (ValueError, AttributeError):
                 pass
