@@ -32,6 +32,11 @@ import (
 // It supersedes router.Server: it builds the router directly and dispatches to
 // it itself.
 type Server struct {
+	// reload rebuilds the config and the server (argos.go's reload), for a
+	// change that only takes effect in a new config, such as a model run on
+	// several machines at once. nil in tests.
+	reload func()
+
 	cfg config.Config
 
 	// handedOver: running models given to a replacement server (hot reload)
@@ -275,6 +280,12 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		}
 	}
 	applyMultiModel(&cfg, modes, pins, choices, listGPUs(drmRoot))
+	// the picks first: a model run on several machines at once is expanded
+	// into copies here, before the routers are built
+	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
+		proxylog.Warnf("nodes: %v", err)
+	}
+	applySpread(&cfg, modes, nodes.Default.Spread())
 
 	switch cfg.Routing.Router.Use {
 	case "matrix":
@@ -318,6 +329,14 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		local:         local,
 		shutdownCtx:   shutdownCtx,
 		shutdownFn:    shutdownFn,
+	}
+	if placer, ok := local.(router.Placer); ok {
+		s.metrics.machineOf = func(model string) string {
+			if m := router.MachineOf(placer.Placement(model)); m != "" {
+				return m
+			}
+			return nodes.Local
+		}
 	}
 	if cfg.Store != nil && cfg.Store.Captures.Enabled {
 		s.metrics.enableCapturePersistence(cfg.Store.Captures.CaptureRetention())
@@ -369,9 +388,6 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	process.SetLaunchEnvPolicy(s.launchEnv)
 	// and the one that adds --rpc for a model's rpc-server workers
 	process.SetLaunchArgsPolicy(s.launchArgs)
-	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
-		proxylog.Warnf("nodes: %v", err)
-	}
 
 	s.routes()
 	s.startPreload()
@@ -520,6 +536,7 @@ func (s *Server) routes() {
 	mux.Handle("GET /api/nodes", apiChain.ThenFunc(s.handleAPINodes))
 	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
+	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))

@@ -36,6 +36,12 @@ const Local = "local"
 // Any in a model's list stands for every connected node, in name order.
 const Any = "*"
 
+// Auto in a model's list lets Argos choose: this machine or any online node
+// with the model file, whichever it scores best when the model loads (its
+// measured speed there, how busy it is, free VRAM). It replaces the rest of
+// the list.
+const Auto = "auto"
+
 // TokenEnv names the environment variable that holds the shared node token,
 // on Argos and on every node. Without it nodes are refused.
 const TokenEnv = "ARGOS_NODE_TOKEN"
@@ -50,6 +56,23 @@ type GPU struct {
 	Name     string  `json:"name,omitempty"`
 	TotalGiB float64 `json:"total_gib"`
 	UsedGiB  float64 `json:"used_gib"`
+	// read when the node can (rocm-smi, nvidia-smi); 0 = not known
+	TempC   float64 `json:"temp_c,omitempty"`
+	PowerW  float64 `json:"power_w,omitempty"`
+	BusyPct float64 `json:"busy_pct,omitempty"`
+}
+
+// System is the node's own machine, for the Cluster page. 0 = not known.
+type System struct {
+	CPUPercent   float64 `json:"cpu_percent"`
+	Cores        int     `json:"cores"`
+	Load1        float64 `json:"load1"`
+	RAMTotalGiB  float64 `json:"ram_total_gib"`
+	RAMUsedGiB   float64 `json:"ram_used_gib"`
+	DiskTotalGiB float64 `json:"disk_total_gib"` // the disk of the first models folder
+	DiskFreeGiB  float64 `json:"disk_free_gib"`
+	UptimeS      int64   `json:"uptime_s"`
+	OS           string  `json:"os,omitempty"`
 }
 
 // File is one model file on a node, path relative to its models folder.
@@ -78,6 +101,7 @@ type Info struct {
 	Files      []File  `json:"files"`
 	Runs       []Run   `json:"runs"`
 	Problem    string  `json:"problem,omitempty"` // e.g. llama-server not found
+	System     *System `json:"system,omitempty"`  // older nodes send none
 	// RPC is the rpc-servers the node keeps running (ARGOS_NODE_RPC). A
 	// model on the main Argos uses one as "<node>/<port>" in pool.rpc.
 	RPC []RPCServer `json:"rpc,omitempty"`
@@ -120,7 +144,7 @@ var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // ValidName reports whether s can name a node: lower case letters, digits,
 // - and _, and not "local".
 func ValidName(s string) bool {
-	return validName.MatchString(s) && s != Local
+	return validName.MatchString(s) && s != Local && s != Auto && s != "default"
 }
 
 // CardID is the pool's id for GPU gpu on node.
@@ -145,6 +169,8 @@ type Registry struct {
 	prefsPath string
 	prefs     map[string][]string // model -> machines, set on the Nodes page
 	off       map[string]bool     // nodes switched off on the Nodes page
+	spread    map[string]bool     // models run as a copy on every machine in their pick
+	def       []string            // machines for models with no pick, set on the Cluster page
 
 	token func() string
 }
@@ -153,11 +179,12 @@ type Registry struct {
 // environment.
 func NewRegistry() *Registry {
 	return &Registry{
-		nodes: map[string]*Node{},
-		prefs: map[string][]string{},
-		off:   map[string]bool{},
-		now:   time.Now,
-		token: func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
+		nodes:  map[string]*Node{},
+		prefs:  map[string][]string{},
+		off:    map[string]bool{},
+		spread: map[string]bool{},
+		now:    time.Now,
+		token:  func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
 }
 
@@ -402,6 +429,8 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.prefsPath = path
 	r.prefs = map[string][]string{}
 	r.off = map[string]bool{}
+	r.spread = map[string]bool{}
+	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -412,6 +441,8 @@ func (r *Registry) LoadPrefs(path string) error {
 	var saved struct {
 		Models map[string][]string `json:"models"`
 		Off    []string            `json:"off"`
+		Spread []string            `json:"spread"`
+		Def    []string            `json:"default"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -424,6 +455,12 @@ func (r *Registry) LoadPrefs(path string) error {
 	for m, where := range saved.Models {
 		if clean := CleanMachines(where); len(clean) > 0 {
 			r.prefs[m] = clean
+		}
+	}
+	r.def = CleanMachines(saved.Def)
+	for _, m := range saved.Spread {
+		if len(SpreadMachines(r.prefs[m])) > 1 {
+			r.spread[m] = true
 		}
 	}
 	return nil
@@ -462,6 +499,28 @@ func (r *Registry) SetPref(model string, machines []string) error {
 	} else {
 		r.prefs[model] = clean
 	}
+	delete(r.spread, model) // a plain pick runs one copy
+	return r.saveLocked()
+}
+
+// DefaultPick is where models with no pick of their own run, set on the
+// Cluster page; nil follows the config (pool.nodes default).
+func (r *Registry) DefaultPick() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.def)
+}
+
+// SetDefaultPick sets where models with no pick run; empty goes back to the
+// config. Saved with the picks.
+func (r *Registry) SetDefaultPick(machines []string) error {
+	clean := CleanMachines(machines)
+	if len(machines) > 0 && len(clean) == 0 {
+		return fmt.Errorf("no valid machine in %v: use %q, %q, %q or a node name", machines, Local, Any, Auto)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.def = clean
 	return r.saveLocked()
 }
 
@@ -476,12 +535,72 @@ func (r *Registry) saveLocked() error {
 		off = append(off, n)
 	}
 	sort.Strings(off)
-	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs, "off": off}, "", "  ")
+	spread := make([]string, 0, len(r.spread))
+	for m := range r.spread {
+		spread = append(spread, m)
+	}
+	sort.Strings(spread)
+	saved := map[string]any{"models": r.prefs, "off": off, "spread": spread}
+	if len(r.def) > 0 {
+		saved["default"] = r.def
+	}
+	data, _ := json.MarshalIndent(saved, "", "  ")
 	tmp := r.prefsPath + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, r.prefsPath)
+}
+
+// SpreadMachines is the machines a spread model gets a copy on: its pick
+// without "*" and "auto" (a copy needs a named machine), in order.
+func SpreadMachines(pick []string) []string {
+	var out []string
+	for _, m := range pick {
+		if m != Any && m != Auto {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// SetSpread sets where a model runs and whether it runs on all of those
+// machines at once: one copy on each, requests shared between them. A spread
+// needs two machines or more. It applies when Argos next reloads its config.
+func (r *Registry) SetSpread(model string, machines []string, spread bool) error {
+	clean := CleanMachines(machines)
+	if spread && len(SpreadMachines(clean)) < 2 {
+		return fmt.Errorf("running on several machines at once needs two of them, by name; got %v", machines)
+	}
+	if len(machines) > 0 && len(clean) == 0 {
+		return fmt.Errorf("no valid machine in %v: use %q, %q or a node name", machines, Local, Any)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(clean) == 0 {
+		delete(r.prefs, model)
+	} else {
+		r.prefs[model] = clean
+	}
+	if spread {
+		r.spread[model] = true
+	} else {
+		delete(r.spread, model)
+	}
+	return r.saveLocked()
+}
+
+// Spread reports the spread models and their machines.
+func (r *Registry) Spread() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string][]string{}
+	for m := range r.spread {
+		if ms := SpreadMachines(r.prefs[m]); len(ms) > 1 {
+			out[m] = ms
+		}
+	}
+	return out
 }
 
 // SetDisabled switches a node off (or back on). A switched-off node keeps
@@ -513,7 +632,7 @@ func CleanMachines(in []string) []string {
 	var out []string
 	for _, m := range in {
 		m = strings.TrimSpace(strings.ToLower(m))
-		if m != Local && m != Any && !ValidName(m) {
+		if m != Local && m != Any && m != Auto && !ValidName(m) {
 			continue
 		}
 		if !slices.Contains(out, m) {

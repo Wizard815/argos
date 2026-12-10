@@ -17,6 +17,22 @@ Without nodes, a llama.cpp container on another PC (a Server over SSH) only
 changes where `llama-server` starts. The pool still plans with this
 machine's cards, so the other PC's VRAM is never counted.
 
+## Two ways to use another PC
+
+The Cluster page switches between them. One is on at a time: they would
+compete for the same GPUs.
+
+- **One pool** (this guide): the other PC runs argos-node. Argos picks the
+  PC for each profile, and apps see one name.
+- **Peers:** the other PC runs its own full Argos. Add it on the Cluster
+  page with a name, its `/v1` URL and its API key. Every model it lists
+  shows here as `<name>/<model>`, e.g. `codebox/fast`, and apps pick the
+  PC by picking the name. Switching to peers switches the GPU nodes off
+  (their models unload); switching back turns on only the ones it
+  switched off.
+  The peer's list is read every minute in the background. A peer that is
+  down keeps its last list, and calls to it fail with its error.
+
 ## How it works
 
 - Every 5 seconds the node posts its GPUs (total and used VRAM) and the
@@ -98,6 +114,42 @@ The Builder shows **Runs on** under the preset name once a node is
 connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
+
+## Let Argos pick the PC (Any PC)
+
+Pick **Any PC: Argos picks the best one** in a profile's **Runs on**, or on
+the Cluster page for one profile. To make it the rule for every profile with
+no pick of its own, set **Default for profiles** on the Cluster page (saved
+in the prefs file as `"default": ["auto"]`; in a config list the word is
+`auto`).
+
+Each time the profile loads, Argos looks at every PC that has its file and
+room for it, and picks:
+
+1. the one where it writes fastest, measured from its real answers there
+   (16 tokens or more), divided by the requests that PC is already answering;
+2. within 10% of each other: the PC running fewer models;
+3. then the PC with the most free VRAM.
+
+A PC the profile never ran on counts as the middle of the others, so it gets
+tried. Speeds show in the Cluster table's **Speed** column. What goes wrong:
+speeds live in memory, so a restart learns them again; a loaded model stays
+where it is until it unloads, so a faster PC freeing up does not move it; and
+it never evicts a model on one PC while another PC has room.
+
+## Run one profile on several PCs at once
+
+Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos
+starts a copy on each PC that has the file, under the same name. Requests
+fill the first copy up to its `--parallel`, then go to the next one. A chat
+goes back to the copy that has its turns cached. If a node goes offline or
+is switched off, its copy is skipped and the other copies take the requests.
+
+Each copy holds its own VRAM, so use this for small models many apps call,
+like embeddings or a fast chat model. Turning it on or off reloads Argos's
+config; models whose settings did not change keep running. It is skipped
+for a model in multi_model mode, which already makes one copy per card.
+Saved with the other picks in `prefsFile` (`"spread"`).
 
 ## What apps see
 

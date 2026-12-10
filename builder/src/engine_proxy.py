@@ -335,7 +335,7 @@ def _convert_plan(engine_path: str) -> tuple[str, str, dict | None]:
     if mode == "always":
         return kind, "always", parsed
     from . import model_groups, providers
-    provs = providers.listed(store) if store is not None else []
+    provs = providers.served(store) if store is not None else []
     model = str(parsed["model"])
     bare = model_groups.resolve(model, {p["name"] for p in provs}) or model
     if providers.resolve(bare, provs):
@@ -474,7 +474,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
 
     # ----- a family prefix (qwen/<name>) and the cloud providers (providers.py, model_groups.py) -----
     from . import model_groups, providers
-    provs = providers.listed(store) if store is not None else []
+    provs = providers.served(store) if store is not None else []
     pnames = {p["name"] for p in provs}
     # a JSON body, or a multipart upload (audio, images): the listed name is in its "model" field either way
     form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")

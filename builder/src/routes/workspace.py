@@ -254,6 +254,7 @@ def profiles_machines(profile_id):
     out["enabled"], out["placement"], out["picks_save"] = bool(data.get("enabled")), bool(data.get("placement")), bool(data.get("picks_save"))
     out["machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled")]
     out["model"] = next((m for m in data.get("models") or [] if m.get("id") == variant), None)
+    out["default_pick"] = data.get("default_pick") or []
     return ok(**out)
 
 
@@ -269,6 +270,7 @@ def profiles_set_machines(profile_id):
     machines = d.get("machines")
     if not isinstance(machines, list) or not all(isinstance(m, str) for m in machines):
         return err('send {"machines": ["pc2", "local"]}, or [] to follow the config')
+    spread = bool(d.get("spread"))
     variant = _variant_for_profile(profile_id)
     if not variant:
         return err("this profile has no .gguf model, so Argos has no model to place")
@@ -283,19 +285,85 @@ def profiles_set_machines(profile_id):
 
     try:
         try:
-            res = engine_api.set_model_machines(url, variant, machines)
+            res = engine_api.set_model_machines(url, variant, machines, spread=spread)
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 return err(refused(exc))
             engine_api.odysseus_refresh(url)  # just saved: Argos does not list it yet
-            res = engine_api.set_model_machines(url, variant, machines)
+            res = engine_api.set_model_machines(url, variant, machines, spread=spread)
     except urllib.error.HTTPError as exc:
         return err(refused(exc), 502 if exc.code >= 500 else 400)
     except Exception as exc:  # noqa: BLE001
         return err(f"Argos did not answer: {exc}", 502)
-    c.event("profile", f"{variant} runs on {' then '.join(res.get('pick') or []) or 'what the config says'} from its next load",
-            data={"model": variant, "pick": res.get("pick") or []})
-    return ok(variant_id=variant, pick=res.get("pick") or [], note=res.get("note") or "")
+    joiner = " and " if spread else " then "
+    c.event("profile", f"{variant} runs on {joiner.join(res.get('pick') or []) or 'what the config says'}{' at once' if spread else ''}",
+            data={"model": variant, "pick": res.get("pick") or [], "spread": spread})
+    return ok(variant_id=variant, pick=res.get("pick") or [], spread=spread, note=res.get("note") or "")
+
+
+# ----- cluster mode: how the other PCs are used ----------------------------------------------------------------------
+# "pool": they run argos-node and lend their GPUs; this Argos picks the PC for each profile (GPUStack-style).
+# "peers": each runs its own Argos; its models are listed here as <pc>/<model> and the PC is picked by name
+# (llama-swap peers-style). The two compete for the same GPUs, so one is on at a time: "peers" switches the GPU nodes
+# off (and remembers which), "pool" switches those back on and stops serving the peers.
+NODES_OFF_KEY = "_cluster_nodes_off"
+
+
+@bp.get("/api/cluster/mode")
+def cluster_mode_get():
+    from .. import providers
+    from .security import _may_change
+    if not _may_change():
+        return err("log in to see this", 401)
+    c = ctx()
+    peers = [providers.public(p) for p in providers.listed(c.store) if p.get("peer")]
+    for p in peers:
+        hit = providers._catalog_cache.get(p["url"])
+        p["model_count"] = len(hit[1]) if hit else None
+    return ok(mode=providers.cluster_mode(c.store), modes=list(providers.MODES), peers=peers)
+
+
+@bp.put("/api/cluster/mode")
+def cluster_mode_set():
+    from .. import providers
+    from .security import _may_change
+    if not _may_change():
+        return err("log in to change this", 401)
+    c, d = ctx(), body()
+    mode = d.get("mode")
+    if mode not in providers.MODES:
+        return err(f"mode is one of {', '.join(providers.MODES)}")
+    before = providers.cluster_mode(c.store)
+    url = c.settings.get("integrations")["engine_url"]
+    switched, problems = [], []
+    if url and mode != before:
+        try:
+            nodes = engine_api.nodes(url).get("nodes") or []
+        except Exception as exc:  # noqa: BLE001 - the mode still changes; say what was not done
+            nodes, problems = [], [f"Argos did not answer, so the GPU nodes were not switched: {exc}"]
+        if mode == "peers":
+            for n in nodes:
+                if not n.get("disabled"):
+                    try:
+                        engine_api.set_node_enabled(url, n["name"], False)
+                        switched.append(n["name"])
+                    except Exception as exc:  # noqa: BLE001
+                        problems.append(f"{n['name']}: {exc}")
+            c.store.set_setting(NODES_OFF_KEY, switched)
+        else:
+            for name in c.store.get_settings().get(NODES_OFF_KEY) or []:
+                try:
+                    engine_api.set_node_enabled(url, name, True)
+                    switched.append(name)
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{name}: {exc}")
+            c.store.set_setting(NODES_OFF_KEY, [])
+    c.store.set_setting(providers.MODE_KEY, mode)
+    if mode == "peers":
+        providers.warm_prices([p for p in providers.listed(c.store) if p.get("peer")])  # their model lists, now
+    c.event("cluster", f"cluster mode {before} -> {mode}" + (f"; GPU nodes switched {'off' if mode == 'peers' else 'on'}: {', '.join(switched)}" if switched else ""),
+            data={"mode": mode, "nodes": switched, "problems": problems})
+    return ok(mode=mode, nodes=switched, problems=problems)
 
 
 __all__ = ["bp", "diff_commands"]

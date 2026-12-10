@@ -175,9 +175,11 @@ func newAgent(s settings) *agent {
 func (a *agent) readGPUs() []nodes.GPU {
 	cards, _ := gpumem.Detect()
 	used := gpumem.Used()
+	stats := cardStats()
 	out := make([]nodes.GPU, 0, len(cards))
 	for i, c := range cards {
-		g := nodes.GPU{ID: c.ID, TotalGiB: c.TotalGiB, UsedGiB: used[c.ID]}
+		st := stats[c.ID]
+		g := nodes.GPU{ID: c.ID, TotalGiB: c.TotalGiB, UsedGiB: used[c.ID], TempC: st.temp, PowerW: st.power, BusyPct: st.busy}
 		if i < len(a.names) {
 			g.Name = a.names[i]
 		}
@@ -252,7 +254,7 @@ func (a *agent) info() nodes.Info {
 	a.rescan(false)
 	host, _ := os.Hostname()
 	info := nodes.Info{Name: a.s.name, URL: a.s.advertise, Version: version, Host: host,
-		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), RPC: a.rpcStatus()}
+		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), System: a.readSystem(), RPC: a.rpcStatus()}
 	if _, err := os.Stat(a.s.llama); err != nil {
 		info.Problem = "llama-server not found at " + a.s.llama + ": set ARGOS_NODE_LLAMA_SERVER"
 	}

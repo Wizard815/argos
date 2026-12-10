@@ -1,6 +1,7 @@
 """Two PCs: models whose file is only on a GPU node (argos-node) show in the library, and a profile picks its PC."""
 import io
 import json
+import time
 import urllib.error
 
 from src.library import with_node_files
@@ -76,7 +77,8 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
         "nodes": [{"name": "pc2", "online": True, "disabled": False}, {"name": "pc3", "online": False}],
         "models": [{"id": "tiel-coder-q8_0--fast", "configured": ["local"], "pick": engine["pick"], "file_on": ["pc2"]}]})
 
-    def put(url, model, machines, timeout=10.0):
+    def put(url, model, machines, timeout=10.0, spread=False):
+        engine["spread"] = spread
         assert model == "tiel-coder-q8_0--fast"
         if not engine["listed"]:
             raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(json.dumps({"error": "no model"}).encode()))
@@ -97,13 +99,16 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
     assert r["pick"] == ["pc2"] and engine["refreshed"] == 1, "just saved: Argos is told about it, then picks"
     assert client.get(f"/api/profiles/{pid}/machines").get_json()["model"]["pick"] == ["pc2"]
 
+    r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["local", "pc2"], "spread": True}).get_json()
+    assert r["spread"] is True and engine["spread"] is True, "all at once is passed on to Argos"
+
 
 def test_NodeModels_profile_pick_refusals(app, client, monkeypatch):
     pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
     assert client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2"]}).status_code == 409, "no Argos URL"
     client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
 
-    def bad(url, model, machines, timeout=10.0):
+    def bad(url, model, machines, timeout=10.0, spread=False):
         raise urllib.error.HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"error": "no valid machine in [BAD!]"}'))
     monkeypatch.setattr(workspace.engine_api, "set_model_machines", bad)
     r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["BAD!"]})
@@ -121,3 +126,34 @@ def test_NodeModels_apps_never_see_launch_details():
     assert out[0]["meta"]["argos"] == {"server": "unraid", "profile": "fast"}
     assert out[1] == rows[1]
     assert "cmd" in rows[0]["meta"]["argos"], "the engine's own rows are left as they were"
+
+
+def test_NodeModels_peers_only_served_in_peers_mode(app, client, monkeypatch):
+    from src import providers
+    store = app.extensions["pb"].store
+    client.post("/api/providers", json={"name": "codebox", "url": "http://codebox:8080/v1", "peer": True})
+    client.post("/api/providers", json={"name": "openrouter", "url": "https://openrouter.ai/api/v1", "models": ["x/y"]})
+    peer = next(p for p in providers.listed(store) if p["name"] == "codebox")
+    assert peer["peer"] and peer["all_models"], "a peer offers every model it lists"
+    assert [p["name"] for p in providers.served(store)] == ["openrouter"], "pool mode: peers are not served"
+
+    providers._catalog_cache[peer["url"]] = (time.time(), [{"id": "fast"}, {"id": "chat"}])
+    assert client.put("/api/cluster/mode", json={"mode": "peers"}).get_json()["mode"] == "peers"
+    served = providers.served(store)
+    ids = [r["id"] for r in providers.model_entries(served)]
+    assert "codebox/fast" in ids and "codebox/chat" in ids and "openrouter/x/y" in ids
+    assert providers.resolve("codebox/chat", served)[1] == "chat"
+    assert providers.resolve("codebox/nope", served) is None
+    assert client.put("/api/cluster/mode", json={"mode": "bogus"}).status_code == 400
+
+
+def test_NodeModels_mode_switch_turns_nodes_off_and_back(app, client, monkeypatch):
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    calls = []
+    monkeypatch.setattr(workspace.engine_api, "nodes", lambda url, timeout=3.0: {"nodes": [
+        {"name": "pc2", "disabled": False}, {"name": "pc3", "disabled": True}]})
+    monkeypatch.setattr(workspace.engine_api, "set_node_enabled", lambda url, name, on, timeout=30.0: calls.append((name, on)))
+    r = client.put("/api/cluster/mode", json={"mode": "peers"}).get_json()
+    assert r["nodes"] == ["pc2"] and calls == [("pc2", False)], "pc3 was already off by hand: left alone"
+    r = client.put("/api/cluster/mode", json={"mode": "pool"}).get_json()
+    assert calls[-1] == ("pc2", True) and r["nodes"] == ["pc2"], "only the nodes peers switched off come back"
