@@ -48,3 +48,4 @@ builder/data.db*
 builder/runs/
 builder/venv/
 /argos-node
+docker/node/.env.cuda

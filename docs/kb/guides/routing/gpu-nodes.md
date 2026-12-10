@@ -170,15 +170,23 @@ lending its GPUs.
 
 ### NVIDIA cards (P4, T400) next to the MI50s
 
-One argos-node drives one backend. For a PC's NVIDIA card, run a second
-argos-node on a CUDA llama.cpp image (`BASE_TAG=server-cuda`, built with
-`-DGGML_RPC=ON`) with its own `ARGOS_NODE_NAME` (say `pc2-t400`), its own
-`NODE_PORT` and `RPC_PORT`, and the NVIDIA runtime instead of `/dev/kfd`.
-Change `container_name` in your copy of `compose.yaml`, because two
-containers can't share a name. The node reads its cards with nvidia-smi, and
-argos-node copies the GPU pick into `CUDA_VISIBLE_DEVICES`. What goes wrong:
-a small card (the T400 has 4 GB) only takes a few layers, and the split runs
-at the speed of its slowest card.
+One argos-node drives one backend, so a PC's NVIDIA card gets a second
+node of its own. `docker/node/compose.cuda.yaml` is that node: copy
+`docker/node/.env.cuda.example` to `.env.cuda`, give it its own
+`ARGOS_NODE_NAME` (`pc1-p4`, `pc2-t400`), `NODE_PORT` (8090) and `RPC_PORT`
+(50053), and the card as nvidia-smi numbers it (`NVIDIA_GPU`). Then:
+
+```sh
+docker compose -f docker/node/compose.cuda.yaml --env-file docker/node/.env.cuda up -d --build
+```
+
+It builds llama.cpp itself (`docker/node/cuda.Dockerfile`, CUDA 12.8, RPC on,
+for the P4 and T400), because the official `server-cuda` image has no
+ggml-rpc-server. It needs the NVIDIA Container Toolkit on the host. The node
+reads its card with nvidia-smi, and argos-node copies the GPU pick into
+`CUDA_VISIBLE_DEVICES`. What goes wrong: CUDA 13 can't build for the P4
+(Pascal), so keep `CUDA_VERSION` at 12.x; a small card (the T400 has 4 GB)
+only takes a few layers, and a split runs at the speed of its slowest card.
 
 ## A load that fails
 
