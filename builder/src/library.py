@@ -507,46 +507,6 @@ def library_with_profiles(models: list[dict], profiles: list[dict]) -> list[dict
     return [{**m, "profiles": counts.get(m["id"], 0)} for m in models]
 
 
-def with_node_files(models: list[dict], files: list[dict], models_dir: str) -> list[dict]:
-    """The library with GPU nodes' files (argos-node, from the engine's ``/api/nodes/files``).
-
-    Every model gets ``files_on``: the nodes that have a file of the same name. A file only nodes have becomes a row
-    of its own, ``node_only`` and ``on`` those nodes, with the id and path the engine gives it (the engine runs it
-    there; the node finds the file by name). Projectors, MTP heads and tail shards are left out, as here."""
-    models = [{**m, "files_on": []} for m in models]  # the scan is cached: do not write into it
-    local = {os.path.basename(m["path"]).lower(): m for m in models}
-    extra: dict[str, dict] = {}
-    for f in files or []:
-        node, rel = str(f.get("node") or ""), str(f.get("path") or "").replace("\\", "/").lstrip("/")
-        name = os.path.basename(rel)
-        if not node or not name.lower().endswith(".gguf") or rel.startswith("..") or "/../" in f"/{rel}":
-            continue
-        if name.lower() in local:
-            on = local[name.lower()]["files_on"]
-            if node not in on:
-                on.append(node)
-            continue
-        m = SHARD.search(name)
-        if is_mmproj(name) or MTP_NAME.search(name) or (m and m.group(1) != "00001"):
-            continue
-        path = os.path.join(models_dir or "/models", rel)
-        mid = swap_model_id(path)
-        row = extra.get(mid)
-        if row is None:
-            size = int(f.get("bytes") or 0)
-            row = extra[mid] = {
-                "id": mid, "name": display_name(path, re.sub(r"\.gguf$", "", name, flags=re.IGNORECASE)), "path": path,
-                "dir": os.path.dirname(rel) or ".", "size": size, "total_size": size, "shards": 1,
-                "quant": quant_of(path), "mmproj": [], "kind": kind_of(path, False), "decision": "", "mtp_head": [],
-                "helpers_by_hand": [], "helper_matches": {"mmproj": [], "mtp": []}, "helpers": [], "mtime": 0,
-                "node_only": True, "on": [], "files_on": [], "online": False}
-        if node not in row["on"]:
-            row["on"].append(node)
-            row["files_on"].append(node)
-        row["online"] = row["online"] or bool(f.get("online"))
-    return sorted(models + list(extra.values()), key=lambda m: m["name"].lower())
-
-
 def model_id_for_command(command: str) -> str:
     try:
         model = parse_command(command).summary()["model"]
@@ -556,4 +516,4 @@ def model_id_for_command(command: str) -> str:
 
 
 __all__ = ["scan_models", "scan_media", "forget_scans", "media_kind", "prefab_command", "quant_of", "kind_of",
-           "library_with_profiles", "model_id_for_command", "with_node_files"]
+           "library_with_profiles", "model_id_for_command"]

@@ -4,7 +4,7 @@ summary: Run argos-node on a second PC and the pool plans with its GPUs too, pla
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
 config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
-updated: 2026-12-10
+updated: 2026-12-03
 ---
 
 # GPU nodes
@@ -73,32 +73,13 @@ routing:
           prefsFile: /app/config.d/nodes.json
 ```
 
-Or pick it per model or profile: **Runs on** on the Models and Profiles
-pages, or **Servers -> GPU nodes**. A pick there wins over the
+Or pick it per model on **Servers -> GPU nodes**. A pick there wins over the
 config and is saved in `prefsFile`. It applies on the model's next load;
 unload it to move it now.
 
 A setup with two 32 GB MI50s here and one 16 GB MI50 on `pc2`: keep the big
 models on `local`, and give the small and medium ones `["local", "pc2"]` so
 they spill over instead of unloading what is loaded here.
-
-## Models only the other PC has
-
-With `modelScan` on, a `.gguf` file that only a node has becomes a model
-here too, marked **on pc2** on the Models page. It runs on that node, and you
-can make profiles for it like any other model. A file both PCs have is one
-model, and "files: this PC, pc2" shows where its file is. The list is
-written to `modelscan-nodes.yaml` next to the scan's own file, and it is
-updated when a node's files change.
-
-## Run one model on both PCs
-
-Pick **Runs on -> Both PCs** (or `models: {qwen3-8b: [each]}`). Argos runs
-one copy on each machine, named `<model>--on-local` and `<model>--on-pc2`,
-behind the model's one name. The first copy takes requests up to its
-`--parallel`, and the second starts when the first is full. Picking it
-reloads the config, which restarts the model if it is running. Pick another
-choice to go back to one copy.
 
 ## Switch a node off
 

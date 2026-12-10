@@ -959,7 +959,7 @@
                                                         }
                                                     },
                                                     "default": {},
-                                                    "description": "A model's own list of machines, by ID or alias. [each] runs one copy on this machine and one on every node, behind the model's one name."
+                                                    "description": "A model's own list of machines, by ID or alias."
                                                 },
                                                 "prefsFile": {
                                                     "type": "string",
