@@ -141,11 +141,8 @@ func validMachines(where string, list []string) ([]string, error) {
 	var out []string
 	for _, m := range list {
 		m = strings.TrimSpace(m)
-		if m == "each" {
-			return []string{"each"}, nil // one copy on every machine: nothing else applies
-		}
 		if m != "local" && m != "*" && !machineName.MatchString(m) {
-			return nil, fmt.Errorf("%s: %q is not a machine: use local, *, each or a node name (lower case letters, digits, - and _)", where, m)
+			return nil, fmt.Errorf("%s: %q is not a machine: use local, * or a node name (lower case letters, digits, - and _)", where, m)
 		}
 		if !slices.Contains(out, m) {
 			out = append(out, m)
@@ -158,9 +155,6 @@ func validatePoolNodes(n *PoolNodesConfig, config *Config) error {
 	def, err := validMachines("routing.router.settings.pool.nodes.default", n.Default)
 	if err != nil {
 		return err
-	}
-	if slices.Contains(def, "each") {
-		return fmt.Errorf("routing.router.settings.pool.nodes.default: each is for one model at a time (nodes.models or Runs on), not for every model")
 	}
 	if len(def) == 0 {
 		def = []string{"local"}

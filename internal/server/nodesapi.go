@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/Wizard815/Argos/internal/nodes"
@@ -69,11 +68,6 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if !known || !before.Online {
 		s.sendHome(info.Name)
 	}
-	if !known && len(eachMachineModels(&s.cfg, nodes.Default.Prefs())) > 0 {
-		// a machine to put "Both PCs" copies on: they are made at load
-		s.proxylog.Infof("nodes: %s is new; reloading so models set to Both PCs get a copy there", info.Name)
-		go requestReload()
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.build.Version})
 }
 
@@ -88,8 +82,7 @@ type nodeModel struct {
 	Cards      []string `json:"cards"`
 	Machine    string   `json:"machine,omitempty"` // where it runs now
 	SizeGiB    float64  `json:"size_gib"`
-	RPC        []string `json:"rpc"`                  // rpc workers it also uses (pool.rpc.models)
-	RunningOn  []string `json:"running_on,omitempty"` // Both PCs: the machines its copies run on now
+	RPC        []string `json:"rpc"` // rpc workers it also uses (pool.rpc.models)
 }
 
 type nodesView struct {
@@ -136,17 +129,7 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	picks := nodes.Default.Prefs()
-	// a "Both PCs" model's copies are listed under the model, by machine
-	copiesOn := map[string][]string{}
 	for _, m := range st.Models {
-		if base, machine, ok := eachCopyOf(m.ID); ok && m.State != "stopped" {
-			copiesOn[base] = append(copiesOn[base], machine)
-		}
-	}
-	for _, m := range st.Models {
-		if isGeneratedCopy(m.ID) {
-			continue
-		}
 		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
 			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, RPC: pc.RPC.Models[m.ID]}
 		if nm.RPC == nil {
@@ -169,12 +152,6 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 			if n, _ := nodes.SplitCard(m.Cards[0]); n != "" {
 				nm.Machine = n
 			}
-		}
-		if on := copiesOn[m.ID]; len(on) > 0 {
-			sort.Strings(on)
-			nm.RunningOn = on
-			nm.Machine = strings.Join(on, ", ")
-			nm.State = "ready"
 		}
 		view.Models = append(view.Models, nm)
 	}
@@ -234,24 +211,11 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if isGeneratedCopy(model) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": model + " is a copy Argos made; set the model it belongs to"})
-		return
-	}
-	wasEach := nodes.IsEach(nodes.Default.Pref(model))
 	if err := nodes.Default.SetPref(model, body.Machines); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	pick := nodes.Default.Pref(model)
-	if nodes.IsEach(pick) != wasEach {
-		// the copies on each machine are made when the config loads
-		s.proxylog.Infof("nodes: %s %s; reloading the config", model, map[bool]string{true: "runs on every machine", false: "no longer runs on every machine"}[nodes.IsEach(pick)])
-		go requestReload()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": pick,
-			"note": "Argos reloads its config to make the copies; a model that is running restarts"})
-		return
-	}
 	if len(pick) == 0 {
 		s.proxylog.Infof("nodes: %s follows the config again (%s)", model, strings.Join(s.cfg.Routing.Router.Settings.Pool.MachinesFor(model), ", "))
 	} else {

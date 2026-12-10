@@ -155,12 +155,6 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if _, ok := running[id]; ok {
 			return "loaded"
 		}
-		// a model served by its copies is loaded when one of them is
-		for _, target := range s.cfg.Selectors[id].Targets {
-			if _, ok := running[target]; ok && isGeneratedCopy(target) {
-				return "loaded"
-			}
-		}
 		return "unloaded"
 	}
 
@@ -297,11 +291,6 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	for selectorID, selector := range s.cfg.Selectors {
 		modelIDs[selectorID] = struct{}{}
 		if selector.Unlisted {
-			continue
-		}
-		if _, isModel := s.cfg.Models[selectorID]; isModel {
-			// a selector over a model's own copies (multi_model, Both PCs):
-			// the model's entry above stands for it
 			continue
 		}
 		status := "unloaded"
