@@ -268,6 +268,22 @@ func (a *agent) info() nodes.Info {
 	return info
 }
 
+// cudaGPUEnv mirrors Argos's GPU pick into CUDA_VISIBLE_DEVICES on an NVIDIA
+// node (P4, T400). Argos always sends the pick as HIP_VISIBLE_DEVICES, which
+// CUDA ignores, so without this a CUDA llama-server used every card.
+func cudaGPUEnv(env map[string]string, be string) []string {
+	if be != "cuda" {
+		return nil
+	}
+	if _, set := env["CUDA_VISIBLE_DEVICES"]; set {
+		return nil
+	}
+	if gpus, ok := env["HIP_VISIBLE_DEVICES"]; ok {
+		return []string{"CUDA_VISIBLE_DEVICES=" + gpus}
+	}
+	return nil
+}
+
 func backend() string {
 	if _, err := exec.LookPath("rocm-smi"); err == nil {
 		return "rocm"
@@ -483,6 +499,7 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
+	cmd.Env = append(cmd.Env, cudaGPUEnv(req.Env, backend())...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 15 * time.Second

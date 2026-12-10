@@ -47,3 +47,4 @@ builder/.pytest_cache/
 builder/data.db*
 builder/runs/
 builder/venv/
+/argos-node

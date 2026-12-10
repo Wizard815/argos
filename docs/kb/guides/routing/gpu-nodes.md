@@ -168,6 +168,18 @@ the model stops and loads again on the PCs that are left; a node without an
 RPC server is left out of the split. `ARGOS_NODE_RPC=off` stops a node
 lending its GPUs.
 
+### NVIDIA cards (P4, T400) next to the MI50s
+
+One argos-node drives one backend. For a PC's NVIDIA card, run a second
+argos-node on a CUDA llama.cpp image (`BASE_TAG=server-cuda`, built with
+`-DGGML_RPC=ON`) with its own `ARGOS_NODE_NAME` (say `pc2-t400`), its own
+`NODE_PORT` and `RPC_PORT`, and the NVIDIA runtime instead of `/dev/kfd`.
+Change `container_name` in your copy of `compose.yaml`, because two
+containers can't share a name. The node reads its cards with nvidia-smi, and
+argos-node copies the GPU pick into `CUDA_VISIBLE_DEVICES`. What goes wrong:
+a small card (the T400 has 4 GB) only takes a few layers, and the split runs
+at the speed of its slowest card.
+
 ## A load that fails
 
 If a profile fails to load on one PC (out of memory, a crash at start), its

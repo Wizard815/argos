@@ -37,7 +37,7 @@ func ctxServer(t *testing.T, extraCmd, file string) (*Server, *[]string, *[]int)
 	}))
 	t.Cleanup(llama.Close)
 	cfg, err := config.LoadConfigFromReader(strings.NewReader(`
-savedContextsFile: "` + file + `"
+savedContextsFile: '` + file + `'
 models:
   par:
     cmd: llama-server --port ${PORT} -m /x.gguf -c 65536 --parallel 3 ` + extraCmd + `

@@ -3,6 +3,7 @@ package gpumem
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,4 +61,43 @@ GPU[1]		: VRAM Total Used Memory (B): 0
 	}
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "card0", "device"), 0o755)) // a display with no VRAM
 	assert.Equal(t, map[string]float64{"0": 3, "1": 1}, UsedFromSysfs(root), "numbered like FromSysfs: card2 first")
+}
+
+func TestGPUMem_ParseNvidiaSMI(t *testing.T) {
+	text := "0, 7680, 512\n1, 4096, 0\nbad line\n"
+	cards, used := ParseNvidiaSMI(text)
+	require.Len(t, cards, 2)
+	assert.Equal(t, Card{ID: "0", TotalGiB: 7.5}, cards[0])
+	assert.Equal(t, Card{ID: "1", TotalGiB: 4}, cards[1])
+	assert.InDelta(t, 0.5, used["0"], 1e-9)
+	assert.InDelta(t, 0.0, used["1"], 1e-9)
+}
+
+// A CUDA node (the P4 or T400) has no rocm-smi but still sees the host's AMD
+// cards in sysfs: nvidia-smi must win over sysfs there.
+func TestGPUMem_DetectPrefersNvidiaSMIOverSysfs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	root := t.TempDir()
+	dev := filepath.Join(root, "card1", "device")
+	require.NoError(t, os.MkdirAll(dev, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dev, "mem_info_vram_total"), []byte("34342961152\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dev, "mem_info_vram_used"), []byte("0\n"), 0o644))
+
+	oldRoot, oldROCm, oldNv := SysfsRoot, ROCmSMIArgs, NvidiaSMIArgs
+	t.Cleanup(func() { SysfsRoot, ROCmSMIArgs, NvidiaSMIArgs = oldRoot, oldROCm, oldNv })
+	SysfsRoot = root
+	ROCmSMIArgs = []string{"argos-test-no-such-rocm-smi"}
+	NvidiaSMIArgs = []string{"sh", "-c", "echo '0, 8192, 1024'"}
+
+	cards, source := Detect()
+	assert.Equal(t, "nvidia-smi", source)
+	require.Len(t, cards, 1)
+	assert.Equal(t, Card{ID: "0", TotalGiB: 8}, cards[0])
+	assert.InDelta(t, 1.0, Used()["0"], 1e-9)
+
+	NvidiaSMIArgs = []string{"argos-test-no-such-nvidia-smi"}
+	_, source = Detect()
+	assert.Equal(t, "sysfs", source)
 }
