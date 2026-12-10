@@ -36,6 +36,14 @@ const Local = "local"
 // Any in a model's list stands for every connected node, in name order.
 const Any = "*"
 
+// Each as a model's list runs one copy of it on this machine and one on every
+// node, behind the model's one name: the second copy starts when the first
+// is busy (see the server's "each" expansion). It is a list on its own.
+const Each = "each"
+
+// IsEach reports whether a list of machines is Each.
+func IsEach(machines []string) bool { return slices.Contains(machines, Each) }
+
 // TokenEnv names the environment variable that holds the shared node token,
 // on Argos and on every node. Without it nodes are refused.
 const TokenEnv = "ARGOS_NODE_TOKEN"
@@ -120,7 +128,7 @@ var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // ValidName reports whether s can name a node: lower case letters, digits,
 // - and _, and not "local".
 func ValidName(s string) bool {
-	return validName.MatchString(s) && s != Local
+	return validName.MatchString(s) && s != Local && s != Each
 }
 
 // CardID is the pool's id for GPU gpu on node.
@@ -453,7 +461,7 @@ func (r *Registry) Prefs() map[string][]string {
 func (r *Registry) SetPref(model string, machines []string) error {
 	clean := CleanMachines(machines)
 	if len(machines) > 0 && len(clean) == 0 {
-		return fmt.Errorf("no valid machine in %v: use %q, %q or a node name", machines, Local, Any)
+		return fmt.Errorf("no valid machine in %v: use %q, %q, %q or a node name", machines, Local, Any, Each)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -513,6 +521,9 @@ func CleanMachines(in []string) []string {
 	var out []string
 	for _, m := range in {
 		m = strings.TrimSpace(strings.ToLower(m))
+		if m == Each {
+			return []string{Each} // one copy on every machine: nothing else applies
+		}
 		if m != Local && m != Any && !ValidName(m) {
 			continue
 		}
@@ -529,6 +540,9 @@ func CleanMachines(in []string) []string {
 func (r *Registry) Expand(machines []string) []string {
 	var out []string
 	for _, m := range machines {
+		if m == Each {
+			continue // expanded into copies before the pool sees it
+		}
 		if m != Any {
 			if !slices.Contains(out, m) {
 				out = append(out, m)

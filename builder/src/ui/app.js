@@ -6972,6 +6972,7 @@ function ndChoices(m, names) {
     opts.push({ v: n, l: `Only ${n}` });
   }
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
+  if (names.length) opts.push({ v: "each", l: names.length > 1 ? "Every PC (one copy on each)" : "Both PCs (one copy on each)" });
   return opts;
 }
 

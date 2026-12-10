@@ -330,6 +330,9 @@ func main() {
 	var retryScheduled bool
 
 	var reload func()
+	// the server asks for one when a change needs the config made again
+	// (a model set to run on every machine, a new GPU node)
+	server.RequestReload = func() { go reload() }
 	reload = func() {
 		reloadMu.Lock()
 		if reloading {

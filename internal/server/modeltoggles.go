@@ -69,7 +69,13 @@ var togglesFileMu sync.Mutex
 // card.
 var multiModelCopyPattern = regexp.MustCompile(`--mm\d+$`)
 
-func isGeneratedCopy(id string) bool { return multiModelCopyPattern.MatchString(id) }
+func isGeneratedCopy(id string) bool {
+	if multiModelCopyPattern.MatchString(id) {
+		return true
+	}
+	_, _, each := eachCopyOf(id)
+	return each
+}
 
 // loadModelToggles reads the persisted modes. A missing file is not an error
 // (first run); an unreadable or malformed one is reported so a bad mount is

@@ -275,6 +275,12 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		}
 	}
 	applyMultiModel(&cfg, modes, pins, choices, listGPUs(drmRoot))
+	// and "Both PCs" models into one copy per machine (eachmachine.go); the
+	// picks are read here because the copies are part of the config
+	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
+		proxylog.Warnf("nodes: %v", err)
+	}
+	applyEachMachine(&cfg, nodes.Default.Prefs(), modes, nodes.Default.List())
 
 	switch cfg.Routing.Router.Use {
 	case "matrix":
@@ -369,9 +375,6 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	process.SetLaunchEnvPolicy(s.launchEnv)
 	// and the one that adds --rpc for a model's rpc-server workers
 	process.SetLaunchArgsPolicy(s.launchArgs)
-	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
-		proxylog.Warnf("nodes: %v", err)
-	}
 
 	s.routes()
 	s.startPreload()
