@@ -48,6 +48,23 @@ type GPU struct {
 	Name     string  `json:"name,omitempty"`
 	TotalGiB float64 `json:"total_gib"`
 	UsedGiB  float64 `json:"used_gib"`
+	// read when the node can (rocm-smi, nvidia-smi); 0 = not known
+	TempC   float64 `json:"temp_c,omitempty"`
+	PowerW  float64 `json:"power_w,omitempty"`
+	BusyPct float64 `json:"busy_pct,omitempty"`
+}
+
+// System is the node's own machine, for the Cluster page. 0 = not known.
+type System struct {
+	CPUPercent   float64 `json:"cpu_percent"`
+	Cores        int     `json:"cores"`
+	Load1        float64 `json:"load1"`
+	RAMTotalGiB  float64 `json:"ram_total_gib"`
+	RAMUsedGiB   float64 `json:"ram_used_gib"`
+	DiskTotalGiB float64 `json:"disk_total_gib"` // the disk of the first models folder
+	DiskFreeGiB  float64 `json:"disk_free_gib"`
+	UptimeS      int64   `json:"uptime_s"`
+	OS           string  `json:"os,omitempty"`
 }
 
 // File is one model file on a node, path relative to its models folder.
@@ -76,6 +93,7 @@ type Info struct {
 	Files      []File  `json:"files"`
 	Runs       []Run   `json:"runs"`
 	Problem    string  `json:"problem,omitempty"` // e.g. llama-server not found
+	System     *System `json:"system,omitempty"`  // older nodes send none
 }
 
 // Node is a node as the registry knows it.

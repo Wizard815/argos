@@ -7033,6 +7033,7 @@ const ND = { data: null, timer: null };
 
 async function loadNodes() {
   try { ND.mode = await api("GET", "/api/cluster/mode"); } catch (e) { ND.mode = null; }
+  try { ND.files = Object.fromEntries((await api("GET", "/api/nodes/files")).nodes.map((n) => [n.name, n.files])); } catch (e) { ND.files = {}; }
   try {
     ND.data = await api("GET", "/api/nodes");
     const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
@@ -7046,10 +7047,34 @@ async function loadNodes() {
 
 const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
 
-function ndMachine(title, sub, cards, extra) {
+function ndMachine(title, sub, cards, extra, more) {
   return h("div", { class: "card" },
     h("div", { class: "sv-head" }, h("span", { class: "sv-title" }, title), sub, h("span", { class: "spacer" }), extra),
+    more,
     cards.length ? cardBars(cards, ndShare) : h("p", { class: "hint" }, "No GPU cards reported."));
+}
+
+const upFor = (s) => (s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 60)} min`);
+
+/** What a node reports about itself beyond its VRAM: CPU, memory, disk, each card's heat and power, its model files. */
+function ndDetails(n) {
+  const sys = n.system, chips = [];
+  if (sys) {
+    if (sys.cores) chips.push(h("span", { class: "chip", title: "CPU use since the last heartbeat, and the 1-minute load" }, `CPU ${num(sys.cpu_percent, 0)}% of ${sys.cores} cores · load ${num(sys.load1, 1)}`));
+    if (sys.ram_total_gib) chips.push(h("span", { class: `chip${sys.ram_used_gib / sys.ram_total_gib > 0.9 ? " warn" : ""}` }, `RAM ${num(sys.ram_used_gib, 1)} of ${num(sys.ram_total_gib, 0)} GiB`));
+    if (sys.disk_total_gib) chips.push(h("span", { class: `chip${sys.disk_free_gib / sys.disk_total_gib < 0.1 ? " warn" : ""}`, title: "the disk of its models folder" }, `disk ${num(sys.disk_free_gib, 0)} GiB free of ${num(sys.disk_total_gib, 0)}`));
+    if (sys.uptime_s) chips.push(h("span", { class: "chip" }, `up ${upFor(sys.uptime_s)}`));
+  }
+  for (const g of n.gpus || []) {
+    const bits = [g.temp_c ? `${num(g.temp_c, 0)}°C` : null, g.power_w ? `${num(g.power_w, 0)} W` : null, g.busy_pct != null && (g.temp_c || g.power_w) ? `${num(g.busy_pct || 0, 0)}% busy` : null].filter(Boolean);
+    if (bits.length) chips.push(h("span", { class: `chip${g.temp_c >= 90 ? " warn" : ""}`, title: g.name || "" }, `GPU ${g.id}: ${bits.join(" · ")}`));
+  }
+  const files = (ND.files || {})[n.name] || [];
+  const total = files.reduce((a, f) => a + (f.bytes || 0), 0);
+  const list = files.length ? h("details", { class: "nd-files" }, h("summary", {}, `${files.length} model file${files.length === 1 ? "" : "s"} · ${size(total)}`),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("tbody", {}, files.map((f) => h("tr", {}, h("td", { class: "mono-sm" }, f.path), h("td", { class: "num" }, size(f.bytes)))))))) : null;
+  if (!chips.length && !list) return n.online && !sys ? h("p", { class: "hint" }, "This argos-node is older: update it to see its CPU, memory, disk and GPU heat here.") : null;
+  return h("div", { class: "stack", style: "gap:8px;margin:6px 0 10px" }, chips.length ? h("div", { class: "chips" }, chips) : null, list);
 }
 
 /** The choices for one model: follow the config, or a list of machines in order. */
@@ -7174,7 +7199,7 @@ function renderNodes() {
     }, n.disabled ? "sm primary" : "sm danger", "power");
     if (n.disabled) sub.unshift(h("span", { class: "pill bad" }, "switched off"));
     const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
-    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget)));
+    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget), ndDetails(n)));
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
