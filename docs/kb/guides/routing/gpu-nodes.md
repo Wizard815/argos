@@ -72,7 +72,7 @@ routing:
           prefsFile: /app/config.d/nodes.json
 ```
 
-Or pick it per model on **Servers -> GPU nodes**. A pick there wins over the
+Or pick it per model on **Cluster**. A pick there wins over the
 config and is saved in `prefsFile`. It applies on the model's next load;
 unload it to move it now.
 
@@ -94,13 +94,13 @@ with llama-server's "file not found".
 ## Pick the PC in the profile
 
 The Builder shows **Runs on** under the preset name once a node is
-connected. It sets the same pick as Servers -> GPU nodes, for that one
+connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
 ## Switch a node off
 
-**Servers -> GPU nodes -> Switch off** stops using a node without stopping
+**Cluster -> Switch off** stops using a node without stopping
 it. Models running there unload, and their next request runs on this
 machine (or another node in their list). The node keeps sending heartbeats
 and stays listed as "switched off". The switch is saved in `prefsFile`;
@@ -114,7 +114,7 @@ with `{"enabled": false}`.
   means Argos has none set. Argos's port must be reachable from that PC.
 - **It shows up but nothing runs there:** the model's list does not name
   it (the default is `local` only), or the node has no file with that
-  name. Servers -> GPU nodes shows "File on" for each model.
+  name. Cluster shows "File on" for each model.
 - **A model on the node fails to start:** Argos's log shows the node's
   answer, e.g. "model file x.gguf is not in /models on node pc2", or the
   node's `llama-server` output. `ARGOS_NODE_ADVERTISE` must be an address

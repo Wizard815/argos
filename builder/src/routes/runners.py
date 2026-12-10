@@ -1,4 +1,4 @@
-"""Servers -> Others: install, configure and check the runners that live inside Argos (Mode 1)."""
+"""Engines -> Others: install, configure and check the runners that live inside Argos (Mode 1)."""
 from __future__ import annotations
 
 import os

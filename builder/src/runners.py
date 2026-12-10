@@ -716,7 +716,7 @@ class Runners:
                                 "why": f"{label(u['runner'])} cannot read it: {u['why']}"}
             elif kind and not on:
                 out[m["id"]] = {"state": "none", "runner": kind, "label": label(kind),
-                                "why": f"no runner for it: {label(kind)} is off (Servers -> Others)"}
+                                "why": f"no runner for it: {label(kind)} is off (Engines -> Others)"}
             else:
                 out[m["id"]] = {"state": "none", "runner": "", "label": "",
                                 "why": "no runner serves this kind of model"}
@@ -845,7 +845,7 @@ class Runners:
             return False
         import yaml
         from .scheduler import write_fragment
-        text = ("# Written by Argos from Servers -> Others. Edits are overwritten.\n"
+        text = ("# Written by Argos from Engines -> Others. Edits are overwritten.\n"
                 + yaml.safe_dump({"models": self.entries()}, sort_keys=True, default_flow_style=False, allow_unicode=True))
         changed = write_fragment(path, text)
         if changed:

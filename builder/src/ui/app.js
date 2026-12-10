@@ -410,7 +410,7 @@ const S = {
   lastBench: {},        // launch id -> last recorded run
 };
 const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
-  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Servers", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
+  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Cluster", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
 function once(key, fn) {
@@ -431,7 +431,8 @@ const onShow = {
   serverlogs: () => { loadServerLogs(true); loadGpuProcs(); },
   assistant: () => loadAssistant(),
   env: () => loadEnv(),
-  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
+  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); },
+  cluster: () => loadNodes(),
   integrations: () => loadIntegrations(),
   callers: () => loadCallers(),
   settings: () => loadSettings().then(renderSettings).then(loadIntegrations).then(() => {
@@ -807,7 +808,7 @@ function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disable
 
 // ── Runs on: which PC runs this preset ───────────────────────
 // With a GPU node (argos-node) connected, a preset can run on this machine or on a node that has the model's file.
-// The pick is the engine's own (Servers → GPU nodes shows the same one), keyed by the preset's Argos model id.
+// The pick is the engine's own (Cluster shows the same one), keyed by the preset's Argos model id.
 const RUN = { for: undefined, data: null, busy: false };
 async function renderRunsOn(force = false) {
   const field = $("#bRunsField"), sel = $("#bRuns");
@@ -4260,10 +4261,10 @@ function machinePills(m) {
 }
 
 /** What happens to an audio or image model: the runner that serves it, or why none does. llama-server runs
- * neither, so these have no profile; a runner (Servers -> Others) is what serves them. */
+ * neither, so these have no profile; a runner (Engines -> Others) is what serves them. */
 function mediaStatus(m) {
   const st = m.runner_status;
-  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Servers → Others serves them." }, "listed only");
+  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Engines → Others serves them." }, "listed only");
   if (st.state === "served") return h("span", { class: "pill ok", title: st.why }, `served by ${st.label}`);
   const go = () => { show("servers"); const t = document.querySelector(`[data-tabs="servers"] [data-pane="local"]`); if (t) t.click(); };
   if (st.state === "own_model") return h("span", { class: "muted mono-sm", title: st.why }, `${st.label} uses its own model`);
@@ -6547,7 +6548,7 @@ const svAuto = (i) => SV_COLORS[1 + (i % (SV_COLORS.length - 1))][0];
 const blankServer = () => ({ id: null, name: "", kind: "ssh", host: "", port: 22, gpu: "auto", env_kind: "none", env_value: "", llama_server: "",
   model_dirs: [], download_dir: "", color: "", status: "unknown", engines: {}, has_key: false, is_default: false });
 
-// ── Servers → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
+// ── Engines → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
 const LC = { data: null, polling: {}, open: new Set(), catalog: {}, pick: {} };
 /** The models a runner can download: a dropdown of every choice (grouped) and a Download button. */
 function catalogRow(r) {
@@ -7035,7 +7036,7 @@ async function loadNodes() {
   } catch (e) { fail(e); }
   clearTimeout(ND.timer);
   // keep it live while the tab is open
-  if (S.view === "servers" && $(".tabs[data-tabs=servers] button.on")?.dataset.pane === "nodes") ND.timer = setTimeout(loadNodes, 5000);
+  if (S.view === "cluster") ND.timer = setTimeout(loadNodes, 5000);
 }
 
 const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
@@ -8264,7 +8265,7 @@ function renderLive() {
     { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
-      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Servers → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
+      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
         : h("span", { class: "chip", title: "llama-server, on the default server" }, "llama.cpp"); } },
     { label: "GPU", cell: (m) => m.cards.length ? m.cards.join(", ") : DASH },
     { label: "Size", num: true, cell: (m) => m.size_known ? gib(m.size_gib) : h("span", { class: "pill warn", title: "no size: this model runs alone" }, "unknown") },
@@ -9259,7 +9260,6 @@ function initTabs() {
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
-    else if (bar.dataset.tabs === "servers" && b.dataset.pane === "nodes") loadNodes();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "defaults") loadServed();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "moe") loadMoe();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();

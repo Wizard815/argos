@@ -209,7 +209,7 @@ def _gpu_listing() -> dict:
     from .. import others_vram
     c = ctx()
     out = gpu_listing_for(c)
-    try:  # name the memory the runners outside Argos hold (Servers -> Others)
+    try:  # name the memory the runners outside Argos hold (Engines -> Others)
         others_vram.measure(c.runners, c.servers, out)
     except Exception:  # noqa: BLE001 - the list is still useful without it
         pass
