@@ -40,6 +40,9 @@ type selectorSpilloverState struct {
 
 type selectorSpilloverTracker struct {
 	states map[string]*selectorSpilloverState
+	// skip leaves out a copy that cannot run now (one whose machine is off
+	// or gone, for a model spread over several machines); nil skips none.
+	skip func(modelID string) bool
 }
 
 func newSelectorSpilloverTracker(cfg config.Config) *selectorSpilloverTracker {
@@ -87,6 +90,7 @@ func (t *selectorSpilloverTracker) release(selectorID, target string) {
 // and before the normal request context, filters, routing, and metrics pipeline.
 func CreateSelectorMiddleware(s *Server) chain.Middleware {
 	spillovers := newSelectorSpilloverTracker(s.cfg)
+	spillovers.skip = s.spreadCopyDown
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(s.cfg.Selectors) == 0 {
@@ -204,6 +208,9 @@ func strategySpillover(selectorID string, tracker *selectorSpilloverTracker, run
 	active := make([]spilloverTarget, 0, len(state.targets))
 	cold := make([]spilloverTarget, 0, len(state.targets))
 	for _, target := range state.targets {
+		if tracker.skip != nil && tracker.skip(target.modelID) {
+			continue
+		}
 		processState, runningNow := running[target.modelID]
 		switch {
 		case processState == process.StateStopping || processState == process.StateShutdown:

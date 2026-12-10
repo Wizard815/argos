@@ -847,8 +847,11 @@ async function renderRunsOn(force = false) {
     opts.push({ v: n, l: `Only ${n}` });
   }
   if (remote && withFile.length > 1) for (const n of withFile) opts.push({ v: [n, ...withFile.filter((x) => x !== n)].join(","), l: `${n} first, then the others` });
-  const cur = ((row && row.pick) || []).join(",");
-  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: row.pick.map(machineName).join(" → ") });
+  // a copy on each PC at once: requests fill one, then go to the next; one going down leaves the other
+  const both = remote ? withFile : ["local", ...withFile];
+  if (both.length > 1) opts.push({ v: `spread:${both.join(",")}`, l: `All at once: ${both.map(machineName).join(" and ")}` });
+  const cur = (row && row.spread ? "spread:" : "") + ((row && row.pick) || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (row.spread ? "All at once: " : "") + row.pick.map(machineName).join(row.spread ? " and " : " → ") });
   fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
@@ -863,8 +866,9 @@ async function setRunsOn() {
   if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
   RUN.busy = true;
   try {
-    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: sel.value ? sel.value.split(",") : [] });
-    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(", then ") : "what the config says"}. ${r.note || ""}`, "ok");
+    const spread = sel.value.startsWith("spread:"), v = sel.value.replace(/^spread:/, "");
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: v ? v.split(",") : [], spread });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(spread ? " and " : ", then ") : "what the config says"}${spread ? " at once" : ""}. ${r.note || ""}`, "ok");
   } catch (e) { fail(e); }
   RUN.busy = false;
   renderRunsOn(true);
@@ -7057,20 +7061,23 @@ function ndChoices(m, names) {
     opts.push({ v: n, l: `Only ${n}` });
   }
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
+  const withFile = names.filter((n) => (m.file_on || []).includes(n));
+  if (withFile.length) opts.push({ v: `spread:local,${withFile.join(",")}`, l: `All at once: this machine and ${withFile.join(" and ")}` });
   return opts;
 }
 
 function ndModelRow(m, names) {
-  const cur = (m.pick || []).join(",");
+  const cur = (m.spread ? "spread:" : "") + (m.pick || []).join(",");
   const sel = h("select", { "aria-label": `Where ${m.id} runs` });
   const opts = ndChoices(m, names);
-  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.pick || []).join(" → ") });
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.spread ? "All at once: " : "") + (m.pick || []).join(m.spread ? " and " : " → ") });
   opts.forEach((o) => sel.append(h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.addEventListener("change", async () => {
     try {
-      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: sel.value ? sel.value.split(",") : [] });
-      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.join(" → ") : "follows the config"}. ${r.note}.`, "ok");
+      const spread = sel.value.startsWith("spread:"), v = sel.value.replace(/^spread:/, "");
+      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: v ? v.split(",") : [], spread });
+      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.join(spread ? " and " : " → ") + (spread ? " at once" : "") : "follows the config"}. ${r.note}.`, "ok");
       loadNodes();
     } catch (e) { fail(e); }
   });

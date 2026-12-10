@@ -114,6 +114,20 @@ connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
+## Run one profile on several PCs at once
+
+Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos
+starts a copy on each PC that has the file, under the same name. Requests
+fill the first copy up to its `--parallel`, then go to the next one. A chat
+goes back to the copy that has its turns cached. If a node goes offline or
+is switched off, its copy is skipped and the other copies take the requests.
+
+Each copy holds its own VRAM, so use this for small models many apps call,
+like embeddings or a fast chat model. Turning it on or off reloads Argos's
+config; models whose settings did not change keep running. It is skipped
+for a model in multi_model mode, which already makes one copy per card.
+Saved with the other picks in `prefsFile` (`"spread"`).
+
 ## What apps see
 
 Apps see the same model names whichever PC runs a model. The model

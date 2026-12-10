@@ -219,10 +219,11 @@ def nodes(base_url: str, timeout: float = 3.0) -> dict:
     return data
 
 
-def set_model_machines(base_url: str, model_id: str, machines: list, timeout: float = 10.0) -> dict:
-    """Where a model may run, in order (``[]``: back to the config). Raises ``urllib.error.HTTPError`` on a refusal."""
+def set_model_machines(base_url: str, model_id: str, machines: list, timeout: float = 10.0, spread: bool = False) -> dict:
+    """Where a model may run, in order (``[]``: back to the config); ``spread``: a copy on each of them at once, requests
+    shared. Raises ``urllib.error.HTTPError`` on a refusal."""
     req = urllib.request.Request(base_url.rstrip("/") + f"/api/nodes/models/{urllib.parse.quote(model_id, safe='')}",
-                                 data=json.dumps({"machines": machines}).encode(), method="PUT",
+                                 data=json.dumps({"machines": machines, "spread": spread}).encode(), method="PUT",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")

@@ -131,6 +131,7 @@ type Registry struct {
 	prefsPath string
 	prefs     map[string][]string // model -> machines, set on the Nodes page
 	off       map[string]bool     // nodes switched off on the Nodes page
+	spread    map[string]bool     // models run as a copy on every machine in their pick
 
 	token func() string
 }
@@ -139,11 +140,12 @@ type Registry struct {
 // environment.
 func NewRegistry() *Registry {
 	return &Registry{
-		nodes: map[string]*Node{},
-		prefs: map[string][]string{},
-		off:   map[string]bool{},
-		now:   time.Now,
-		token: func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
+		nodes:  map[string]*Node{},
+		prefs:  map[string][]string{},
+		off:    map[string]bool{},
+		spread: map[string]bool{},
+		now:    time.Now,
+		token:  func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
 }
 
@@ -346,6 +348,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.prefsPath = path
 	r.prefs = map[string][]string{}
 	r.off = map[string]bool{}
+	r.spread = map[string]bool{}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -356,6 +359,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	var saved struct {
 		Models map[string][]string `json:"models"`
 		Off    []string            `json:"off"`
+		Spread []string            `json:"spread"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -368,6 +372,11 @@ func (r *Registry) LoadPrefs(path string) error {
 	for m, where := range saved.Models {
 		if clean := CleanMachines(where); len(clean) > 0 {
 			r.prefs[m] = clean
+		}
+	}
+	for _, m := range saved.Spread {
+		if len(SpreadMachines(r.prefs[m])) > 1 {
+			r.spread[m] = true
 		}
 	}
 	return nil
@@ -406,6 +415,7 @@ func (r *Registry) SetPref(model string, machines []string) error {
 	} else {
 		r.prefs[model] = clean
 	}
+	delete(r.spread, model) // a plain pick runs one copy
 	return r.saveLocked()
 }
 
@@ -420,12 +430,68 @@ func (r *Registry) saveLocked() error {
 		off = append(off, n)
 	}
 	sort.Strings(off)
-	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs, "off": off}, "", "  ")
+	spread := make([]string, 0, len(r.spread))
+	for m := range r.spread {
+		spread = append(spread, m)
+	}
+	sort.Strings(spread)
+	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs, "off": off, "spread": spread}, "", "  ")
 	tmp := r.prefsPath + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, r.prefsPath)
+}
+
+// SpreadMachines is the machines a spread model gets a copy on: its pick
+// without "*" (a copy needs a named machine), in order.
+func SpreadMachines(pick []string) []string {
+	var out []string
+	for _, m := range pick {
+		if m != Any {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// SetSpread sets where a model runs and whether it runs on all of those
+// machines at once: one copy on each, requests shared between them. A spread
+// needs two machines or more. It applies when Argos next reloads its config.
+func (r *Registry) SetSpread(model string, machines []string, spread bool) error {
+	clean := CleanMachines(machines)
+	if spread && len(SpreadMachines(clean)) < 2 {
+		return fmt.Errorf("running on several machines at once needs two of them, by name; got %v", machines)
+	}
+	if len(machines) > 0 && len(clean) == 0 {
+		return fmt.Errorf("no valid machine in %v: use %q, %q or a node name", machines, Local, Any)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(clean) == 0 {
+		delete(r.prefs, model)
+	} else {
+		r.prefs[model] = clean
+	}
+	if spread {
+		r.spread[model] = true
+	} else {
+		delete(r.spread, model)
+	}
+	return r.saveLocked()
+}
+
+// Spread reports the spread models and their machines.
+func (r *Registry) Spread() map[string][]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := map[string][]string{}
+	for m := range r.spread {
+		if ms := SpreadMachines(r.prefs[m]); len(ms) > 1 {
+			out[m] = ms
+		}
+	}
+	return out
 }
 
 // SetDisabled switches a node off (or back on). A switched-off node keeps

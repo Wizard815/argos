@@ -269,6 +269,7 @@ def profiles_set_machines(profile_id):
     machines = d.get("machines")
     if not isinstance(machines, list) or not all(isinstance(m, str) for m in machines):
         return err('send {"machines": ["pc2", "local"]}, or [] to follow the config')
+    spread = bool(d.get("spread"))
     variant = _variant_for_profile(profile_id)
     if not variant:
         return err("this profile has no .gguf model, so Argos has no model to place")
@@ -283,19 +284,20 @@ def profiles_set_machines(profile_id):
 
     try:
         try:
-            res = engine_api.set_model_machines(url, variant, machines)
+            res = engine_api.set_model_machines(url, variant, machines, spread=spread)
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 return err(refused(exc))
             engine_api.odysseus_refresh(url)  # just saved: Argos does not list it yet
-            res = engine_api.set_model_machines(url, variant, machines)
+            res = engine_api.set_model_machines(url, variant, machines, spread=spread)
     except urllib.error.HTTPError as exc:
         return err(refused(exc), 502 if exc.code >= 500 else 400)
     except Exception as exc:  # noqa: BLE001
         return err(f"Argos did not answer: {exc}", 502)
-    c.event("profile", f"{variant} runs on {' then '.join(res.get('pick') or []) or 'what the config says'} from its next load",
-            data={"model": variant, "pick": res.get("pick") or []})
-    return ok(variant_id=variant, pick=res.get("pick") or [], note=res.get("note") or "")
+    joiner = " and " if spread else " then "
+    c.event("profile", f"{variant} runs on {joiner.join(res.get('pick') or []) or 'what the config says'}{' at once' if spread else ''}",
+            data={"model": variant, "pick": res.get("pick") or [], "spread": spread})
+    return ok(variant_id=variant, pick=res.get("pick") or [], spread=spread, note=res.get("note") or "")
 
 
 # ----- cluster mode: how the other PCs are used ----------------------------------------------------------------------

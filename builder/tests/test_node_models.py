@@ -77,7 +77,8 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
         "nodes": [{"name": "pc2", "online": True, "disabled": False}, {"name": "pc3", "online": False}],
         "models": [{"id": "tiel-coder-q8_0--fast", "configured": ["local"], "pick": engine["pick"], "file_on": ["pc2"]}]})
 
-    def put(url, model, machines, timeout=10.0):
+    def put(url, model, machines, timeout=10.0, spread=False):
+        engine["spread"] = spread
         assert model == "tiel-coder-q8_0--fast"
         if not engine["listed"]:
             raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(json.dumps({"error": "no model"}).encode()))
@@ -98,13 +99,16 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
     assert r["pick"] == ["pc2"] and engine["refreshed"] == 1, "just saved: Argos is told about it, then picks"
     assert client.get(f"/api/profiles/{pid}/machines").get_json()["model"]["pick"] == ["pc2"]
 
+    r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["local", "pc2"], "spread": True}).get_json()
+    assert r["spread"] is True and engine["spread"] is True, "all at once is passed on to Argos"
+
 
 def test_NodeModels_profile_pick_refusals(app, client, monkeypatch):
     pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
     assert client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2"]}).status_code == 409, "no Argos URL"
     client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
 
-    def bad(url, model, machines, timeout=10.0):
+    def bad(url, model, machines, timeout=10.0, spread=False):
         raise urllib.error.HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"error": "no valid machine in [BAD!]"}'))
     monkeypatch.setattr(workspace.engine_api, "set_model_machines", bad)
     r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["BAD!"]})

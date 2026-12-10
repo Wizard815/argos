@@ -32,6 +32,11 @@ import (
 // It supersedes router.Server: it builds the router directly and dispatches to
 // it itself.
 type Server struct {
+	// reload rebuilds the config and the server (argos.go's reload), for a
+	// change that only takes effect in a new config, such as a model run on
+	// several machines at once. nil in tests.
+	reload func()
+
 	cfg config.Config
 
 	// handedOver: running models given to a replacement server (hot reload)
@@ -275,6 +280,12 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		}
 	}
 	applyMultiModel(&cfg, modes, pins, choices, listGPUs(drmRoot))
+	// the picks first: a model run on several machines at once is expanded
+	// into copies here, before the routers are built
+	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
+		proxylog.Warnf("nodes: %v", err)
+	}
+	applySpread(&cfg, modes, nodes.Default.Spread())
 
 	switch cfg.Routing.Router.Use {
 	case "matrix":
@@ -367,9 +378,6 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
 	process.SetLaunchEnvPolicy(s.launchEnv)
-	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
-		proxylog.Warnf("nodes: %v", err)
-	}
 
 	s.routes()
 	s.startPreload()

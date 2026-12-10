@@ -103,3 +103,18 @@ func TestNodes_SwitchedOffNodeIsSkippedAndSaved(t *testing.T) {
 	assert.False(t, again.Disabled("pc2"))
 	assert.Error(t, again.SetDisabled("local", true))
 }
+
+func TestNodes_SpreadIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	require.NoError(t, r.SetSpread("m", []string{"local", "pc2", "*"}, true))
+	assert.Equal(t, map[string][]string{"m": {"local", "pc2"}}, r.Spread(), "* is not a machine to put a copy on")
+	assert.Error(t, r.SetSpread("m", []string{"pc2"}, true))
+
+	r2 := NewRegistry()
+	require.NoError(t, r2.LoadPrefs(path))
+	assert.Equal(t, map[string][]string{"m": {"local", "pc2"}}, r2.Spread())
+	require.NoError(t, r2.SetPref("m", []string{"pc2"}))
+	assert.Empty(t, r2.Spread())
+}
