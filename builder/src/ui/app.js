@@ -7076,7 +7076,11 @@ function ndModelRow(m, names) {
   const where = m.machine ? h("span", { class: "pill ok" }, m.machine === "local" ? "this machine" : m.machine)
     : h("span", { class: "muted" }, m.state);
   const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
-  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
+  // a saved profile is its own Argos model, <model>--<profile>: show the profile's name over its model
+  const [base, label] = m.id.includes("--") ? [m.id.slice(0, m.id.indexOf("--")), m.id.slice(m.id.indexOf("--") + 2)] : [m.id, ""];
+  const name = label ? h("td", { title: m.id }, h("span", { class: "strong" }, label), h("div", { class: "muted mono-sm" }, base))
+    : h("td", { title: m.id }, base, h("div", { class: "muted mono-sm" }, "the model's own command"));
+  return h("tr", {}, name, h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
 }
 
 function renderNodes() {
@@ -7111,9 +7115,9 @@ function renderNodes() {
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
   out.push(h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
-      h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
-    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
+    h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room, never split across PCs; the default is this machine only. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Profile", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
   fill($("#ndList"), out);
 }
