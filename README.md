@@ -1,6 +1,6 @@
 # Argos
 
-[![License: PolyForm Shield 1.0.0](https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Argos replaces llama-swap.** It is one OpenAI-compatible endpoint (`/v1`) for all your local models: ask for a model by name and Argos starts its `llama-server`, shares the GPUs with whatever else is loaded, and unloads what is not needed. Argos started as a fork of llama-swap and grew a web app around it:
 
@@ -74,12 +74,6 @@ It also asks for the **backend** (ROCm, CUDA or both), the **scheduler** (the GP
 
 ## License
 
-Argos is source-available under the
-[PolyForm Shield License 1.0.0](LICENSE). You can read, run, change and share
-it for free, including at work. You can't sell it or offer it as a competing
-product or hosted service without permission: open an issue titled
-"License request" to ask. [docs/LICENSING.md](docs/LICENSING.md) explains it
-in plain English. Versions published before the switch stay under MIT.
-
-Argos started as a fork of [llama-swap](https://github.com/mostlygeek/llama-swap)
-by Benson Wong; that code is also MIT, see [LICENSE.md](LICENSE.md).
+Argos is under the [MIT License](LICENSE). It started as a fork of
+[llama-swap](https://github.com/mostlygeek/llama-swap) by Benson Wong, which
+is also MIT: keep its notice in [LICENSE.md](LICENSE.md) in any copy.
