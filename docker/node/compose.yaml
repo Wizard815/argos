@@ -17,6 +17,9 @@ services:
     ports:
       # Argos calls back here. Only Argos needs to reach it; every call carries the node token.
       - "${NODE_PORT:-8089}:8089"
+      # rpc-servers from ARGOS_NODE_RPC (nothing listens while it is empty). They have no
+      # password: publish them on this PC's LAN address only, e.g. RPC_BIND=192.168.20.6
+      - "${RPC_BIND:-0.0.0.0}:${RPC_PORTS:-50052-50053}:${RPC_PORTS:-50052-50053}"
     devices:
       - /dev/kfd
       - /dev/dri
@@ -33,3 +36,5 @@ services:
       - ARGOS_NODE_ADVERTISE=${ARGOS_NODE_ADVERTISE:?set ARGOS_NODE_ADVERTISE to http://<this PC's LAN IP>:8089}
       - ARGOS_NODE_LLAMA_SERVER=${ARGOS_NODE_LLAMA_SERVER:-/app/llama-server}
       - ARGOS_NODE_RESERVE_GIB=${ARGOS_NODE_RESERVE_GIB:-1}
+      - ARGOS_NODE_RPC=${ARGOS_NODE_RPC:-}
+      - ARGOS_NODE_RPC_CACHE=${ARGOS_NODE_RPC_CACHE:-}

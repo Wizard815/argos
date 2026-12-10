@@ -367,6 +367,8 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
 	process.SetLaunchEnvPolicy(s.launchEnv)
+	// and the one that adds --rpc for a model's rpc-server workers
+	process.SetLaunchArgsPolicy(s.launchArgs)
 	if err := nodes.Default.LoadPrefs(cfg.Routing.Router.Settings.Pool.Nodes.PrefsFile); err != nil {
 		proxylog.Warnf("nodes: %v", err)
 	}

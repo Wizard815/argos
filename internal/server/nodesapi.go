@@ -81,6 +81,7 @@ type nodeModel struct {
 	Cards      []string `json:"cards"`
 	Machine    string   `json:"machine,omitempty"` // where it runs now
 	SizeGiB    float64  `json:"size_gib"`
+	RPC        []string `json:"rpc"` // rpc workers it also uses (pool.rpc.models)
 }
 
 type nodesView struct {
@@ -90,6 +91,7 @@ type nodesView struct {
 	Local     []router.PoolCardStatus `json:"local"`
 	Nodes     []nodeView              `json:"nodes"`
 	Models    []nodeModel             `json:"models"`
+	RPC       []rpcWorkerView         `json:"rpc"`
 }
 
 type nodeView struct {
@@ -100,7 +102,7 @@ type nodeView struct {
 func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	pc := s.cfg.Routing.Router.Settings.Pool
 	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
-		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{}}
+		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{}, RPC: []rpcWorkerView{}}
 
 	var st router.PoolStatus
 	if reporter, ok := s.local.(router.PoolReporter); ok {
@@ -128,7 +130,10 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	picks := nodes.Default.Prefs()
 	for _, m := range st.Models {
 		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
-			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}}
+			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, RPC: pc.RPC.Models[m.ID]}
+		if nm.RPC == nil {
+			nm.RPC = []string{}
+		}
 		if mc, ok := s.cfg.Models[m.ID]; ok {
 			if argv, err := mc.SanitizedCommand(); err == nil {
 				nm.File = modelArg(argv)
@@ -148,6 +153,9 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		view.Models = append(view.Models, nm)
+	}
+	if w := s.rpcWorkers(all); w != nil {
+		view.RPC = w
 	}
 	writeJSON(w, http.StatusOK, view)
 }

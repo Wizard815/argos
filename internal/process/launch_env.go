@@ -40,3 +40,33 @@ func applyLaunchEnvPolicy(modelID string, argv, env []string) []string {
 	}
 	return out
 }
+
+// LaunchArgsPolicy, when set, rewrites a model's command just before it
+// starts, after the launch environment is settled (env is that environment).
+// The server uses it to add --rpc for the rpc-server workers a model uses.
+// Returning nil means "no change".
+type LaunchArgsPolicy func(modelID string, argv, env []string) []string
+
+var launchArgsPolicy atomic.Pointer[LaunchArgsPolicy]
+
+// SetLaunchArgsPolicy installs the policy; nil removes it.
+func SetLaunchArgsPolicy(fn LaunchArgsPolicy) {
+	if fn == nil {
+		launchArgsPolicy.Store(nil)
+		return
+	}
+	launchArgsPolicy.Store(&fn)
+}
+
+// applyLaunchArgsPolicy runs the installed policy, if any.
+func applyLaunchArgsPolicy(modelID string, argv, env []string) []string {
+	p := launchArgsPolicy.Load()
+	if p == nil {
+		return argv
+	}
+	out := (*p)(modelID, argv, env)
+	if out == nil {
+		return argv
+	}
+	return out
+}

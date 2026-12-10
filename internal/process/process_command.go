@@ -620,6 +620,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	// cmd.WaitDelay only acts as the inherited-pipe backstop measured from
 	// process exit (see killProcess).
 	launchEnv := applyLaunchEnvPolicy(p.id, args, p.config.Env)
+	args = applyLaunchArgsPolicy(p.id, args, launchEnv)
 	// Placed on another machine: argos-node runs it there and forwards the port.
 	args = nodeRunArgs(args, launchEnv)
 

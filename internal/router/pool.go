@@ -147,6 +147,7 @@ type poolSwapper struct {
 	protect    time.Duration
 	persistent map[string]bool
 	sizes      map[string]float64 // GiB; 0 means unknown
+	rpcLent    map[string]float64 // GiB of a model its rpc workers hold (pool.rpc), taken off sizes
 	pins       map[string][]string
 	spread     map[string]bool // placed on every allowed card, not on the one with room
 	even       map[string]bool // ...and divided into equal shares, as --split-mode tensor does
@@ -236,6 +237,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		protect:     time.Duration(pc.ProtectSeconds) * time.Second,
 		persistent:  make(map[string]bool, len(pc.Persistent)),
 		sizes:       make(map[string]float64, len(conf.Models)),
+		rpcLent:     map[string]float64{},
 		pins:        make(map[string][]string),
 		spread:      make(map[string]bool),
 		even:        make(map[string]bool),
@@ -293,6 +295,11 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		}
 		if p.sizes[id] == 0 {
 			logger.Warnf("pool: unknown VRAM size for %s; set its vram to let it share the GPUs", id)
+		} else if lent := pc.RPCGiBFor(id); lent > 0 {
+			// part of it lives on its rpc workers, not on this machine's cards
+			p.rpcLent[id] = p.sizes[id] - max(p.sizes[id]-lent, 1)
+			p.sizes[id] -= p.rpcLent[id]
+			logger.Infof("pool: %s counts %.1f GiB here; its rpc workers hold %.1f GiB", id, p.sizes[id], lent)
 		}
 		if cpuOnly(mc.Cmd, mc.Env) {
 			p.cpuOnly[id] = true
@@ -658,7 +665,7 @@ func (p *poolSwapper) sizeOn(target, m string) float64 {
 		return 0
 	}
 	if s := p.sizes[target]; s > 0 {
-		return s
+		return s + p.rpcLent[target] // on a node it runs without its rpc workers
 	}
 	if bytes <= 0 {
 		return 0

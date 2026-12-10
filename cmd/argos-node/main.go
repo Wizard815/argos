@@ -39,6 +39,13 @@ Settings (environment):
   ARGOS_NODE_LLAMA_SERVER llama-server to run (default: on PATH, else /app/llama-server)
   ARGOS_NODE_MODELS       model folders, comma separated (default /models)
   ARGOS_NODE_RESERVE_GIB  VRAM kept free on each card (default 1)
+  ARGOS_NODE_RPC          rpc-servers to keep running for Argos's pool.rpc, e.g.
+                          50052 (every device) or 50052=ROCm0,50053=CPU (off when empty)
+  ARGOS_NODE_RPC_SERVER   rpc-server to run (default: ggml-rpc-server or rpc-server
+                          on PATH, else in /app)
+  ARGOS_NODE_RPC_HOST     address rpc-server listens on (default 0.0.0.0; it has no
+                          password, so keep it on your LAN)
+  ARGOS_NODE_RPC_CACHE    1 keeps big tensors in rpc-server's disk cache (-c)
 `)
 }
 

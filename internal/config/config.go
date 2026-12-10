@@ -403,6 +403,60 @@ type PoolConfig struct {
 	// runs on the first machine in its list where it fits, never split
 	// across machines. Default: every model on this machine only.
 	Nodes PoolNodesConfig `yaml:"nodes"`
+
+	// RPC lends llama.cpp extra devices on other machines (or on cards
+	// this machine's llama.cpp cannot drive, such as an NVIDIA card next
+	// to MI50s) through ggml's rpc-server. Unlike nodes, it splits one
+	// model across machines: Argos adds --rpc to the model's command when
+	// it starts on this machine.
+	RPC PoolRPCConfig `yaml:"rpc"`
+}
+
+// PoolRPCConfig is the pool's rpc-server workers and the models that use them.
+type PoolRPCConfig struct {
+	// Workers names each rpc-server by host:port. An argos-node that runs
+	// rpc-server (ARGOS_NODE_RPC) adds its own, named <node>/<port>,
+	// without being listed here.
+	Workers map[string]RPCWorkerConfig `yaml:"workers"`
+
+	// Models gives a model (by ID or alias) the workers it also uses, in
+	// order: a name from Workers, or <node>/<port>.
+	Models map[string][]string `yaml:"models"`
+}
+
+// RPCWorkerConfig is one rpc-server. In YAML it is either the address
+// alone ("192.168.20.6:50052") or {address, gib}.
+type RPCWorkerConfig struct {
+	Address string `yaml:"address"`
+	// GiB is the VRAM the worker holds for a model. The pool counts that
+	// much less of the model on this machine's cards. 0 leaves the
+	// model's size as it is; set the model's vram to the part kept here.
+	GiB float64 `yaml:"gib"`
+}
+
+// UnmarshalYAML takes a bare address as well as the full form.
+func (w *RPCWorkerConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		w.Address = value.Value
+		return nil
+	}
+	type plain RPCWorkerConfig
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*w = RPCWorkerConfig(p)
+	return nil
+}
+
+// RPCGiBFor is the VRAM the configured workers of a model hold, by their
+// gib. Workers reported by a node count 0.
+func (p PoolConfig) RPCGiBFor(model string) float64 {
+	var total float64
+	for _, name := range p.RPC.Models[model] {
+		total += p.RPC.Workers[name].GiB
+	}
+	return total
 }
 
 // PoolNodesConfig is the pool's machine lists.

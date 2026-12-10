@@ -968,6 +968,54 @@
                                                 }
                                             }
                                         },
+                                        "rpc": {
+                                            "type": "object",
+                                            "description": "ggml rpc-server workers that lend a model extra devices on another machine, or a card this machine's llama.cpp cannot drive. Unlike nodes, one model is split across machines: Argos adds --rpc to the model's command when it starts on this machine. llama.cpp must be built with -DGGML_RPC=ON.",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "workers": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "oneOf": [
+                                                            {
+                                                                "type": "string",
+                                                                "description": "The rpc-server's host:port."
+                                                            },
+                                                            {
+                                                                "type": "object",
+                                                                "additionalProperties": false,
+                                                                "required": ["address"],
+                                                                "properties": {
+                                                                    "address": {
+                                                                        "type": "string",
+                                                                        "description": "The rpc-server's host:port, e.g. 192.168.20.6:50052."
+                                                                    },
+                                                                    "gib": {
+                                                                        "type": "number",
+                                                                        "minimum": 0,
+                                                                        "default": 0,
+                                                                        "description": "VRAM the worker holds for a model. The pool counts that much less of the model on this machine's cards. 0 leaves the model's size as it is."
+                                                                    }
+                                                                }
+                                                            }
+                                                        ]
+                                                    },
+                                                    "default": {},
+                                                    "description": "rpc-servers by name: host:port, or {address, gib}. An argos-node with ARGOS_NODE_RPC adds its own as <node>/<port> without being listed here."
+                                                },
+                                                "models": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "default": {},
+                                                    "description": "A model (by ID or alias) and the workers it also uses, in order: a name from workers, or <node>/<port>. Workers that do not answer when the model starts are left out."
+                                                }
+                                            }
+                                        },
                                         "shareGuard": {
                                             "type": "object",
                                             "description": "Hold a model's new request while another model on the same GPU is answering, when that model was seen (from its log) to slow down a lot beside it.",

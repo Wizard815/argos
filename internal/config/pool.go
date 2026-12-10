@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -115,6 +117,9 @@ func validatePool(config *Config) error {
 	if err := validatePoolNodes(&pool.Nodes, config); err != nil {
 		return err
 	}
+	if err := validatePoolRPC(&pool.RPC, config); err != nil {
+		return err
+	}
 
 	sg := &pool.ShareGuard
 	if sg.MaxSlowdownPercent < 0 || sg.MaxSlowdownPercent > 99 || sg.MaxWaitSeconds < 0 {
@@ -170,5 +175,55 @@ func validatePoolNodes(n *PoolNodesConfig, config *Config) error {
 		}
 	}
 	n.Models = models
+	return nil
+}
+
+// rpcNodeWorker is a worker an argos-node reports: <node>/<port>.
+var rpcNodeWorker = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}/[0-9]{1,5}$`)
+
+// rpcWorkerName is a worker's name in rpc.workers.
+var rpcWorkerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+func validatePoolRPC(r *PoolRPCConfig, config *Config) error {
+	const where = "routing.router.settings.pool.rpc"
+	for name, w := range r.Workers {
+		if !rpcWorkerName.MatchString(name) {
+			return fmt.Errorf("%s.workers: %q is not a worker name: use letters, digits, ., - and _", where, name)
+		}
+		w.Address = strings.TrimSpace(w.Address)
+		host, port, err := net.SplitHostPort(w.Address)
+		if err != nil || host == "" || port == "" {
+			return fmt.Errorf("%s.workers.%s: address %q must be host:port, e.g. 192.168.20.6:50052", where, name, w.Address)
+		}
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%s.workers.%s: port %q is not a port number", where, name, port)
+		}
+		if w.GiB < 0 {
+			return fmt.Errorf("%s.workers.%s.gib must be >= 0", where, name)
+		}
+		r.Workers[name] = w
+	}
+	models := make(map[string][]string, len(r.Models))
+	for id, list := range r.Models {
+		real, found := config.RealModelName(id)
+		if !found {
+			return fmt.Errorf("%s.models references unknown model %q", where, id)
+		}
+		var clean []string
+		for _, w := range list {
+			w = strings.TrimSpace(w)
+			_, named := r.Workers[w]
+			if !named && !rpcNodeWorker.MatchString(w) {
+				return fmt.Errorf("%s.models.%s: %q is not in rpc.workers and is not <node>/<port>", where, id, w)
+			}
+			if !slices.Contains(clean, w) {
+				clean = append(clean, w)
+			}
+		}
+		if len(clean) > 0 {
+			models[real] = clean
+		}
+	}
+	r.Models = models
 	return nil
 }

@@ -43,6 +43,11 @@ type settings struct {
 	models    []string
 	reserve   float64
 	bind      string // where llama-server listens, 127.0.0.1
+
+	rpc       []rpcSpec // ARGOS_NODE_RPC: rpc-servers to keep running
+	rpcServer string    // the rpc-server binary
+	rpcHost   string    // where rpc-server listens (it has no auth: LAN only)
+	rpcCache  bool      // rpc-server -c: keep big tensors on disk here
 }
 
 var nameSafe = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -78,6 +83,20 @@ func loadSettings() (settings, error) {
 			return s, fmt.Errorf("ARGOS_NODE_RESERVE_GIB=%q is not a number of GiB", v)
 		}
 		s.reserve = f
+	}
+	rpc, err := parseRPC(env("ARGOS_NODE_RPC", ""))
+	if err != nil {
+		return s, err
+	}
+	s.rpc = rpc
+	s.rpcHost = env("ARGOS_NODE_RPC_HOST", "0.0.0.0")
+	s.rpcServer = env("ARGOS_NODE_RPC_SERVER", "")
+	if s.rpcServer == "" && len(s.rpc) > 0 {
+		s.rpcServer = findRPCServer()
+	}
+	switch strings.ToLower(env("ARGOS_NODE_RPC_CACHE", "")) {
+	case "1", "true", "yes", "on":
+		s.rpcCache = true
 	}
 	if s.llama == "" {
 		if p, err := exec.LookPath("llama-server"); err == nil {
@@ -133,6 +152,8 @@ type agent struct {
 
 	// gpus reads the cards; a var for tests
 	gpus func() []nodes.GPU
+
+	rpc []*rpcProc // the rpc-servers kept running, from ARGOS_NODE_RPC
 }
 
 type nodeRun struct {
@@ -144,6 +165,9 @@ type nodeRun struct {
 func newAgent(s settings) *agent {
 	a := &agent{s: s, runs: map[int]*nodeRun{}, paths: map[string]string{}}
 	a.gpus = a.readGPUs
+	for _, spec := range s.rpc {
+		a.rpc = append(a.rpc, &rpcProc{spec: spec})
+	}
 	return a
 }
 
@@ -228,7 +252,7 @@ func (a *agent) info() nodes.Info {
 	a.rescan(false)
 	host, _ := os.Hostname()
 	info := nodes.Info{Name: a.s.name, URL: a.s.advertise, Version: version, Host: host,
-		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend()}
+		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), RPC: a.rpcStatus()}
 	if _, err := os.Stat(a.s.llama); err != nil {
 		info.Problem = "llama-server not found at " + a.s.llama + ": set ARGOS_NODE_LLAMA_SERVER"
 	}
@@ -603,6 +627,7 @@ func serve() error {
 	defer stop()
 	srv := &http.Server{Addr: s.listen, Handler: a.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go a.heartbeats(ctx)
+	a.startRPC(ctx)
 	go func() {
 		<-ctx.Done()
 		a.mu.Lock()
@@ -636,6 +661,13 @@ func check() error {
 		fmt.Printf("GPU %s: %s %.1f GiB, %.1f GiB in use\n", g.ID, g.Name, g.TotalGiB, g.UsedGiB)
 	}
 	fmt.Printf("%d model file(s) in %s\n", len(info.Files), strings.Join(s.models, ", "))
+	for _, spec := range s.rpc {
+		bin := s.rpcServer
+		if bin == "" {
+			bin = "(rpc-server not found: set ARGOS_NODE_RPC_SERVER)"
+		}
+		fmt.Printf("rpc: %s %s  -> pool.rpc worker %s/%d\n", bin, strings.Join(s.rpcArgs(spec), " "), s.name, spec.port)
+	}
 	if info.Problem != "" {
 		fmt.Println("problem:", info.Problem)
 	}

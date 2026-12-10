@@ -837,6 +837,23 @@ routing:
           # the lists above. Empty keeps them until Argos restarts.
           prefsFile: ""
 
+        # rpc: ggml rpc-servers that lend a model extra devices on another
+        # machine, or a card this llama.cpp cannot drive (an NVIDIA card next
+        # to MI50s). Unlike nodes, one model is split across machines: Argos
+        # adds --rpc to its command when it starts on this machine, with the
+        # workers that answer. llama.cpp must be built with -DGGML_RPC=ON.
+        # - optional, default: no workers
+        rpc:
+          # name: host:port, or {address, gib}; gib is the VRAM the worker
+          # holds for a model, counted off this machine's cards. An
+          # argos-node with ARGOS_NODE_RPC adds its own as <node>/<port>.
+          workers: {}
+          #   p4: 127.0.0.1:50053
+          #   pc2-mi50: {address: 192.168.20.6:50052, gib: 15}
+          # a model's workers, by ID or alias
+          models: {}
+          #   qwen3-235b: ["pc2/50052"]
+
         # shareGuard: two models on one GPU slow each other down. Argos learns
         # from their logs how much each slows beside the other; with this on,
         # a request for one waits while the other answers, if that one was

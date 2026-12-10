@@ -26,7 +26,8 @@ machine's cards, so the other PC's VRAM is never counted.
 - A model may run on the machines in its list, in order. It goes to the
   first one where it fits. A model that does not fit on this machine goes
   to the node instead of unloading something here, if the node is in its
-  list. A model is never split across machines.
+  list. A model is never split across machines; to split one across PCs,
+  use [RPC workers](rpc-workers.md).
 - A node is only used for a model when it has the model's file (found by
   file name, so the folders can differ) and it is online.
 - When the pool picks a node, Argos starts `argos-node run` in place of the

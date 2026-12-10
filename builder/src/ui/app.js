@@ -6992,7 +6992,27 @@ function ndModelRow(m, names) {
   const where = m.machine ? h("span", { class: "pill ok" }, m.machine === "local" ? "this machine" : m.machine)
     : h("span", { class: "muted" }, m.state);
   const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
-  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
+  const rpc = m.rpc && m.rpc.length ? m.rpc.join(", ") : h("span", { class: "muted" }, DASH);
+  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, rpc), h("td", {}, where));
+}
+
+/** rpc-server workers (pool.rpc): whether each answers and which models also use it. */
+function ndRPC(workers) {
+  const rows = workers.map((w) => h("tr", {},
+    h("td", {}, w.name),
+    h("td", {}, w.source === "config" ? "config" : `node ${w.source}`),
+    h("td", {}, w.address || DASH),
+    h("td", {}, w.device || (w.source === "config" ? DASH : "every device")),
+    h("td", {}, w.gib ? gib(w.gib) : DASH),
+    h("td", {}, w.models.length ? w.models.join(", ") : h("span", { class: "muted" }, "no model")),
+    h("td", {}, w.reachable ? h("span", { class: "pill ok" }, "answers") : h("span", { class: "pill bad", title: w.problem || "" }, w.problem ? "down" : "not checked"))));
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "RPC workers"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, "rpc-servers that lend a model extra devices, so one model can span PCs or an NVIDIA card. Argos adds --rpc with the ones that answer when the model starts here. Set them in pool.rpc, or ARGOS_NODE_RPC on a node. Guide: Help → RPC workers.")),
+    workers.length
+      ? h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Worker", "From", "Address", "Device", "Lends", "Used by", "Status"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, rows)))
+      : h("p", { class: "hint" }, "No RPC workers. Most models are faster on one machine (the list above). Use RPC only for a model too big for this PC."));
 }
 
 function renderNodes() {
@@ -7029,8 +7049,9 @@ function renderNodes() {
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
       h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
-    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Also uses (RPC)", "Now"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
+  out.push(ndRPC(d.rpc || []));
   fill($("#ndList"), out);
 }
 

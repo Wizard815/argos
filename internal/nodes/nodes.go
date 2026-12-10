@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,6 +78,18 @@ type Info struct {
 	Files      []File  `json:"files"`
 	Runs       []Run   `json:"runs"`
 	Problem    string  `json:"problem,omitempty"` // e.g. llama-server not found
+	// RPC is the rpc-servers the node keeps running (ARGOS_NODE_RPC). A
+	// model on the main Argos uses one as "<node>/<port>" in pool.rpc.
+	RPC []RPCServer `json:"rpc,omitempty"`
+}
+
+// RPCServer is one ggml rpc-server an argos-node keeps running, so a model
+// on the main Argos can put part of itself on this machine's devices.
+type RPCServer struct {
+	Port    int    `json:"port"`
+	Device  string `json:"device,omitempty"` // "" = every device rpc-server finds
+	Running bool   `json:"running"`
+	Problem string `json:"problem,omitempty"` // its last exit, while it restarts
 }
 
 // Node is a node as the registry knows it.
@@ -330,6 +344,48 @@ func (r *Registry) URL(node string) string {
 		return ""
 	}
 	return n.URL
+}
+
+// RPCWorkerName is the pool.rpc name of rpc-server port on node.
+func RPCWorkerName(node string, port int) string { return node + "/" + strconv.Itoa(port) }
+
+// RPCAddress resolves a node's rpc-server ("pc2/50052") to the host:port
+// llama-server dials: the host of the node's URL and the port. It fails when
+// the node is not connected, is switched off, or does not run that
+// rpc-server.
+func (r *Registry) RPCAddress(worker string) (string, error) {
+	name, p, ok := strings.Cut(worker, "/")
+	port, err := strconv.Atoi(p)
+	if !ok || err != nil {
+		return "", fmt.Errorf("%q is not <node>/<port>", worker)
+	}
+	n, known := r.Get(name)
+	switch {
+	case !known:
+		return "", fmt.Errorf("node %s has not connected", name)
+	case n.Disabled:
+		return "", fmt.Errorf("node %s is switched off", name)
+	case !n.Online:
+		return "", fmt.Errorf("node %s is offline", name)
+	}
+	for _, rs := range n.RPC {
+		if rs.Port != port {
+			continue
+		}
+		if !rs.Running {
+			why := "is not running"
+			if rs.Problem != "" {
+				why += ": " + rs.Problem
+			}
+			return "", fmt.Errorf("rpc-server %s %s", worker, why)
+		}
+		u, err := url.Parse(n.URL)
+		if err != nil || u.Hostname() == "" {
+			return "", fmt.Errorf("node %s has no usable address (%q)", name, n.URL)
+		}
+		return net.JoinHostPort(u.Hostname(), p), nil
+	}
+	return "", fmt.Errorf("node %s runs no rpc-server on port %d: set ARGOS_NODE_RPC there", name, port)
 }
 
 // ----- where each model runs ------------------------------------------------
