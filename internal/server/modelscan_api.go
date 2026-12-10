@@ -3,10 +3,87 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Wizard815/Argos/internal/modelscan"
+	"github.com/Wizard815/Argos/internal/nodes"
 )
+
+// NodeModelsFile is the fragment, next to modelScan.outputFile, that holds the
+// models only GPU nodes have the files of.
+const NodeModelsFile = "modelscan-nodes.yaml"
+
+// nodeFilesSeen is the node files the fragment was last made from, so a
+// heartbeat (every 5 seconds per node) only rescans when they change. Process
+// wide, like the node registry: a reload must not rescan.
+var nodeFilesSeen struct {
+	sync.Mutex
+	sig string
+}
+
+// nodeFiles is every known node's model files, and a signature of them.
+func nodeFiles() ([]modelscan.NodeFile, string) {
+	var files []modelscan.NodeFile
+	var keys []string
+	for _, n := range nodes.Default.List() {
+		for _, f := range n.Files {
+			files = append(files, modelscan.NodeFile{Node: n.Name, Path: f.Path})
+			keys = append(keys, n.Name+"\x00"+f.Path)
+		}
+	}
+	sort.Strings(keys)
+	return files, strings.Join(keys, "\n")
+}
+
+// writeNodeModels writes the models only GPU nodes have (see
+// modelscan.ScanNodes), with the pool router and model scan on. local is the
+// ids the scan found on this machine. A machine that never had a node gets
+// no file; a forgotten node's models leave it when another node reports.
+func (s *Server) writeNodeModels(primary modelscan.Options, local []string) (bool, error) {
+	if !s.cfg.ModelScan.Enabled || s.cfg.Routing.Router.Use != "pool" || primary.OutputPath == "" {
+		return false, nil
+	}
+	if len(nodes.Default.List()) == 0 {
+		// Argos just started and no node has reported yet: keep what the
+		// last run wrote, rather than drop those models until they connect
+		return false, nil
+	}
+	files, sig := nodeFiles()
+	path := filepath.Join(filepath.Dir(primary.OutputPath), NodeModelsFile)
+	if len(files) == 0 {
+		if _, err := os.Stat(path); err != nil {
+			return false, nil
+		}
+	}
+	data, _, err := modelscan.ScanNodes(primary, local, files)
+	if err != nil {
+		return false, err
+	}
+	nodeFilesSeen.Lock()
+	nodeFilesSeen.sig = sig
+	nodeFilesSeen.Unlock()
+	return modelscan.WriteIfChanged(path, data)
+}
+
+// nodeFilesChanged starts a scan when a node's model files differ from the
+// ones the fragment was made from: a model only that node has appears (or
+// goes) in the model list.
+func (s *Server) nodeFilesChanged() {
+	if !s.cfg.ModelScan.Enabled || s.cfg.Routing.Router.Use != "pool" {
+		return
+	}
+	_, sig := nodeFiles()
+	nodeFilesSeen.Lock()
+	same := sig == nodeFilesSeen.sig
+	nodeFilesSeen.Unlock()
+	if !same {
+		s.triggerBackgroundModelScan()
+	}
+}
 
 // runModelScan executes a directory scan per s.cfg.ModelScan and writes the
 // generated models fragment if its content changed. It is a no-op (ok=true,
@@ -68,6 +145,13 @@ func (s *Server) runModelScan() (wrote bool, count int, err error) {
 	}
 
 	var firstErr error
+	type scanned struct {
+		opts  modelscan.Options
+		data  []byte
+		names []string
+	}
+	var results []scanned
+	var local []string
 	for _, opts := range targets {
 		data, names, scanErr := modelscan.Scan(opts)
 		if scanErr != nil {
@@ -76,8 +160,23 @@ func (s *Server) runModelScan() (wrote bool, count int, err error) {
 			}
 			continue
 		}
+		results = append(results, scanned{opts, data, names})
+		local = append(local, names...)
+	}
 
-		w, writeErr := modelscan.WriteIfChanged(opts.OutputPath, data)
+	// The GPU nodes' files first: a file that is now here too has to leave
+	// that fragment before it appears in this one, or the config would
+	// define the model twice.
+	if firstErr == nil {
+		w, err := s.writeNodeModels(targets[0], local)
+		if err != nil {
+			firstErr = err
+		}
+		wrote = wrote || w
+	}
+
+	for _, r := range results {
+		w, writeErr := modelscan.WriteIfChanged(r.opts.OutputPath, r.data)
 		if writeErr != nil {
 			if firstErr == nil {
 				firstErr = writeErr
@@ -85,7 +184,7 @@ func (s *Server) runModelScan() (wrote bool, count int, err error) {
 			continue
 		}
 		wrote = wrote || w
-		count += len(names)
+		count += len(r.names)
 	}
 
 	return wrote, count, firstErr
