@@ -282,7 +282,18 @@ func (s *FIFO) OnSwapDone(ev SwapDone) {
 		s.usage.OnSwapDone(ev.ModelID, time.Since(sw.started), ev.Err)
 	}
 
+	// A load that failed on one machine: the planner may have another one
+	// for the model, so its requests go round again instead of failing.
+	retry := false
+	if r, ok := s.planner.(Retrier); ok && ev.Err != nil {
+		retry = r.RetryElsewhere(ev.ModelID)
+	}
 	for _, w := range sw.waiters {
+		if retry && w.Ctx.Err() == nil {
+			s.logger.Infof("%s: %s failed to load (%v); trying it on another machine", s.name, ev.ModelID, ev.Err)
+			s.enqueue(w)
+			continue
+		}
 		if ev.Err != nil {
 			s.grantError(w, ev.Err)
 		} else {

@@ -100,6 +100,9 @@ type Info struct {
 	Runs       []Run   `json:"runs"`
 	Problem    string  `json:"problem,omitempty"` // e.g. llama-server not found
 	System     *System `json:"system,omitempty"`  // older nodes send none
+	// RPC: the node can lend its GPUs to a model split across PCs (it has
+	// llama.cpp's ggml-rpc-server); Argos asks it to start one per split run.
+	RPC bool `json:"rpc,omitempty"`
 }
 
 // Node is a node as the registry knows it.
@@ -157,6 +160,7 @@ type Registry struct {
 	off       map[string]bool     // nodes switched off on the Nodes page
 	spread    map[string]bool     // models run as a copy on every machine in their pick
 	def       []string            // machines for models with no pick, set on the Cluster page
+	split     map[string]bool     // models run as one copy over every machine in their pick (RPC)
 
 	token func() string
 }
@@ -169,6 +173,7 @@ func NewRegistry() *Registry {
 		prefs:  map[string][]string{},
 		off:    map[string]bool{},
 		spread: map[string]bool{},
+		split:  map[string]bool{},
 		now:    time.Now,
 		token:  func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
@@ -374,6 +379,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.prefs = map[string][]string{}
 	r.off = map[string]bool{}
 	r.spread = map[string]bool{}
+	r.split = map[string]bool{}
 	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -387,6 +393,7 @@ func (r *Registry) LoadPrefs(path string) error {
 		Off    []string            `json:"off"`
 		Spread []string            `json:"spread"`
 		Def    []string            `json:"default"`
+		Split  []string            `json:"split"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -402,6 +409,11 @@ func (r *Registry) LoadPrefs(path string) error {
 		}
 	}
 	r.def = CleanMachines(saved.Def)
+	for _, m := range saved.Split {
+		if splitOK(r.prefs[m]) == nil {
+			r.split[m] = true
+		}
+	}
 	for _, m := range saved.Spread {
 		if len(SpreadMachines(r.prefs[m])) > 1 {
 			r.spread[m] = true
@@ -444,6 +456,7 @@ func (r *Registry) SetPref(model string, machines []string) error {
 		r.prefs[model] = clean
 	}
 	delete(r.spread, model) // a plain pick runs one copy
+	delete(r.split, model)  // on one machine
 	return r.saveLocked()
 }
 
@@ -484,7 +497,12 @@ func (r *Registry) saveLocked() error {
 		spread = append(spread, m)
 	}
 	sort.Strings(spread)
-	saved := map[string]any{"models": r.prefs, "off": off, "spread": spread}
+	split := make([]string, 0, len(r.split))
+	for m := range r.split {
+		split = append(split, m)
+	}
+	sort.Strings(split)
+	saved := map[string]any{"models": r.prefs, "off": off, "spread": spread, "split": split}
 	if len(r.def) > 0 {
 		saved["default"] = r.def
 	}
@@ -531,7 +549,55 @@ func (r *Registry) SetSpread(model string, machines []string, spread bool) error
 	} else {
 		delete(r.spread, model)
 	}
+	delete(r.split, model)
 	return r.saveLocked()
+}
+
+// splitOK checks a pick for a split: this machine (it runs llama-server and
+// holds the model file) and at least one node by name.
+func splitOK(pick []string) error {
+	ms := SpreadMachines(pick)
+	if !slices.Contains(ms, Local) || len(ms) < 2 {
+		return fmt.Errorf("splitting a model across PCs needs this machine (%q) and at least one node by name; got %v", Local, pick)
+	}
+	return nil
+}
+
+// SetSplit runs a model as one copy whose layers are spread over this
+// machine's GPUs and every named node's GPUs, through llama.cpp's RPC
+// (ggml-rpc-server on each node). It applies the next time the model loads.
+func (r *Registry) SetSplit(model string, machines []string) error {
+	clean := CleanMachines(machines)
+	if err := splitOK(clean); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prefs[model] = SpreadMachines(clean)
+	r.split[model] = true
+	delete(r.spread, model)
+	return r.saveLocked()
+}
+
+// Split is the machines a split model runs over ("local" first), nil when
+// the model is not split.
+func (r *Registry) Split(model string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.split[model] {
+		return nil
+	}
+	ms := SpreadMachines(r.prefs[model])
+	slices.SortStableFunc(ms, func(a, b string) int {
+		switch {
+		case a == Local:
+			return -1
+		case b == Local:
+			return 1
+		}
+		return 0
+	})
+	return ms
 }
 
 // Spread reports the spread models and their machines.

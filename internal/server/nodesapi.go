@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Wizard815/Argos/internal/nodes"
@@ -82,6 +83,7 @@ type nodeModel struct {
 	Cards      []string `json:"cards"`
 	Machine    string   `json:"machine,omitempty"` // where it runs now
 	Spread     bool     `json:"spread,omitempty"`  // a copy on each picked machine at once
+	Split      bool     `json:"split,omitempty"`   // one copy over the picked machines' GPUs (RPC)
 	SizeGiB    float64  `json:"size_gib"`
 	// Speeds is its measured writing speed (tokens/s) on each machine it
 	// answered on; "auto" placement prefers the fastest.
@@ -172,6 +174,22 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 				nm.Machine = n
 			}
 		}
+		if len(nodes.Default.Split(m.ID)) > 1 {
+			nm.Split = true
+			if m.State != "stopped" && len(m.Cards) > 0 {
+				var on []string
+				for _, c := range m.Cards {
+					n, _ := nodes.SplitCard(c)
+					if n == "" {
+						n = nodes.Local
+					}
+					if !slices.Contains(on, n) {
+						on = append(on, n)
+					}
+				}
+				nm.Machine = strings.Join(on, " + ")
+			}
+		}
 		if _, ok := spread[m.ID]; ok {
 			nm.Spread = true
 			nm.Machine = strings.Join(running[m.ID], " + ")
@@ -252,6 +270,7 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Machines []string `json:"machines"`
 		Spread   bool     `json:"spread"` // a copy on each machine at once
+		Split    bool     `json:"split"`  // one copy over all of them (RPC)
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -259,7 +278,16 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 	}
 	_, wasSpread := nodes.Default.Spread()[model]
 	var err error
-	if body.Spread {
+	if body.Split {
+		err = nodes.Default.SetSplit(model, body.Machines)
+		if err == nil {
+			msg := "splits over " + strings.Join(nodes.Default.Pref(model), " + ")
+			s.proxylog.Infof("nodes: %s %s (RPC) from its next load", model, msg)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": nodes.Default.Pref(model), "split": true,
+				"note": "it loads split across these PCs next time; unload it to move it now"})
+			return
+		}
+	} else if body.Spread {
 		err = nodes.Default.SetSpread(model, body.Machines, true)
 	} else {
 		err = nodes.Default.SetPref(model, body.Machines)

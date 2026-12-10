@@ -16,4 +16,6 @@ func TestProcess_NodeRunWrapsANodePlacement(t *testing.T) {
 	assert.Equal(t, []string{"/app/bin/argos-node", "run", "--", "llama-server", "--port", "5800"},
 		nodeRunArgs(args, []string{"ARGOS_NODE=pc2", "HIP_VISIBLE_DEVICES=0"}))
 	assert.Equal(t, args, nodeRunArgs(args, []string{"ARGOS_NODE=pc2", "ARGOS_NODE="}), "the last value counts")
+	assert.Equal(t, []string{"/app/bin/argos-node", "split", "--", "llama-server", "--port", "5800"},
+		nodeRunArgs(args, []string{`ARGOS_SPLIT=[{"node":"pc2"}]`, "HIP_VISIBLE_DEVICES=0,1"}), "split across PCs runs here through argos-node split")
 }

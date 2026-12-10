@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -308,6 +309,9 @@ func (s *Server) placedEnv(modelID string, env []string) []string {
 	if node, _ := nodes.SplitCard(cards[0]); node != "" {
 		return s.nodeEnv(modelID, node, cards, env)
 	}
+	if split := splitParts(cards); len(split) > 0 {
+		return s.splitEnv(modelID, cards, split, env)
+	}
 	s.proxylog.Infof("gpu placement: binding %s to GPU %s (pool)", modelID, strings.Join(cards, ","))
 	return setEnvValue(env, "HIP_VISIBLE_DEVICES", strings.Join(cards, ","))
 }
@@ -328,6 +332,59 @@ func (s *Server) nodeEnv(modelID, node string, cards, env []string) []string {
 	env = setEnvValue(env, "ARGOS_NODE_URL", url)
 	env = setEnvValue(env, "ARGOS_NODE_MODEL", modelID)
 	return setEnvValue(env, "HIP_VISIBLE_DEVICES", strings.Join(gpus, ","))
+}
+
+// SplitPart is one node's share of a model split across PCs, as argos-node
+// split reads it from ARGOS_SPLIT.
+type SplitPart struct {
+	Node string `json:"node"`
+	URL  string `json:"url"`
+	GPUs string `json:"gpus"` // as the node numbers them, "0,1"
+}
+
+// splitParts groups a placement's node cards by node, in card order; nil
+// when every card is on this machine.
+func splitParts(cards []string) []SplitPart {
+	var out []SplitPart
+	idx := map[string]int{}
+	for _, c := range cards {
+		n, g := nodes.SplitCard(c)
+		if n == "" {
+			continue
+		}
+		i, ok := idx[n]
+		if !ok {
+			i = len(out)
+			idx[n] = i
+			out = append(out, SplitPart{Node: n, URL: nodes.Default.URL(n)})
+		}
+		if out[i].GPUs != "" {
+			out[i].GPUs += ","
+		}
+		out[i].GPUs += g
+	}
+	return out
+}
+
+// splitEnv is the launch environment of a model split across PCs: this
+// machine's cards for llama-server here, and the nodes whose GPUs it borrows
+// over RPC (argos-node split starts their ggml-rpc-server).
+func (s *Server) splitEnv(modelID string, cards []string, split []SplitPart, env []string) []string {
+	var local []string
+	for _, c := range cards {
+		if n, _ := nodes.SplitCard(c); n == "" {
+			local = append(local, c)
+		}
+	}
+	data, _ := json.Marshal(split)
+	var names []string
+	for _, p := range split {
+		names = append(names, p.Node+" GPU "+p.GPUs)
+	}
+	s.proxylog.Infof("gpu placement: %s runs here on GPU %s, split over %s (RPC)", modelID, strings.Join(local, ","), strings.Join(names, ", "))
+	env = setEnvValue(env, process.SplitEnv, string(data))
+	env = setEnvValue(env, "ARGOS_NODE_MODEL", modelID)
+	return setEnvValue(env, "HIP_VISIBLE_DEVICES", strings.Join(local, ","))
 }
 
 // liveCardUsed is the VRAM in use on each GPU (GiB, by card id) from the

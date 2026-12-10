@@ -141,3 +141,19 @@ func TestNodes_AutoAndDefaultCannotNameANode(t *testing.T) {
 	assert.Equal(t, []string{Auto, "pc2"}, CleanMachines([]string{"auto", "pc2"}))
 	assert.Equal(t, []string{"pc2"}, SpreadMachines([]string{Auto, "pc2"}))
 }
+
+func TestNodes_SplitIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	assert.Error(t, r.SetSplit("m", []string{"pc2", "pc3"}), "this machine runs llama-server: it must take part")
+	assert.Error(t, r.SetSplit("m", []string{"local"}))
+	require.NoError(t, r.SetSplit("m", []string{"pc2", "local", "*"}))
+	assert.Equal(t, []string{"local", "pc2"}, r.Split("m"))
+
+	r2 := NewRegistry()
+	require.NoError(t, r2.LoadPrefs(path))
+	assert.Equal(t, []string{"local", "pc2"}, r2.Split("m"))
+	require.NoError(t, r2.SetSpread("m", []string{"local", "pc2"}, true))
+	assert.Nil(t, r2.Split("m"), "spread and split are one or the other")
+}

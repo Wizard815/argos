@@ -1,8 +1,11 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/gpumem"
@@ -154,4 +157,97 @@ func TestPool_AutoDefaultPickBeatsTheConfigDefault(t *testing.T) {
 	assert.False(t, p.isAuto("own"), "its own config list wins")
 	require.NoError(t, reg.SetDefaultPick(nil))
 	assert.Equal(t, []string{"local"}, p.pickFor("small"), "back to the config default")
+}
+
+// splitPool is the main box (two 31 GiB cards) and pc2 (one 15 GiB card) that
+// lends its GPU over RPC.
+func splitPool(t *testing.T, sizes map[string]float64) (*poolSwapper, *nodes.Registry) {
+	t.Helper()
+	p, reg := newNodePool(t, sizes, map[string]string{"huge": "/app/models/huge.gguf", "a": "/app/models/a.gguf"}, nil)
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", ReserveGiB: 1, RPC: true,
+		GPUs:  []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16}},
+		Files: []nodes.File{{Path: "small.gguf", Bytes: 4 << 30}}}))
+	require.NoError(t, reg.SetSplit("huge", []string{"local", "pc2"}))
+	return p, reg
+}
+
+func TestPool_SplitModelSpansThisMachineAndTheNode(t *testing.T) {
+	p, _ := splitPool(t, map[string]float64{"huge": 70})
+
+	assert.Equal(t, []string{"0", "1", "pc2:0"}, start(p, "huge"), "70 GiB over 31+31+15")
+	sh := p.shares["huge"]
+	assert.InDelta(t, 70, sh["0"]+sh["1"]+sh["pc2:0"], 0.01)
+	assert.Greater(t, sh["0"], sh["pc2:0"], "split by free memory: the bigger cards hold more")
+	assert.Equal(t, nodes.Local, p.machineOf("huge"))
+}
+
+func TestPool_SplitModelCountsOnTheNodesCard(t *testing.T) {
+	p, reg := splitPool(t, map[string]float64{"huge": 70, "a": 6})
+	p.modelFile["a"] = "/app/models/small.gguf"
+	require.NoError(t, reg.SetPref("a", []string{"pc2"}))
+	start(p, "huge")
+
+	assert.NotEmpty(t, p.EvictionFor("a", []string{"huge"}), "pc2's card is mostly held by huge's layers")
+}
+
+func TestPool_SplitWithoutRPCNodeRunsHere(t *testing.T) {
+	p, reg := splitPool(t, map[string]float64{"huge": 50})
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", ReserveGiB: 1,
+		GPUs: []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16}}}))
+
+	assert.Equal(t, []string{"0", "1"}, start(p, "huge"), "pc2 has no rpc server: this machine's cards only")
+	assert.Empty(t, p.shares["huge"])
+}
+
+func TestPool_SplitModelStrandedWhenItsNodeGoes(t *testing.T) {
+	p, reg := splitPool(t, map[string]float64{"huge": 70})
+	start(p, "huge")
+	require.NoError(t, reg.SetDisabled("pc2", true))
+
+	assert.Equal(t, []string{"huge"}, p.stranded([]string{"huge"}), "its layers on pc2 are gone")
+}
+
+func TestPool_FailedLoadTriesTheNextMachine(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+	p.OnSwapDone("small", time.Second, errors.New("out of memory"))
+	assert.True(t, p.RetryElsewhere("small"), "this machine is next in its list")
+	assert.False(t, p.RetryElsewhere("small"), "asked once per failure")
+	assert.Equal(t, []string{"0"}, start(p, "small"), "pc2 is skipped for a while")
+
+	p.OnSwapDone("small", time.Second, errors.New("out of memory"))
+	assert.False(t, p.RetryElsewhere("small"), "both failed: the request gets the error")
+}
+
+func TestPool_FailedLoadIsForgottenAfterTheCooldown(t *testing.T) {
+	p, now := newNodePoolClock(t)
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+	p.OnSwapDone("small", time.Second, errors.New("boom"))
+	assert.Equal(t, []string{"0"}, start(p, "small"))
+	p.OnSwapDone("small", time.Second, nil)
+
+	*now = now.Add(failCooldown + time.Second)
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"), "pc2 is first in its list again")
+}
+
+func TestPool_CancelledLoadIsNotAFailure(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+	start(p, "small")
+	p.OnSwapDone("small", time.Second, context.Canceled)
+	assert.False(t, p.RetryElsewhere("small"))
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+}
+
+func newNodePoolClock(t *testing.T) (*poolSwapper, *time.Time) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	return p, &now
 }

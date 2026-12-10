@@ -853,8 +853,14 @@ async function renderRunsOn(force = false) {
   // a copy on each PC at once: requests fill one, then go to the next; one going down leaves the other
   const both = remote ? withFile : ["local", ...withFile];
   if (both.length > 1) opts.push({ v: `spread:${both.join(",")}`, l: `All at once: ${both.map(machineName).join(" and ")}` });
-  const cur = (row && row.spread ? "spread:" : "") + ((row && row.pick) || []).join(",");
-  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (row.spread ? "All at once: " : "") + row.pick.map(machineName).join(row.spread ? " and " : " → ") });
+  // one copy over this machine's GPUs and the other PCs' (llama.cpp RPC): for a model too big for one PC
+  const rpc = (RUN.data && RUN.data.rpc_machines) || [];
+  if (!remote && rpc.length) {
+    for (const n of rpc) opts.push({ v: `split:local,${n}`, l: `Split across PCs: this machine + ${n}` });
+    if (rpc.length > 1) opts.push({ v: `split:local,${rpc.join(",")}`, l: `Split across PCs: this machine + ${rpc.join(" + ")}` });
+  }
+  const cur = runPrefix(row) + ((row && row.pick) || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: runLabel(row) });
   fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
@@ -863,6 +869,8 @@ async function renderRunsOn(force = false) {
   field.title = !(RUN.data && RUN.data.engine) ? "No Argos URL set, so there is nowhere to save the pick"
     : `${now}A change applies the next time it loads; unload it to move it now.${withFile.length < nodesNow.length ? ` ${nodesNow.filter((n) => !has.has(n)).join(", ")} ${nodesNow.length - withFile.length > 1 ? "do" : "does"} not have the file.` : ""}`;
 }
+const runPrefix = (row) => (row && row.spread ? "spread:" : row && row.split ? "split:" : "");
+const runLabel = (row) => (row.spread ? "All at once: " : row.split ? "Split across PCs: " : "") + row.pick.map(machineName).join(row.spread ? " and " : row.split ? " + " : " → ");
 const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n === "auto" ? "any PC" : n);
 async function setRunsOn() {
   const sel = $("#bRuns");
@@ -870,9 +878,9 @@ async function setRunsOn() {
   if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
   RUN.busy = true;
   try {
-    const spread = sel.value.startsWith("spread:"), v = sel.value.replace(/^spread:/, "");
-    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: v ? v.split(",") : [], spread });
-    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(spread ? " and " : ", then ") : "what the config says"}${spread ? " at once" : ""}. ${r.note || ""}`, "ok");
+    const spread = sel.value.startsWith("spread:"), split = sel.value.startsWith("split:"), v = sel.value.replace(/^(spread|split):/, "");
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: v ? v.split(",") : [], spread, split });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(spread ? " and " : split ? " + " : ", then ") : "what the config says"}${spread ? " at once" : split ? ", split across them" : ""}. ${r.note || ""}`, "ok");
   } catch (e) { fail(e); }
   RUN.busy = false;
   renderRunsOn(true);
@@ -7069,6 +7077,7 @@ function ndDetails(n) {
     if (sys.disk_total_gib) chips.push(h("span", { class: `chip${sys.disk_free_gib / sys.disk_total_gib < 0.1 ? " warn" : ""}`, title: "the disk of its models folder" }, `disk ${num(sys.disk_free_gib, 0)} GiB free of ${num(sys.disk_total_gib, 0)}`));
     if (sys.uptime_s) chips.push(h("span", { class: "chip" }, `up ${upFor(sys.uptime_s)}`));
   }
+  if (n.rpc) chips.push(h("span", { class: "chip ok", title: "ggml-rpc-server found: this PC can hold layers of a model split across PCs" }, "lends GPUs over RPC"));
   for (const g of n.gpus || []) {
     const bits = [g.temp_c ? `${num(g.temp_c, 0)}°C` : null, g.power_w ? `${num(g.power_w, 0)} W` : null, g.busy_pct != null && (g.temp_c || g.power_w) ? `${num(g.busy_pct || 0, 0)}% busy` : null].filter(Boolean);
     if (bits.length) chips.push(h("span", { class: `chip${g.temp_c >= 90 ? " warn" : ""}`, title: g.name || "" }, `GPU ${g.id}: ${bits.join(" · ")}`));
@@ -7100,27 +7109,32 @@ function ndChoices(m, names) {
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
   const withFile = names.filter((n) => (m.file_on || []).includes(n));
   if (withFile.length) opts.push({ v: `spread:local,${withFile.join(",")}`, l: `All at once: this machine and ${withFile.join(" and ")}` });
+  const rpc = ((ND.data && ND.data.nodes) || []).filter((n) => n.online && !n.disabled && n.rpc).map((n) => n.name);
+  if (m.file && rpc.length) {
+    for (const n of rpc) opts.push({ v: `split:local,${n}`, l: `Split across PCs: this machine + ${n}` });
+    if (rpc.length > 1) opts.push({ v: `split:local,${rpc.join(",")}`, l: `Split across PCs: this machine + ${rpc.join(" + ")}` });
+  }
   return opts;
 }
 
 function ndModelRow(m, names) {
-  const cur = (m.spread ? "spread:" : "") + (m.pick || []).join(",");
+  const cur = runPrefix(m) + (m.pick || []).join(",");
   const sel = h("select", { "aria-label": `Where ${m.id} runs` });
   const opts = ndChoices(m, names);
-  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.spread ? "All at once: " : "") + (m.pick || []).join(m.spread ? " and " : " → ") });
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: runLabel({ ...m, pick: m.pick || [] }) });
   opts.forEach((o) => sel.append(h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.addEventListener("change", async () => {
     try {
-      const spread = sel.value.startsWith("spread:"), v = sel.value.replace(/^spread:/, "");
-      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: v ? v.split(",") : [], spread });
-      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.map(machineName).join(spread ? " and " : " → ") + (spread ? " at once" : "") : "follows the default"}. ${r.note}.`, "ok");
+      const spread = sel.value.startsWith("spread:"), split = sel.value.startsWith("split:"), v = sel.value.replace(/^(spread|split):/, "");
+      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: v ? v.split(",") : [], spread, split });
+      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.map(machineName).join(spread ? " and " : split ? " + " : " → ") + (spread ? " at once" : split ? ", split across them" : "") : "follows the default"}. ${r.note}.`, "ok");
       loadNodes();
     } catch (e) { fail(e); }
   });
-  const where = m.machine ? h("span", { class: "pill ok" }, m.machine === "local" ? "this machine" : m.machine)
+  const where = m.machine ? h("span", { class: "pill ok", title: m.split ? "one copy, its layers on each of these PCs (RPC)" : "" }, m.machine.split(" + ").map(machineName).join(" + "))
     : h("span", { class: "muted" }, m.state);
-  const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
+  const files = m.split ? h("span", { class: "muted", title: "the other PCs get the weights over the network" }, "here (sent over RPC)") : m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
   // a saved profile is its own Argos model, <model>--<profile>: show the profile's name over its model
   const [base, label] = m.id.includes("--") ? [m.id.slice(0, m.id.indexOf("--")), m.id.slice(m.id.indexOf("--") + 2)] : [m.id, ""];
   const name = label ? h("td", { title: m.id }, h("span", { class: "strong" }, label), h("div", { class: "muted mono-sm" }, base))
@@ -7251,7 +7265,7 @@ function renderNodes() {
   if (d.enabled) out.push(ndDefaultCard(d, names));
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
-      h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room (Any PC: the best one with room), never split across PCs. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
+      h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room (Any PC: the best one with room). Split across PCs runs one copy over several PCs' GPUs through llama.cpp RPC; the file only has to be here. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
     h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Profile", "VRAM", "File on", "May run on", "Now", "Speed"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
   fill($("#ndList"), out);

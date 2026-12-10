@@ -10,6 +10,12 @@ import (
 // when it runs on another machine: the argos-node it runs on.
 const NodeEnv = "ARGOS_NODE"
 
+// SplitEnv is set when a model runs here with some of its layers on other
+// PCs' GPUs (llama.cpp RPC): JSON, one entry per node (name, url, gpus).
+// argos-node split asks each node for a ggml-rpc-server, then runs the
+// command here with --rpc pointing at them.
+const SplitEnv = "ARGOS_SPLIT"
+
 // NodeRunner is the argos-node binary that runs a model on a node for Argos.
 // Empty finds argos-node on the PATH, then /app/bin/argos-node.
 var NodeRunner = ""
@@ -19,7 +25,14 @@ var NodeRunner = ""
 // remote-llama rocm): argos-node drops them and runs the node's llama-server
 // with the same flags.
 func nodeRunArgs(args, env []string) []string {
-	if len(args) == 0 || envLast(env, NodeEnv) == "" {
+	if len(args) == 0 {
+		return args
+	}
+	verb := "run"
+	switch {
+	case envLast(env, SplitEnv) != "":
+		verb = "split"
+	case envLast(env, NodeEnv) == "":
 		return args
 	}
 	bin := NodeRunner
@@ -32,7 +45,7 @@ func nodeRunArgs(args, env []string) []string {
 			bin = "argos-node"
 		}
 	}
-	return append([]string{bin, "run", "--"}, args...)
+	return append([]string{bin, verb, "--"}, args...)
 }
 
 // envLast is the last value of key in env, "" when it is not set.

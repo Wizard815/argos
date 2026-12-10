@@ -136,6 +136,46 @@ speeds live in memory, so a restart learns them again; a loaded model stays
 where it is until it unloads, so a faster PC freeing up does not move it; and
 it never evicts a model on one PC while another PC has room.
 
+## Split one model across PCs (RPC)
+
+For a model too big for any one PC. Pick **Split across PCs: this machine +
+pc2** in Runs on (or on the Cluster page). llama-server runs on this machine
+and borrows the other PCs' GPUs through llama.cpp's RPC backend: one copy,
+its layers spread over every card, in proportion to free memory.
+
+What it needs:
+
+- llama.cpp built with `-DGGML_RPC=ON` on both ends: this machine's
+  llama-server, and `ggml-rpc-server` on each node (argos-node finds it on
+  the PATH or next to llama-server, or set `ARGOS_NODE_RPC_SERVER`). The
+  Cluster page shows **lends GPUs over RPC** on a node that has it.
+- The model file only on this machine. The node gets the weights over the
+  network on the first load and caches them (`ARGOS_NODE_RPC_CACHE=off` to
+  stop that).
+- `ARGOS_NODE_RPC_HOST` on the node: the address of the fast link (a direct
+  10G cable, say). ggml-rpc-server has **no login**: anything that reaches
+  that port can use the GPUs. argos-node only starts it while a split model
+  is loaded, and only on that address. Keep it off networks you don't trust.
+
+In Docker (`docker/node/compose.yaml`) set `RPC_LINK_IP` in the node's
+`.env` to the link's address on that PC: the server listens inside the
+container on a fixed port (`RPC_PORT`, default 50052), published on that
+address only, so each node lends to one split model at a time.
+
+What goes wrong: every token crosses the link, so it is slower than the same
+model on one PC (latency matters more than bandwidth); if a node goes away
+the model stops and loads again on the PCs that are left; a node without an
+RPC server is left out of the split. `ARGOS_NODE_RPC=off` stops a node
+lending its GPUs.
+
+## A load that fails
+
+If a profile fails to load on one PC (out of memory, a crash at start), its
+waiting requests try the next PC in its list, or the next best one for Any
+PC, instead of getting the error. That PC is tried last for 5 minutes. When
+every PC fails, the requests get the error. A split model is not retried
+elsewhere.
+
 ## Run one profile on several PCs at once
 
 Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos

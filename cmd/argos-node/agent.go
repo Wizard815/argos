@@ -43,6 +43,13 @@ type settings struct {
 	models    []string
 	reserve   float64
 	bind      string // where llama-server listens, 127.0.0.1
+
+	// RPC: lending this PC's GPUs to a model split across PCs
+	rpcBin   string // ggml-rpc-server; "" when not found or switched off
+	rpcHost  string // the address it listens on (the fast link's IP)
+	rpcAdv   string // the address the main PC dials, when it differs (Docker: listen 0.0.0.0)
+	rpcPort  int    // a fixed port (Docker maps it); 0 picks a free one per split
+	rpcCache bool   // -c: keep the weights it was sent, so the next load skips the network
 }
 
 var nameSafe = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -92,6 +99,15 @@ func loadSettings() (settings, error) {
 			s.advertise = "http://" + net.JoinHostPort(ip, port)
 		}
 	}
+	s.rpcBin, s.rpcHost, s.rpcCache = rpcSettings(s)
+	s.rpcAdv = env("ARGOS_NODE_RPC_ADVERTISE", s.rpcHost)
+	if v := env("ARGOS_NODE_RPC_PORT", ""); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1024 || n > 65535 {
+			return s, fmt.Errorf("ARGOS_NODE_RPC_PORT=%q is not a port from 1024 to 65535", v)
+		}
+		s.rpcPort = n
+	}
 	switch {
 	case s.argosURL == "":
 		return s, errors.New("ARGOS_URL is not set: the main Argos engine, e.g. http://192.168.20.5:8081")
@@ -127,6 +143,7 @@ type agent struct {
 
 	mu    sync.Mutex
 	runs  map[int]*nodeRun
+	rpcs  map[int]*nodeRun // ggml-rpc-servers lent to split models, by port
 	files []nodes.File
 	paths map[string]string // relative path -> absolute, for the files
 	scan  time.Time
@@ -142,7 +159,7 @@ type nodeRun struct {
 }
 
 func newAgent(s settings) *agent {
-	a := &agent{s: s, runs: map[int]*nodeRun{}, paths: map[string]string{}}
+	a := &agent{s: s, runs: map[int]*nodeRun{}, rpcs: map[int]*nodeRun{}, paths: map[string]string{}}
 	a.gpus = a.readGPUs
 	return a
 }
@@ -230,13 +247,17 @@ func (a *agent) info() nodes.Info {
 	a.rescan(false)
 	host, _ := os.Hostname()
 	info := nodes.Info{Name: a.s.name, URL: a.s.advertise, Version: version, Host: host,
-		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), System: a.readSystem()}
+		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), System: a.readSystem(),
+		RPC: a.s.rpcBin != "" && a.s.rpcHost != ""}
 	if _, err := os.Stat(a.s.llama); err != nil {
 		info.Problem = "llama-server not found at " + a.s.llama + ": set ARGOS_NODE_LLAMA_SERVER"
 	}
 	a.mu.Lock()
 	info.Files = append([]nodes.File(nil), a.files...)
 	for _, r := range a.runs {
+		info.Runs = append(info.Runs, r.Run)
+	}
+	for _, r := range a.rpcs {
 		info.Runs = append(info.Runs, r.Run)
 	}
 	a.mu.Unlock()
@@ -277,6 +298,7 @@ func (a *agent) handler() http.Handler {
 		json.NewEncoder(w).Encode(a.info())
 	}))
 	mux.HandleFunc("POST /node/run", a.guard(a.handleRun))
+	mux.HandleFunc("POST /node/rpc", a.guard(a.handleRPC))
 	mux.HandleFunc("/node/proxy/{port}/{rest...}", a.guard(a.handleProxy))
 	return mux
 }

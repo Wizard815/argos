@@ -74,11 +74,11 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
     engine = {"listed": False, "pick": [], "refreshed": 0}
     monkeypatch.setattr(workspace.engine_api, "nodes", lambda url, timeout=3.0: {
         "enabled": True, "placement": True, "picks_save": True,
-        "nodes": [{"name": "pc2", "online": True, "disabled": False}, {"name": "pc3", "online": False}],
+        "nodes": [{"name": "pc2", "online": True, "disabled": False, "rpc": True}, {"name": "pc3", "online": False}],
         "models": [{"id": "tiel-coder-q8_0--fast", "configured": ["local"], "pick": engine["pick"], "file_on": ["pc2"]}]})
 
-    def put(url, model, machines, timeout=10.0, spread=False):
-        engine["spread"] = spread
+    def put(url, model, machines, timeout=10.0, spread=False, split=False):
+        engine["spread"], engine["split"] = spread, split
         assert model == "tiel-coder-q8_0--fast"
         if not engine["listed"]:
             raise urllib.error.HTTPError(url, 404, "not found", {}, io.BytesIO(json.dumps({"error": "no model"}).encode()))
@@ -102,13 +102,17 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
     r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["local", "pc2"], "spread": True}).get_json()
     assert r["spread"] is True and engine["spread"] is True, "all at once is passed on to Argos"
 
+    assert client.get(f"/api/profiles/{pid}/machines").get_json()["rpc_machines"] == ["pc2"], "pc2 lends its GPUs over RPC"
+    r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["local", "pc2"], "split": True}).get_json()
+    assert r["split"] is True and engine["split"] is True and engine["spread"] is False, "split across PCs is passed on"
+
 
 def test_NodeModels_profile_pick_refusals(app, client, monkeypatch):
     pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
     assert client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2"]}).status_code == 409, "no Argos URL"
     client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
 
-    def bad(url, model, machines, timeout=10.0, spread=False):
+    def bad(url, model, machines, timeout=10.0, spread=False, split=False):
         raise urllib.error.HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"error": "no valid machine in [BAD!]"}'))
     monkeypatch.setattr(workspace.engine_api, "set_model_machines", bad)
     r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["BAD!"]})
