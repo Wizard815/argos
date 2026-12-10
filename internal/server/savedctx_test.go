@@ -165,6 +165,14 @@ func TestSavedCtx_NotRestoredWhenTheCacheWouldNotFit(t *testing.T) {
 	assert.Empty(t, out["contexts"])
 }
 
+func TestSavedCtx_ShortStartsOnlyMatchWhole(t *testing.T) {
+	assert.True(t, sameStart("hi", "hi"))
+	assert.True(t, sameStart("[from studio] hi", "hi"), "a client may wrap it")
+	assert.False(t, sameStart("hide the shelves plan for later please", "hi"))
+	assert.False(t, sameStart("hi", "hide the shelves plan for later please"))
+	assert.True(t, sameStart("context: plan the projectx garage shelves today", "plan the projectx garage shelves"))
+}
+
 func TestSavedCtx_FirstUserText(t *testing.T) {
 	assert.Equal(t, "first", firstUserText([]byte(`{"messages":[{"role":"system","content":"s"},{"role":"user","content":"first"},{"role":"user","content":"second"}]}`)))
 	assert.Equal(t, "hi\nthere", firstUserText([]byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"text","text":"there"}]}]}`)))

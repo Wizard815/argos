@@ -128,8 +128,7 @@ func (a *affinityState) findSeen(models []string, match string) (model string, s
 	for _, id := range models {
 		for sl, sn := range a.seen[id] {
 			if m != "" {
-				f := squash(sn.first)
-				if f == "" || !(strings.Contains(f, m) || strings.Contains(m, f)) {
+				if !sameStart(squash(sn.first), m) {
 					continue
 				}
 			}
@@ -139,6 +138,26 @@ func (a *affinityState) findSeen(models []string, match string) (model string, s
 		}
 	}
 	return
+}
+
+// sameStart reports whether a slot's first user message f is the one match m
+// names: one holds the other (a client may wrap the person's words), but a
+// short one ("hi") only when equal or at the end, or it would match anything.
+func sameStart(f, m string) bool {
+	if f == "" || m == "" {
+		return false
+	}
+	if f == m {
+		return true
+	}
+	const short = 24
+	if len(m) < short {
+		return strings.HasSuffix(f, " "+m)
+	}
+	if len(f) < short {
+		return strings.HasSuffix(m, " "+f)
+	}
+	return strings.Contains(f, m) || strings.Contains(m, f)
 }
 
 // savedContext is one name's entry.
