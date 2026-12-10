@@ -521,7 +521,6 @@ func (s *Server) routes() {
 	// nodes: the heartbeat carries the node token, not an API key
 	mux.HandleFunc("POST /api/nodes/heartbeat", s.handleNodeHeartbeat)
 	mux.Handle("GET /api/nodes", apiChain.ThenFunc(s.handleAPINodes))
-	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))

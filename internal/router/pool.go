@@ -285,7 +285,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.cpuFallback[id] = true
 	}
 	for id, mc := range conf.Models {
-		p.machines[id] = conf.MachinesForModel(id)
+		p.machines[id] = pc.MachinesFor(id)
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
 		}

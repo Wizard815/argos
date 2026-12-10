@@ -19,7 +19,6 @@ import (
 //	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
 //	PUT    /api/nodes/{name}         {"enabled": false} switches a node off (its models unload)
 //	DELETE /api/nodes/{name}         forget a node until its next heartbeat
-//	GET    /api/nodes/files          every node's model files, for the Models page
 
 const maxHeartbeatBytes = 4 << 20 // a node with thousands of model files is still well under this
 
@@ -69,7 +68,6 @@ func (s *Server) handleNodeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if !known || !before.Online {
 		s.sendHome(info.Name)
 	}
-	s.nodeFilesChanged()
 	if !known && len(eachMachineModels(&s.cfg, nodes.Default.Prefs())) > 0 {
 		// a machine to put "Both PCs" copies on: they are made at load
 		s.proxylog.Infof("nodes: %s is new; reloading so models set to Both PCs get a copy there", info.Name)
@@ -148,7 +146,7 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 		if isGeneratedCopy(m.ID) {
 			continue
 		}
-		nm := nodeModel{ID: m.ID, Configured: s.cfg.MachinesForModel(m.ID), Pick: picks[m.ID], State: m.State,
+		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
 			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, RPC: pc.RPC.Models[m.ID]}
 		if nm.RPC == nil {
 			nm.RPC = []string{}
@@ -233,7 +231,7 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(pick) == 0 {
-		s.proxylog.Infof("nodes: %s follows the config again (%s)", model, strings.Join(s.cfg.MachinesForModel(model), ", "))
+		s.proxylog.Infof("nodes: %s follows the config again (%s)", model, strings.Join(s.cfg.Routing.Router.Settings.Pool.MachinesFor(model), ", "))
 	} else {
 		s.proxylog.Infof("nodes: %s runs on %s from its next load", model, strings.Join(pick, ", "))
 	}
@@ -290,7 +288,6 @@ func (s *Server) handleAPINodeForget(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "no node " + name})
 		return
 	}
-	s.nodeFilesChanged() // the models only it had leave the list
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -324,25 +321,4 @@ func (s *Server) sendHome(node string) {
 	}
 	s.proxylog.Infof("nodes: %s is back; unloading %v so they load there next time", node, ids)
 	go s.local.Unload(0, ids...)
-}
-
-// nodeFileView is one model file on a node.
-type nodeFileView struct {
-	Node   string `json:"node"`
-	Path   string `json:"path"` // relative to the node's models folder
-	Bytes  int64  `json:"bytes"`
-	Online bool   `json:"online"`
-}
-
-// handleAPINodeFiles lists the model files every known node has, so the
-// Models page can show which PCs have a model and list the ones only a node
-// has.
-func (s *Server) handleAPINodeFiles(w http.ResponseWriter, r *http.Request) {
-	out := []nodeFileView{}
-	for _, n := range nodes.Default.List() {
-		for _, f := range n.Files {
-			out = append(out, nodeFileView{Node: n.Name, Path: f.Path, Bytes: f.Bytes, Online: n.Online && !n.Disabled})
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out, "enabled": nodes.Default.Token() != ""})
 }

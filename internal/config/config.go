@@ -475,37 +475,6 @@ type PoolNodesConfig struct {
 	PrefsFile string `yaml:"prefsFile"`
 }
 
-// MachinesForModel is MachinesFor, except that a model the scan made from
-// GPU nodes' files (this machine does not have its file) runs on those nodes
-// unless pool.nodes.models says otherwise.
-func (c Config) MachinesForModel(model string) []string {
-	p := c.Routing.Router.Settings.Pool
-	if m, ok := p.Nodes.Models[model]; ok && len(m) > 0 {
-		return m
-	}
-	if on := nodesOf(c.Models[model].Metadata); len(on) > 0 {
-		return on
-	}
-	return p.MachinesFor(model)
-}
-
-// nodesOf reads modelscan's argos_nodes metadata (the nodes that have a
-// model's file).
-func nodesOf(meta map[string]any) []string {
-	var out []string
-	switch v := meta["argos_nodes"].(type) {
-	case []string:
-		out = append(out, v...)
-	case []any:
-		for _, n := range v {
-			if s, ok := n.(string); ok && s != "" {
-				out = append(out, s)
-			}
-		}
-	}
-	return out
-}
-
 // MachinesFor is the configured list of machines for a model, before any
 // pick from the Nodes page.
 func (p PoolConfig) MachinesFor(model string) []string {
