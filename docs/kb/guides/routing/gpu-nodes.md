@@ -98,6 +98,12 @@ connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
+## What apps see
+
+Apps see the same model names whichever PC runs a model. The model
+list (`/v1/models`) never includes a model's launch command or env, so
+apps don't see file paths or flags. Argos's own pages still show them.
+
 ## Switch a node off
 
 **Cluster -> Switch off** stops using a node without stopping

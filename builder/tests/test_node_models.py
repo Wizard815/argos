@@ -110,3 +110,14 @@ def test_NodeModels_profile_pick_refusals(app, client, monkeypatch):
     assert r.status_code == 400 and "no valid machine" in r.get_json()["error"]
     assert client.put(f"/api/profiles/{pid}/machines", json={"machines": "pc2"}).status_code == 400
     assert client.put("/api/profiles/nope/machines", json={"machines": []}).status_code == 404
+
+
+def test_NodeModels_apps_never_see_launch_details():
+    from src.engine_proxy import hide_launch
+    rows = [{"id": "unraid/qwen/fast", "meta": {"argos": {"server": "unraid", "profile": "fast",
+                                                          "cmd": "llama-server -m /app/models/x.gguf", "env": ["HIP_VISIBLE_DEVICES=1"]}}},
+            {"id": "openrouter/x", "object": "model"}]
+    out = hide_launch(rows)
+    assert out[0]["meta"]["argos"] == {"server": "unraid", "profile": "fast"}
+    assert out[1] == rows[1]
+    assert "cmd" in rows[0]["meta"]["argos"], "the engine's own rows are left as they were"
