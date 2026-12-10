@@ -3,7 +3,7 @@ title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
 tags: [routing, pool, vram, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.cpuFallback, savedContextsFile]
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
 updated: 2026-12-10
 ---
 
@@ -99,6 +99,17 @@ POST   /api/ctx/save           {"name": "projectX", "match": "first words of the
 POST   /api/ctx/restore        {"name": "projectX"}
 DELETE /api/ctx/projectX       forget the name
 ```
+
+Instead of the flag in each model, `slotSavePath` adds it to every
+llama-server model that has none (not to commands chained with `||`, `&&`,
+`;` or `|`). With docker-llama, `/app/models` is mounted read-only: mount a
+writable folder with `ARGOS_DOCKER_VOLUMES="/mnt/nvme/slot-cache:/slot-cache"`
+and set `slotSavePath: /slot-cache`.
+
+Hermes Studio saves long chats by itself when they go quiet (`min_tokens`: a
+save is skipped below that size or when nothing changed) and loads them back
+before the chat's next turn (`"if_needed": true`: skipped while a slot still
+holds the chat).
 
 Argos finds the slot by `match` (text from the chat's first message), else
 `model` plus `slot`, else the conversation that ran last. On restore it loads

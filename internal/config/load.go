@@ -203,6 +203,7 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 			v := config.SendLoadingState
 			modelConfig.SendLoadingState = &v
 		}
+		modelConfig.Cmd = WithSlotSavePath(modelConfig.Cmd, config.SlotSavePath)
 
 		config.Models[modelId] = modelConfig
 	}
@@ -390,4 +391,22 @@ func normalizeHeaderNames(names []string) []string {
 		normalized = append(normalized, name)
 	}
 	return normalized
+}
+
+// WithSlotSavePath adds --slot-save-path to a llama-server command that has
+// none, when slotSavePath is set: one setting for every model instead of the
+// flag in each profile. Commands that chain several (||, &&, ;, |) are left
+// alone, since the flag would land on the wrong one.
+func WithSlotSavePath(cmd, path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || strings.Contains(cmd, "--slot-save-path") {
+		return cmd
+	}
+	if !strings.Contains(cmd, "llama-server") && !strings.Contains(cmd, "docker-llama") && !strings.Contains(cmd, "remote-llama") {
+		return cmd
+	}
+	if strings.ContainsAny(cmd, ";|&") {
+		return cmd
+	}
+	return strings.TrimRight(cmd, " \t\n\\") + " --slot-save-path " + path
 }

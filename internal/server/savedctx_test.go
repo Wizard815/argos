@@ -23,6 +23,10 @@ func ctxServer(t *testing.T, extraCmd, file string) (*Server, *[]string, *[]int)
 	var mu sync.Mutex
 	calls := &[]string{}
 	llama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/slots" {
+			w.Write([]byte(`[{"id":0,"n_prompt_tokens":4096},{"id":1,"n_prompt_tokens":300},{"id":2}]`))
+			return
+		}
 		var body struct{ Filename string }
 		json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
@@ -177,4 +181,35 @@ func TestSavedCtx_FirstUserText(t *testing.T) {
 	assert.Equal(t, "first", firstUserText([]byte(`{"messages":[{"role":"system","content":"s"},{"role":"user","content":"first"},{"role":"user","content":"second"}]}`)))
 	assert.Equal(t, "hi\nthere", firstUserText([]byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"text","text":"there"}]}]}`)))
 	assert.Equal(t, "p", firstUserText([]byte(`{"prompt":"p"}`)))
+}
+
+func TestSavedCtx_AutomaticSavesSkipShortAndUnchangedChats(t *testing.T) {
+	s, calls, _ := ctxServer(t, "--slot-save-path /tmp", "")
+	send(s, turn("sys", "a long chat about the garage shelves")) // slot 0, 4096 tokens
+	send(s, turn("sys", "a short chat about the weather today")) // slot 1, 300 tokens
+	_, out := ctxCall(s, http.MethodPost, "/api/ctx/save", `{"name":"auto-short","match":"a short chat about the weather today","min_tokens":1000}`)
+	assert.Contains(t, out["skipped"], "only 300 tokens")
+	_, out = ctxCall(s, http.MethodPost, "/api/ctx/save", `{"name":"auto-long","chat":"c1","match":"a long chat about the garage shelves","min_tokens":1000}`)
+	assert.Nil(t, out["skipped"])
+	assert.Equal(t, "c1", out["context"].(map[string]any)["chat"])
+	_, out = ctxCall(s, http.MethodPost, "/api/ctx/save", `{"name":"auto-long","match":"a long chat about the garage shelves","min_tokens":1000}`)
+	assert.Equal(t, "unchanged since the last save", out["skipped"])
+	assert.Len(t, *calls, 1, "one real save")
+}
+
+func TestSavedCtx_RestoreIfNeededSkipsWhenASlotHoldsTheChat(t *testing.T) {
+	s, calls, _ := ctxServer(t, "--slot-save-path /tmp", "")
+	send(s, turn("sys", "Plan the projectX garage shelves"))
+	code, _ := ctxCall(s, http.MethodPost, "/api/ctx/save", `{"name":"p","match":"Plan the projectX garage shelves"}`)
+	require.Equal(t, http.StatusOK, code)
+	_, out := ctxCall(s, http.MethodPost, "/api/ctx/restore", `{"name":"p","if_needed":true}`)
+	assert.Equal(t, "a slot already holds this chat", out["skipped"])
+	assert.Len(t, *calls, 1, "no restore")
+	// the model restarted: Argos forgets what its slots held
+	s.affinity.mu.Lock()
+	s.affinity.seen = nil
+	s.affinity.mu.Unlock()
+	_, out = ctxCall(s, http.MethodPost, "/api/ctx/restore", `{"name":"p","if_needed":true}`)
+	assert.Nil(t, out["skipped"])
+	assert.Len(t, *calls, 2, "restored")
 }

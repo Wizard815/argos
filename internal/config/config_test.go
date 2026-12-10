@@ -1866,3 +1866,35 @@ func TestConfig_ConcurrencyQueue(t *testing.T) {
 		t.Fatal("-2 must be refused")
 	}
 }
+
+func TestConfig_SlotSavePathIsAddedToLlamaServerCommands(t *testing.T) {
+	cfg, err := LoadConfigFromReader(strings.NewReader(`
+slotSavePath: /slot-cache
+models:
+  plain:
+    cmd: llama-server --port ${PORT} -m /a.gguf
+  own:
+    cmd: llama-server --port ${PORT} -m /a.gguf --slot-save-path /mine
+  docker:
+    cmd: |
+      /app/docker-llama.sh MI50 --port ${PORT} -m /a.gguf \
+        -c 8192
+  chained:
+    cmd: llama-server --port ${PORT} -m /a.gguf || llama-server --port ${PORT} -m /b.gguf
+  vllm:
+    cmd: vllm serve x --port ${PORT}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"plain": "--slot-save-path /slot-cache", "docker": "-c 8192 --slot-save-path /slot-cache"} {
+		if !strings.HasSuffix(cfg.Models[id].Cmd, want) {
+			t.Errorf("%s: %q", id, cfg.Models[id].Cmd)
+		}
+	}
+	for _, id := range []string{"own", "chained", "vllm"} {
+		if strings.Contains(cfg.Models[id].Cmd, "/slot-cache") {
+			t.Errorf("%s left alone: %q", id, cfg.Models[id].Cmd)
+		}
+	}
+}

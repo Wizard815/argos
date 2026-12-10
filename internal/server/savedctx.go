@@ -26,8 +26,8 @@ import (
 // it to whichever slot it used last).
 //
 //	GET    /api/ctx                 -> {"contexts": [...], "kept": bool}
-//	POST   /api/ctx/save            {"name", "model"?, "match"?, "slot"?}
-//	POST   /api/ctx/restore         {"name"}
+//	POST   /api/ctx/save            {"name", "model"?, "match"?, "slot"?, "chat"?, "min_tokens"?}
+//	POST   /api/ctx/restore         {"name", "if_needed"?, "match"?}
 //	DELETE /api/ctx/{name}          forgets the name (the file stays)
 //
 // The conversation is found by match (text from its first user message), else
@@ -166,7 +166,8 @@ type savedContext struct {
 	Model   string    `json:"model"`
 	File    string    `json:"file"`
 	Sig     string    `json:"sig"`
-	Key     string    `json:"key,omitempty"` // the conversation, for affinity on restore
+	Key     string    `json:"key,omitempty"`  // the conversation, for affinity on restore
+	Chat    string    `json:"chat,omitempty"` // the caller's own id for the chat, e.g. Studio's
 	First   string    `json:"first,omitempty"`
 	Tokens  int       `json:"tokens"`
 	Bytes   int64     `json:"bytes,omitempty"`
@@ -224,6 +225,37 @@ func writeSavedContexts(path string, all map[string]savedContext) error {
 var ctxName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func ctxFile(name string) string { return "ctx-" + name + ".bin" }
+
+// slotTokens is how many tokens a slot holds (GET /slots n_prompt_tokens), or
+// -1 when llama-server does not say.
+func slotTokens(proxy string, slot int) int {
+	resp, err := slotHTTP.Get(strings.TrimRight(proxy, "/") + "/slots")
+	if err != nil {
+		return -1
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	for _, sl := range gjson.ParseBytes(b).Array() {
+		if int(sl.Get("id").Int()) == slot && sl.Get("n_prompt_tokens").Exists() {
+			return int(sl.Get("n_prompt_tokens").Int())
+		}
+	}
+	return -1
+}
+
+// holds reports whether a slot of model already holds a conversation that
+// starts with match: then there is nothing to restore.
+func (a *affinityState) holds(model, match string) bool {
+	m := squash(match)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, sn := range a.seen[model] {
+		if sameStart(squash(sn.first), m) {
+			return true
+		}
+	}
+	return false
+}
 
 // slotActionResult posts a slot action and returns llama-server's answer.
 func slotActionResult(proxy string, slot int, action, file string) (gjson.Result, error) {
@@ -348,10 +380,12 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 
 	case r.PathValue("action") == "save":
 		var req struct {
-			Name  string `json:"name"`
-			Model string `json:"model"`
-			Match string `json:"match"`
-			Slot  *int   `json:"slot"`
+			Name      string `json:"name"`
+			Model     string `json:"model"`
+			Match     string `json:"match"`
+			Slot      *int   `json:"slot"`
+			Chat      string `json:"chat"`
+			MinTokens int    `json:"min_tokens"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			fail(http.StatusBadRequest, "send JSON: {\"name\": \"projectX\"}")
@@ -399,6 +433,21 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusConflict, fmt.Sprintf("slot %d of %s is answering right now; save again when it is done", slot, model))
 			return
 		}
+		if req.MinTokens > 0 {
+			// an automatic save: only a long chat, and only when it grew
+			n := slotTokens(mc.Proxy, slot)
+			if n >= 0 && n < req.MinTokens {
+				reply(http.StatusOK, map[string]any{"ok": true, "skipped": fmt.Sprintf("only %d tokens; saves start at %d", n, req.MinTokens)})
+				return
+			}
+			savedContexts.Lock()
+			prev, had := readSavedContexts(path)[req.Name]
+			savedContexts.Unlock()
+			if had && n >= 0 && prev.Tokens == n && prev.Model == model && prev.Sig == cacheSignature(mc.Cmd) {
+				reply(http.StatusOK, map[string]any{"ok": true, "skipped": "unchanged since the last save"})
+				return
+			}
+		}
 		file := ctxFile(req.Name)
 		res, err := slotActionResult(mc.Proxy, slot, "save", file)
 		if err != nil {
@@ -406,7 +455,7 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c := savedContext{Name: req.Name, Model: model, File: file, Sig: cacheSignature(mc.Cmd),
-			First: seen.first, Tokens: int(res.Get("n_saved").Int()), Bytes: res.Get("n_written").Int(), SavedAt: time.Now().UTC()}
+			First: seen.first, Chat: strings.TrimSpace(req.Chat), Tokens: int(res.Get("n_saved").Int()), Bytes: res.Get("n_written").Int(), SavedAt: time.Now().UTC()}
 		if len(c.First) > 200 {
 			c.First = c.First[:200]
 		}
@@ -427,7 +476,9 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 
 	case r.PathValue("action") == "restore":
 		var req struct {
-			Name string `json:"name"`
+			Name     string `json:"name"`
+			IfNeeded bool   `json:"if_needed"`
+			Match    string `json:"match"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			fail(http.StatusBadRequest, "send JSON: {\"name\": \"projectX\"}")
@@ -452,6 +503,16 @@ func (s *Server) handleAPICtx(w http.ResponseWriter, r *http.Request) {
 		if _, up := s.RunningModels()[c.Model]; !up {
 			fail(http.StatusConflict, "model "+c.Model+" isn't loaded. Send it a message first, then restore")
 			return
+		}
+		if req.IfNeeded {
+			match := req.Match
+			if match == "" {
+				match = c.First
+			}
+			if s.affinity.holds(c.Model, match) {
+				reply(http.StatusOK, map[string]any{"ok": true, "context": c, "skipped": "a slot already holds this chat"})
+				return
+			}
 		}
 		key, _ := strconv.ParseUint(c.Key, 10, 64)
 		n := parallelFromCmd(mc.Cmd)

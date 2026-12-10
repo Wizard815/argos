@@ -359,6 +359,11 @@
             "default": "",
             "description": "Path to a JSON file that remembers the active profile across restarts. The file is read on startup and rewritten whenever the active profile changes, including when profiles are turned off. A remembered selection wins over hooks.on_startup.profile, which remains the fallback for a first run, a deleted file, or a remembered name that is no longer configured. Empty disables the feature."
         },
+        "slotSavePath": {
+            "type": "string",
+            "default": "",
+            "description": "Adds --slot-save-path PATH to every llama-server model (also docker-llama and remote-llama) that does not set its own, so each model can save and load chat contexts without the flag in each profile. Commands that chain several with ||, &&, ; or | are left alone. The folder must exist and be writable inside the llama.cpp container. Empty leaves commands as written."
+        },
         "savedContextsFile": {
             "type": "string",
             "default": "",

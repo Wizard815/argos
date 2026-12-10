@@ -244,6 +244,14 @@ profileStateFile: ""
 # - optional, default: empty (kept in memory, lost on restart)
 # - the cache files are llama-server's, in each model's --slot-save-path
 savedContextsFile: ""
+
+# slotSavePath: --slot-save-path for every llama-server model without its own
+# - optional, default: empty (commands as written)
+# - lets every model save and load chat contexts (POST /api/ctx/save)
+# - the folder must exist and be writable inside the llama.cpp container;
+#   docker-llama mounts /app/models read-only, so add a writable volume with
+#   ARGOS_DOCKER_VOLUMES, e.g. "/mnt/nvme/slot-cache:/slot-cache"
+slotSavePath: ""
 profiles:
   "coding":
     description: "Coding-focused model routing"
