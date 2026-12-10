@@ -223,3 +223,23 @@ func TestNodes_ABackNodeGetsItsModelsBack(t *testing.T) {
 	assert.Equal(t, "pc2", <-local.asked, "a node that comes back is asked about")
 	assert.Equal(t, []string{"small"}, <-local.unloaded)
 }
+
+func TestNodes_FilesListsEachNodesModelFiles(t *testing.T) {
+	useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes/files", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var got struct {
+		Enabled bool        `json:"enabled"`
+		Nodes   []nodeFiles `json:"nodes"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.True(t, got.Enabled)
+	require.Len(t, got.Nodes, 1)
+	assert.Equal(t, "pc2", got.Nodes[0].Name)
+	assert.True(t, got.Nodes[0].Online)
+	assert.Equal(t, []nodes.File{{Path: "small.gguf", Bytes: 4294967296}}, got.Nodes[0].Files)
+}

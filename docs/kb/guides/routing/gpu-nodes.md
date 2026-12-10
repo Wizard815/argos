@@ -4,7 +4,7 @@ summary: Run argos-node on a second PC and the pool plans with its GPUs too, pla
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
 config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
-updated: 2026-12-03
+updated: 2026-12-10
 ---
 
 # GPU nodes
@@ -79,6 +79,24 @@ unload it to move it now.
 A setup with two 32 GB MI50s here and one 16 GB MI50 on `pc2`: keep the big
 models on `local`, and give the small and medium ones `["local", "pc2"]` so
 they spill over instead of unloading what is loaded here.
+
+## Models that are only on the other PC
+
+Models → Library lists the node's `.gguf` files too. A model whose file is
+only on the node is marked **on pc2**; one both PCs have is marked
+**also on pc2**. Offline and switched-off nodes add nothing.
+
+A model that is only on the node gets profiles like any other. It always
+runs on a node that has its file, even when its list says `local`: this
+machine has no file to open. If no connected node has it, the start fails
+with llama-server's "file not found".
+
+## Pick the PC in the profile
+
+The Builder shows **Runs on** under the preset name once a node is
+connected. It sets the same pick as Servers -> GPU nodes, for that one
+profile. Only nodes that have the model's file are offered. Save the
+preset first; the pick applies on its next load.
 
 ## Switch a node off
 

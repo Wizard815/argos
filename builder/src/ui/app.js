@@ -803,7 +803,71 @@ const B = { cmd: "", parsed: null, profileId: null, source: "", layout: "multi",
 
 const isDirty = () => !!B.parsed && (B.cmd !== B.saved.cmd || $("#bName").value.trim() !== B.saved.name);
 function markSaved() { B.saved = { cmd: B.cmd, name: $("#bName").value.trim(), base: $("#bBase").value }; renderDirty(); }
-function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); }
+function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); renderRunsOn(); }
+
+// ── Runs on: which PC runs this preset ───────────────────────
+// With a GPU node (argos-node) connected, a preset can run on this machine or on a node that has the model's file.
+// The pick is the engine's own (Servers → GPU nodes shows the same one), keyed by the preset's Argos model id.
+const RUN = { for: undefined, data: null, busy: false };
+async function renderRunsOn(force = false) {
+  const field = $("#bRunsField"), sel = $("#bRuns");
+  if (!field) return;
+  const key = B.profileId || "";
+  if (force || RUN.for !== key) {
+    RUN.for = key;
+    RUN.data = null;
+    if (key) {
+      try { RUN.data = await api("GET", `/api/profiles/${encodeURIComponent(key)}/machines`); } catch (e) { RUN.data = null; }
+      if (RUN.for !== key) return; // another preset was opened meanwhile
+    }
+  }
+  const m = builderModel();
+  const libOn = (m && m.on) || [];
+  const nodesNow = (RUN.data && RUN.data.machines) || (S.library && S.library.machines) || [];
+  if (!nodesNow.length && !(m && m.remote)) { field.hidden = true; return; }
+  field.hidden = false;
+  if (!B.profileId) {
+    fill(sel, h("option", { value: "" }, "Save the preset first"));
+    sel.disabled = true;
+    field.title = "Where a preset runs is set once it is saved";
+    return;
+  }
+  const row = RUN.data && RUN.data.model;
+  const has = new Set([...libOn, ...((row && row.file_on) || [])]);
+  const withFile = nodesNow.filter((n) => has.has(n));
+  const remote = !!(m && m.remote);
+  const opts = [{ v: "", l: remote ? "Automatic: a PC that has the file" : `Follow config (${((row && row.configured) || ["local"]).map(machineName).join(" → ")})` }];
+  if (!remote) opts.push({ v: "local", l: "This machine only" });
+  for (const n of withFile) {
+    if (!remote) {
+      opts.push({ v: `${n},local`, l: `${n} first, else this machine` });
+      opts.push({ v: `local,${n}`, l: `This machine first, else ${n}` });
+    }
+    opts.push({ v: n, l: `Only ${n}` });
+  }
+  if (remote && withFile.length > 1) for (const n of withFile) opts.push({ v: [n, ...withFile.filter((x) => x !== n)].join(","), l: `${n} first, then the others` });
+  const cur = ((row && row.pick) || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: row.pick.map(machineName).join(" → ") });
+  fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
+  sel.value = cur;
+  sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
+  const now = row && row.machine ? `Running now on ${machineName(row.machine)}. ` : "";
+  field.title = !(RUN.data && RUN.data.engine) ? "No Argos URL set, so there is nowhere to save the pick"
+    : `${now}A change applies the next time it loads; unload it to move it now.${withFile.length < nodesNow.length ? ` ${nodesNow.filter((n) => !has.has(n)).join(", ")} ${nodesNow.length - withFile.length > 1 ? "do" : "does"} not have the file.` : ""}`;
+}
+const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n);
+async function setRunsOn() {
+  const sel = $("#bRuns");
+  if (!B.profileId) return;
+  if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
+  RUN.busy = true;
+  try {
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: sel.value ? sel.value.split(",") : [] });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(", then ") : "what the config says"}. ${r.note || ""}`, "ok");
+  } catch (e) { fail(e); }
+  RUN.busy = false;
+  renderRunsOn(true);
+}
 
 // The model's default profile: what a client asking for the model's own name gets (Hermes keeps that one
 // name selected, so changing the default here needs no refresh there). Same switch as "serve" on Profiles.
@@ -1082,6 +1146,7 @@ function initBuilder() {
   $("#bSave").onclick = () => saveProfile(false);
   $("#bSaveNew").onclick = () => saveProfile(true);
   $("#bDefault").onclick = toggleBuilderDefault;
+  $("#bRuns").addEventListener("change", setRunsOn);
   $("#bLaunch").onclick = async () => { await B.queue; launch(B.cmd, $("#bBase").value.trim(), $("#bName").value.trim(), B.profileId); };
   $("#bCopy").onclick = async () => { await B.queue; copyText(B.layout === "multi" ? (B.parsed.run_multiline || B.parsed.multiline) : (B.parsed.run_command || B.parsed.command)); };
   $("#bRaw").onclick = () => { $("#bRawText").value = B.parsed.multiline; $("#bRawBox").hidden = false; $("#bPreview").hidden = true; $("#bRawText").focus(); };
@@ -4042,12 +4107,12 @@ function modelMenu(btnEl, m) {
   popMenu(btnEl, [
     { label: "Rename…", icon: "pencil", run: () => renameModel(m) },
     { label: "Move to group…", icon: "layers", run: () => newGroupBox(m) },
-    m.listed_only ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
+    m.listed_only || m.remote ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
     m.listed_only ? null : ML.listed.has(m.id)
       ? { label: "Hide the base model from apps", icon: "x", run: () => setListed(m, false) }
       : { label: "Show the base model to apps", icon: "plug", run: () => setListed(m, true) },
     g ? { label: `Take out of ${g.name}`, icon: "x", run: () => saveGroups(ML.groups.map((x) => ({ name: x.name, models: x.models.filter((id) => id !== m.id) }))) } : null,
-    { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
+    m.remote ? null : { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
   ]);
 }
 
@@ -4105,11 +4170,11 @@ async function helpersBox(m) {
 function renderLibrary() {
   const lib = S.library;
   if (!lib) return;
-  $("#mSub").textContent = `Every model in ${lib.models_dir}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
+  $("#mSub").textContent = `Every model in ${lib.models_dir}${(lib.machines || []).length ? ` and on ${lib.machines.join(", ")} (GPU nodes)` : ""}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
   const q = $("#mSearch").value.trim().toLowerCase();
   const media = lib.media || [];
   const all = [...lib.models, ...media];
-  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
+  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${(m.on || []).join(" ")} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
   const audio = media.filter((m) => m.kind === "audio").length, image = media.length - audio;
   $("#mCount").textContent = [`${lib.models.length} model${lib.models.length === 1 ? "" : "s"}`, audio ? `${audio} audio` : null, image ? `${image} image` : null].filter(Boolean).join(" · ");
 
@@ -4161,6 +4226,7 @@ function renderLibrary() {
       m.mmproj.length ? h("span", { class: "chip", title: `Vision projector (the first is used):\n${m.mmproj.join("\n")}` }, m.mmproj.length > 1 ? `mmproj ×${m.mmproj.length}` : "mmproj") : null,
       (m.mtp_head || []).length ? h("span", { class: "chip", title: `MTP head (the first is used):\n${m.mtp_head.join("\n")}` }, m.mtp_head.length > 1 ? `MTP head ×${m.mtp_head.length}` : "MTP head") : null,
       m.format && m.format !== "gguf" ? h("span", { class: "chip" }, m.format) : null,
+      machinePills(m),
       ML.listed && ML.listed.has(m.id) ? h("span", { class: "pill ok", title: "Apps see this base model in the model list and can call it. ⋯ → Hide the base model from apps." }, "shown to apps") : null,
       m.decision ? h("span", { class: "chip", title: "A llama.cpp decision model: apps ask it at POST /v1/systemone" }, `decision: ${m.decision}`) : null) },
     { key: "profiles", label: "Profiles", num: true, cell: (m) => (m.profiles
@@ -4174,6 +4240,15 @@ function renderLibrary() {
           iconBtn("play", "Launch the prefab", () => openPrefab(m, true)), more);
     } },
   ], rows, librarySort, empty, { ...groupOpts, subRows: (m) => (ML.files.has(m.path) ? modelFileRows(m) : []) });
+}
+
+/** Which PC has a model's file, once a GPU node (argos-node) is connected: "on pc2" for a model whose file is only
+ * on that PC (it runs there), "also on pc2" for one this machine has too. Nothing without nodes. */
+function machinePills(m) {
+  const on = m.on || [];
+  if (m.remote) return h("span", { class: "pill accent", title: `The file is only on ${on.join(" and ")}, not on this machine. Its profiles run there; this machine is never used for it.` }, `on ${on.join(", ")}`);
+  const others = on.filter((n) => n !== "local");
+  return others.length ? h("span", { class: "chip", title: `${others.join(" and ")} ${others.length > 1 ? "have" : "has"} this file too, so its profiles can run there. Pick where in the profile's Runs on.` }, `also on ${others.join(", ")}`) : null;
 }
 
 /** What happens to an audio or image model: the runner that serves it, or why none does. llama-server runs

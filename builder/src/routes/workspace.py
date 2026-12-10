@@ -2,9 +2,11 @@
 and changing a profile safely (see the changes, confirm, reload just that model in Argos)."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
+import urllib.error
 
 from flask import Blueprint, request
 
@@ -230,6 +232,70 @@ def profiles_apply(profile_id):
         steps["load"] = "started"
     c.event("profile", f"applied profile changes to Argos ({variant or 'no variant yet'})", data=steps)
     return ok(**steps)
+
+
+# ----- where a profile runs (GPU nodes) -------------------------------------------------------
+@bp.get("/api/profiles/<profile_id>/machines")
+def profiles_machines(profile_id):
+    """Where this profile's Argos model may run: the machines connected now, its pick, and which have its file."""
+    c = ctx()
+    if not c.store.get_profile(profile_id):
+        return err("not found", 404)
+    variant = _variant_for_profile(profile_id)
+    url = c.settings.get("integrations")["engine_url"]
+    out = {"variant_id": variant, "engine": bool(url), "enabled": False, "placement": False, "machines": [],
+           "model": None, "picks_save": False}
+    if not url:
+        return ok(**out)
+    try:
+        data = engine_api.nodes(url)
+    except Exception as exc:  # noqa: BLE001 - the editor just hides the choice
+        return ok(**out, error=f"Argos did not answer: {exc}")
+    out["enabled"], out["placement"], out["picks_save"] = bool(data.get("enabled")), bool(data.get("placement")), bool(data.get("picks_save"))
+    out["machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled")]
+    out["model"] = next((m for m in data.get("models") or [] if m.get("id") == variant), None)
+    return ok(**out)
+
+
+@bp.put("/api/profiles/<profile_id>/machines")
+def profiles_set_machines(profile_id):
+    """Pick where this profile runs: ``{"machines": ["pc2", "local"]}`` in order, ``[]`` to follow the config.
+
+    The pick is the engine's (Servers -> GPU nodes shows the same one). A profile the engine does not list yet (just
+    saved) is handed to it first."""
+    c, d = ctx(), body()
+    if not c.store.get_profile(profile_id):
+        return err("not found", 404)
+    machines = d.get("machines")
+    if not isinstance(machines, list) or not all(isinstance(m, str) for m in machines):
+        return err('send {"machines": ["pc2", "local"]}, or [] to follow the config')
+    variant = _variant_for_profile(profile_id)
+    if not variant:
+        return err("this profile has no .gguf model, so Argos has no model to place")
+    url = c.settings.get("integrations")["engine_url"]
+    if not url:
+        return err("no Argos URL set, so there is nowhere to save the pick", 409)
+    def refused(exc: urllib.error.HTTPError) -> str:
+        try:
+            return json.loads(exc.read().decode() or "{}").get("error") or str(exc)
+        except Exception:  # noqa: BLE001
+            return str(exc)
+
+    try:
+        try:
+            res = engine_api.set_model_machines(url, variant, machines)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                return err(refused(exc))
+            engine_api.odysseus_refresh(url)  # just saved: Argos does not list it yet
+            res = engine_api.set_model_machines(url, variant, machines)
+    except urllib.error.HTTPError as exc:
+        return err(refused(exc), 502 if exc.code >= 500 else 400)
+    except Exception as exc:  # noqa: BLE001
+        return err(f"Argos did not answer: {exc}", 502)
+    c.event("profile", f"{variant} runs on {' then '.join(res.get('pick') or []) or 'what the config says'} from its next load",
+            data={"model": variant, "pick": res.get("pick") or []})
+    return ok(variant_id=variant, pick=res.get("pick") or [], note=res.get("note") or "")
 
 
 __all__ = ["bp", "diff_commands"]

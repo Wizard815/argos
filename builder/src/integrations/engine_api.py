@@ -203,6 +203,31 @@ def pool_state(base_url: str, timeout: float = 3.0) -> dict:
     return state
 
 
+def node_files(base_url: str, timeout: float = 1.5) -> list[dict]:
+    """The engine's ``GET /api/nodes/files``: each GPU node (argos-node) and the model files it has."""
+    data = _get(base_url.rstrip("/") + "/api/nodes/files", timeout)
+    if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
+        raise ValueError("the engine did not return a node list")
+    return [n for n in data["nodes"] if isinstance(n, dict) and n.get("name")]
+
+
+def nodes(base_url: str, timeout: float = 3.0) -> dict:
+    """The engine's ``GET /api/nodes``: machines, and where each model may run."""
+    data = _get(base_url.rstrip("/") + "/api/nodes", timeout)
+    if not isinstance(data, dict):
+        raise ValueError("the engine did not return JSON from /api/nodes")
+    return data
+
+
+def set_model_machines(base_url: str, model_id: str, machines: list, timeout: float = 10.0) -> dict:
+    """Where a model may run, in order (``[]``: back to the config). Raises ``urllib.error.HTTPError`` on a refusal."""
+    req = urllib.request.Request(base_url.rstrip("/") + f"/api/nodes/models/{urllib.parse.quote(model_id, safe='')}",
+                                 data=json.dumps({"machines": machines}).encode(), method="PUT",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
 def inflight(base_url: str, timeout: float = 3.0) -> list[dict]:
     """The engine's ``GET /api/inflight``: requests still running, oldest first, each with ``elapsed_ms``.
     An engine without the endpoint has none to show."""

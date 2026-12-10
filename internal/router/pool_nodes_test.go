@@ -171,3 +171,31 @@ func TestPool_StrandedModelsOnAGoneNode(t *testing.T) {
 	assert.Equal(t, []string{"small"}, p.stranded([]string{"small", "a"}), "switched off")
 	assert.Empty(t, p.stranded([]string{"a"}), "not running: nothing to stop")
 }
+
+func TestPool_NodeOnlyModelRunsOnTheNodeThatHasIt(t *testing.T) {
+	// small.gguf is not on this machine: the default list ("local") still
+	// sends it to pc2, the node that has the file.
+	p, _ := newNodePool(t, map[string]float64{},
+		map[string]string{"small": "/app/models/small.gguf"}, nil)
+	p.nodeOnly = map[string]bool{"small": true}
+
+	assert.Equal(t, []string{"pc2"}, p.machinesFor("small"))
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
+}
+
+func TestPool_NodeOnlyModelSkipsThisMachineInItsList(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"local", "pc2"}})
+	p.nodeOnly = map[string]bool{"small": true}
+
+	assert.Equal(t, []string{"pc2"}, p.machinesFor("small"), "this machine has no file to run")
+}
+
+func TestPool_NodeOnlyModelWithNoNodeStaysHere(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{},
+		map[string]string{"other": "/app/models/other.gguf"}, nil)
+	p.nodeOnly = map[string]bool{"other": true}
+
+	assert.Equal(t, []string{"local"}, p.machinesFor("other"), "no node has it: llama-server says the file is missing")
+}
