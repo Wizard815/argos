@@ -114,6 +114,28 @@ connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
+## Let Argos pick the PC (Any PC)
+
+Pick **Any PC: Argos picks the best one** in a profile's **Runs on**, or on
+the Cluster page for one profile. To make it the rule for every profile with
+no pick of its own, set **Default for profiles** on the Cluster page (saved
+in the prefs file as `"default": ["auto"]`; in a config list the word is
+`auto`).
+
+Each time the profile loads, Argos looks at every PC that has its file and
+room for it, and picks:
+
+1. the one where it writes fastest, measured from its real answers there
+   (16 tokens or more), divided by the requests that PC is already answering;
+2. within 10% of each other: the PC running fewer models;
+3. then the PC with the most free VRAM.
+
+A PC the profile never ran on counts as the middle of the others, so it gets
+tried. Speeds show in the Cluster table's **Speed** column. What goes wrong:
+speeds live in memory, so a restart learns them again; a loaded model stays
+where it is until it unloads, so a faster PC freeing up does not move it; and
+it never evicts a model on one PC while another PC has room.
+
 ## Run one profile on several PCs at once
 
 Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos

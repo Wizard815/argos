@@ -288,7 +288,11 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.cpuFallback[id] = true
 	}
 	for id, mc := range conf.Models {
-		p.machines[id] = pc.MachinesFor(id)
+		// only its own list: a model without one follows the Cluster page's
+		// default, then the config default (pickFor)
+		if m := pc.Nodes.Models[id]; len(m) > 0 {
+			p.machines[id] = m
+		}
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
 			if f := p.modelFile[id]; strings.HasSuffix(strings.ToLower(f), ".gguf") {
@@ -494,10 +498,15 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 	}
 	free := func(c poolCard) float64 { return c.cap - used[c.id] - p.outsideOn(c) }
 
+	auto := p.isAuto(target)
+	var options []autoOption
 	for _, m := range p.machinesFor(target) {
 		if m == nodes.Local {
 			if ok, ids := p.fitsLocal(target, others, free, models); ok {
-				return true, ids
+				if !auto {
+					return true, ids
+				}
+				options = append(options, p.option(m, ids, others, p.allowedCards(target), free))
 			}
 			continue
 		}
@@ -512,10 +521,16 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 			}
 		}
 		if ok, ids := fitsOnCards(cards, need, p.spread[target], p.even[target], free, models); ok {
-			return true, ids
+			if !auto {
+				return true, ids
+			}
+			options = append(options, p.option(m, ids, others, cards, free))
 		}
 	}
-	return false, nil
+	if len(options) == 0 {
+		return false, nil
+	}
+	return true, bestOption(target, options).ids
 }
 
 // fitsLocal is fits on this machine's cards, where a model's
@@ -625,18 +640,15 @@ func (p *poolSwapper) allCards() []poolCard {
 // machinesFor is where target may run, in order: the pick from the Nodes
 // page, else its configured list. "*" is every connected node.
 func (p *poolSwapper) machinesFor(target string) []string {
-	list := p.machines[target]
-	if len(list) == 0 {
-		list = p.defMachines
-	}
 	if p.nodes == nil {
 		return []string{nodes.Local}
 	}
-	if pick := p.nodes.Pref(target); len(pick) > 0 {
-		list = pick
-	}
+	list := p.pickFor(target)
 	if len(list) == 0 {
 		return []string{nodes.Local}
+	}
+	if slices.Contains(list, nodes.Auto) {
+		return p.autoMachines(target)
 	}
 	out := p.nodes.Expand(list)
 	if p.nodeOnly[target] {
@@ -653,6 +665,46 @@ func (p *poolSwapper) machinesFor(target string) []string {
 	// None of its machines is connected with the model file: run it here
 	// rather than not at all (the second PC is off, say).
 	return append(out, nodes.Local)
+}
+
+// pickFor is target's list of machines before it is expanded: its pick from
+// the Cluster page, else its own config list, else the default picked on the
+// Cluster page, else the config default.
+func (p *poolSwapper) pickFor(target string) []string {
+	if pick := p.nodes.Pref(target); len(pick) > 0 {
+		return pick
+	}
+	if list := p.machines[target]; len(list) > 0 {
+		return list
+	}
+	if def := p.nodes.DefaultPick(); len(def) > 0 {
+		return def
+	}
+	return p.defMachines
+}
+
+// isAuto reports whether Argos chooses target's machine (nodes.Auto).
+func (p *poolSwapper) isAuto(target string) bool {
+	return p.nodes != nil && slices.Contains(p.pickFor(target), nodes.Auto)
+}
+
+// autoMachines is every machine an "auto" model can run on: this one (unless
+// its file is only on nodes) and each online node with the file. fits scores
+// them rather than taking the first.
+func (p *poolSwapper) autoMachines(target string) []string {
+	var out []string
+	if !p.nodeOnly[target] {
+		out = append(out, nodes.Local)
+	}
+	for _, n := range p.nodes.Online() {
+		if p.sizeOn(target, n.Name) > 0 {
+			out = append(out, n.Name)
+		}
+	}
+	if len(out) == 0 {
+		return []string{nodes.Local}
+	}
+	return out
 }
 
 // nodeOnlyMachines is where a model whose file is not on this machine may
@@ -1098,8 +1150,8 @@ func (p *poolSwapper) homeward(node string, running []string) []string {
 	defer p.mu.RUnlock()
 	var out []string
 	for _, id := range running {
-		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] {
-			continue
+		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] || p.isAuto(id) {
+			continue // an "auto" model has no home: Argos chose where it runs
 		}
 		cards := p.placed[id]
 		if len(cards) == 0 {

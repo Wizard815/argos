@@ -52,6 +52,23 @@ type metricsMonitor struct {
 	captureMaxRows  int
 	// captureSkipEmbeddings keeps embedding calls out of the captures table.
 	captureSkipEmbeddings bool
+
+	// machineOf names the machine a model runs on ("local" or a node), so
+	// each answer's writing speed is filed for "auto" placement. nil when the
+	// router does not place models.
+	machineOf func(model string) string
+}
+
+// minSpeedTokens is the shortest answer whose speed is filed: short ones are
+// mostly start-up and say little about how fast the machine writes.
+const minSpeedTokens = 16
+
+// recordSpeed files tm's writing speed for the machine its model ran on.
+func (mp *metricsMonitor) recordSpeed(tm ActivityLogEntry) {
+	if mp.machineOf == nil || tm.Tokens.OutputTokens < minSpeedTokens || tm.Tokens.TokensPerSecond <= 0 {
+		return
+	}
+	router.Speeds.Record(tm.Model, mp.machineOf(tm.Model), tm.Tokens.TokensPerSecond)
 }
 
 func newMetricsMonitor(logger *logmon.Monitor, maxMetrics int, captureBufferMB int, st *store.Store) *metricsMonitor {
@@ -296,6 +313,7 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		mp.logger.Warnf("metrics: invalid JSON in response body path=%s, recording minimal metrics", r.URL.Path)
 	}
 	addPrefillRange(&tm, modelID, recorder.StartTime())
+	mp.recordSpeed(tm)
 
 	stored, ok := mp.queueMetrics(tm)
 	if !ok {

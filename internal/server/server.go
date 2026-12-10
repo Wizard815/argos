@@ -330,6 +330,14 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		shutdownCtx:   shutdownCtx,
 		shutdownFn:    shutdownFn,
 	}
+	if placer, ok := local.(router.Placer); ok {
+		s.metrics.machineOf = func(model string) string {
+			if m := router.MachineOf(placer.Placement(model)); m != "" {
+				return m
+			}
+			return nodes.Local
+		}
+	}
 	if cfg.Store != nil && cfg.Store.Captures.Enabled {
 		s.metrics.enableCapturePersistence(cfg.Store.Captures.CaptureRetention())
 		s.metrics.captureSkipEmbeddings = cfg.Store.Captures.SkipEmbeddings
@@ -526,6 +534,7 @@ func (s *Server) routes() {
 	mux.Handle("GET /api/nodes", apiChain.ThenFunc(s.handleAPINodes))
 	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
+	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))

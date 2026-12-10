@@ -83,6 +83,9 @@ type nodeModel struct {
 	Machine    string   `json:"machine,omitempty"` // where it runs now
 	Spread     bool     `json:"spread,omitempty"`  // a copy on each picked machine at once
 	SizeGiB    float64  `json:"size_gib"`
+	// Speeds is its measured writing speed (tokens/s) on each machine it
+	// answered on; "auto" placement prefers the fastest.
+	Speeds map[string]float64 `json:"speeds,omitempty"`
 }
 
 type nodesView struct {
@@ -92,6 +95,10 @@ type nodesView struct {
 	Local     []router.PoolCardStatus `json:"local"`
 	Nodes     []nodeView              `json:"nodes"`
 	Models    []nodeModel             `json:"models"`
+	// DefaultPick is where models with no pick of their own run, set on the
+	// Cluster page; empty follows the config (ConfigDefault).
+	DefaultPick   []string `json:"default_pick"`
+	ConfigDefault []string `json:"config_default"`
 }
 
 type nodeView struct {
@@ -102,7 +109,12 @@ type nodeView struct {
 func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	pc := s.cfg.Routing.Router.Settings.Pool
 	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
-		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{}}
+		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{},
+		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor("")}
+	if view.DefaultPick == nil {
+		view.DefaultPick = []string{}
+	}
+	speeds := router.Speeds.All()
 
 	var st router.PoolStatus
 	if reporter, ok := s.local.(router.PoolReporter); ok {
@@ -141,7 +153,7 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 			continue // shown as its model, below
 		}
 		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
-			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}}
+			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, Speeds: speeds[m.ID]}
 		if mc, ok := s.cfg.Models[m.ID]; ok {
 			if argv, err := mc.SanitizedCommand(); err == nil {
 				nm.File = modelArg(argv)
@@ -170,6 +182,28 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 		view.Models = append(view.Models, nm)
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// handleAPINodeDefault sets where models with no pick of their own run
+// ({"machines":["auto"]}, say); an empty list follows the config again.
+func (s *Server) handleAPINodeDefault(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Machines []string `json:"machines"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := nodes.Default.SetDefaultPick(body.Machines); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	def := nodes.Default.DefaultPick()
+	if def == nil {
+		def = []string{}
+	}
+	s.proxylog.Infof("nodes: models with no pick run on %v", def)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_pick": def})
 }
 
 // nodeFiles is one node's model files, for the Models library: a model whose

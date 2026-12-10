@@ -34,6 +34,12 @@ const Local = "local"
 // Any in a model's list stands for every connected node, in name order.
 const Any = "*"
 
+// Auto in a model's list lets Argos choose: this machine or any online node
+// with the model file, whichever it scores best when the model loads (its
+// measured speed there, how busy it is, free VRAM). It replaces the rest of
+// the list.
+const Auto = "auto"
+
 // TokenEnv names the environment variable that holds the shared node token,
 // on Argos and on every node. Without it nodes are refused.
 const TokenEnv = "ARGOS_NODE_TOKEN"
@@ -124,7 +130,7 @@ var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // ValidName reports whether s can name a node: lower case letters, digits,
 // - and _, and not "local".
 func ValidName(s string) bool {
-	return validName.MatchString(s) && s != Local
+	return validName.MatchString(s) && s != Local && s != Auto && s != "default"
 }
 
 // CardID is the pool's id for GPU gpu on node.
@@ -150,6 +156,7 @@ type Registry struct {
 	prefs     map[string][]string // model -> machines, set on the Nodes page
 	off       map[string]bool     // nodes switched off on the Nodes page
 	spread    map[string]bool     // models run as a copy on every machine in their pick
+	def       []string            // machines for models with no pick, set on the Cluster page
 
 	token func() string
 }
@@ -367,6 +374,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.prefs = map[string][]string{}
 	r.off = map[string]bool{}
 	r.spread = map[string]bool{}
+	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -378,6 +386,7 @@ func (r *Registry) LoadPrefs(path string) error {
 		Models map[string][]string `json:"models"`
 		Off    []string            `json:"off"`
 		Spread []string            `json:"spread"`
+		Def    []string            `json:"default"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -392,6 +401,7 @@ func (r *Registry) LoadPrefs(path string) error {
 			r.prefs[m] = clean
 		}
 	}
+	r.def = CleanMachines(saved.Def)
 	for _, m := range saved.Spread {
 		if len(SpreadMachines(r.prefs[m])) > 1 {
 			r.spread[m] = true
@@ -437,6 +447,27 @@ func (r *Registry) SetPref(model string, machines []string) error {
 	return r.saveLocked()
 }
 
+// DefaultPick is where models with no pick of their own run, set on the
+// Cluster page; nil follows the config (pool.nodes default).
+func (r *Registry) DefaultPick() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.def)
+}
+
+// SetDefaultPick sets where models with no pick run; empty goes back to the
+// config. Saved with the picks.
+func (r *Registry) SetDefaultPick(machines []string) error {
+	clean := CleanMachines(machines)
+	if len(machines) > 0 && len(clean) == 0 {
+		return fmt.Errorf("no valid machine in %v: use %q, %q, %q or a node name", machines, Local, Any, Auto)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.def = clean
+	return r.saveLocked()
+}
+
 // saveLocked writes the picks and switched-off nodes to the prefs file, when
 // there is one. r.mu must be held.
 func (r *Registry) saveLocked() error {
@@ -453,7 +484,11 @@ func (r *Registry) saveLocked() error {
 		spread = append(spread, m)
 	}
 	sort.Strings(spread)
-	data, _ := json.MarshalIndent(map[string]any{"models": r.prefs, "off": off, "spread": spread}, "", "  ")
+	saved := map[string]any{"models": r.prefs, "off": off, "spread": spread}
+	if len(r.def) > 0 {
+		saved["default"] = r.def
+	}
+	data, _ := json.MarshalIndent(saved, "", "  ")
 	tmp := r.prefsPath + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
@@ -462,11 +497,11 @@ func (r *Registry) saveLocked() error {
 }
 
 // SpreadMachines is the machines a spread model gets a copy on: its pick
-// without "*" (a copy needs a named machine), in order.
+// without "*" and "auto" (a copy needs a named machine), in order.
 func SpreadMachines(pick []string) []string {
 	var out []string
 	for _, m := range pick {
-		if m != Any {
+		if m != Any && m != Auto {
 			out = append(out, m)
 		}
 	}
@@ -541,7 +576,7 @@ func CleanMachines(in []string) []string {
 	var out []string
 	for _, m := range in {
 		m = strings.TrimSpace(strings.ToLower(m))
-		if m != Local && m != Any && !ValidName(m) {
+		if m != Local && m != Any && m != Auto && !ValidName(m) {
 			continue
 		}
 		if !slices.Contains(out, m) {

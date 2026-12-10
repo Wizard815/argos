@@ -254,6 +254,7 @@ def profiles_machines(profile_id):
     out["enabled"], out["placement"], out["picks_save"] = bool(data.get("enabled")), bool(data.get("placement")), bool(data.get("picks_save"))
     out["machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled")]
     out["model"] = next((m for m in data.get("models") or [] if m.get("id") == variant), None)
+    out["default_pick"] = data.get("default_pick") or []
     return ok(**out)
 
 

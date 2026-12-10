@@ -118,3 +118,26 @@ func TestNodes_SpreadIsSavedAndLoaded(t *testing.T) {
 	require.NoError(t, r2.SetPref("m", []string{"pc2"}))
 	assert.Empty(t, r2.Spread())
 }
+
+func TestNodes_DefaultPickIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	assert.Nil(t, r.DefaultPick())
+	require.NoError(t, r.SetDefaultPick([]string{"AUTO"}))
+	assert.Equal(t, []string{Auto}, r.DefaultPick())
+	assert.Error(t, r.SetDefaultPick([]string{"no such!"}))
+
+	r2 := NewRegistry()
+	require.NoError(t, r2.LoadPrefs(path))
+	assert.Equal(t, []string{Auto}, r2.DefaultPick())
+	require.NoError(t, r2.SetDefaultPick(nil))
+	assert.Nil(t, r2.DefaultPick())
+}
+
+func TestNodes_AutoAndDefaultCannotNameANode(t *testing.T) {
+	assert.False(t, ValidName(Auto))
+	assert.False(t, ValidName("default"))
+	assert.Equal(t, []string{Auto, "pc2"}, CleanMachines([]string{"auto", "pc2"}))
+	assert.Equal(t, []string{"pc2"}, SpreadMachines([]string{Auto, "pc2"}))
+}
