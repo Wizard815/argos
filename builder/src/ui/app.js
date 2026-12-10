@@ -847,8 +847,6 @@ async function renderRunsOn(force = false) {
     opts.push({ v: n, l: `Only ${n}` });
   }
   if (remote && withFile.length > 1) for (const n of withFile) opts.push({ v: [n, ...withFile.filter((x) => x !== n)].join(","), l: `${n} first, then the others` });
-  // one copy on this machine and one on each node, behind the one name: the second starts when the first is busy
-  if (!remote && withFile.length) opts.push({ v: "each", l: withFile.length > 1 ? "Every PC (one copy on each)" : "Both PCs (one copy on each)" });
   const cur = ((row && row.pick) || []).join(",");
   if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: row.pick.map(machineName).join(" → ") });
   fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
@@ -858,7 +856,7 @@ async function renderRunsOn(force = false) {
   field.title = !(RUN.data && RUN.data.engine) ? "No Argos URL set, so there is nowhere to save the pick"
     : `${now}A change applies the next time it loads; unload it to move it now.${withFile.length < nodesNow.length ? ` ${nodesNow.filter((n) => !has.has(n)).join(", ")} ${nodesNow.length - withFile.length > 1 ? "do" : "does"} not have the file.` : ""}`;
 }
-const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n === "each" ? "every PC (a copy on each)" : n);
+const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n);
 async function setRunsOn() {
   const sel = $("#bRuns");
   if (!B.profileId) return;

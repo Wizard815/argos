@@ -99,16 +99,6 @@ connected. It sets the same pick as Cluster, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
-## Run one profile on both PCs
-
-Pick **Runs on -> Both PCs** in the Builder (or on Cluster), or write
-`models: {qwen3-8b: [each]}`. Argos runs one copy on each machine, named
-`<model>--on-local` and `<model>--on-pc2`, behind the one name apps ask
-for. The first copy takes requests up to its `--parallel`, and the second
-starts when the first is full. Picking it reloads the config, so a running
-copy restarts. Pick another choice to go back to one copy. Each PC needs the
-model file.
-
 ## What apps see
 
 Apps see the same model names whichever PC runs a model. The model
