@@ -8,7 +8,7 @@ from flask import Blueprint, request
 
 from ..downloader import DownloadError, fit
 from ..integrations import engine_api
-from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names
+from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names, with_node_files
 from ..telemetry import read_amd_sysfs, read_engine, read_nvidia_smi
 from ..web import body, check_id, ctx, err, ok
 from .core import _render
@@ -20,12 +20,26 @@ def models_dir() -> str:
     return ctx().settings.get("paths")["models_dir"]
 
 
+def node_files(c) -> list[dict]:
+    """GPU nodes' model files from the engine (argos-node); none when it has no nodes or does not answer."""
+    url = c.settings.get("integrations").get("engine_url")
+    if not url:
+        return []
+    try:
+        got = engine_api._get(url.rstrip("/") + "/api/nodes/files", 2.0)
+    except Exception:  # noqa: BLE001 - the library still lists this machine's models
+        return []
+    if not isinstance(got, dict):
+        return []
+    return [f for f in got.get("files") or [] if isinstance(f, dict)]
+
+
 @bp.get("/api/library")
 def library():
     c = ctx()
     d = models_dir()
     names = c.store.get_settings().get(NAMES_KEY) or {}
-    models = with_names(library_with_profiles(scan_models(d), c.store.list_profiles()), names)
+    models = with_names(library_with_profiles(with_node_files(scan_models(d), node_files(c), d), c.store.list_profiles()), names)
     media = with_names(scan_media(d), names)
     try:  # which runner serves each audio and image model, or why none does
         status = c.runners.media_status() if getattr(c, "runners", None) is not None else {}

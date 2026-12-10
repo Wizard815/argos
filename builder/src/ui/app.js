@@ -497,6 +497,7 @@ async function loadProfileServer() {
 // the model gets it; the copy button gives the variant's own name for a client that can ask for that.
 async function loadServed() {
   try { S.served = (await api("GET", "/api/profiles/served")).profiles; } catch (e) { S.served = {}; }
+  try { ND.data = await api("GET", "/api/nodes"); } catch (e) { /* no GPU nodes: no Runs on */ }
   if (S.view === "profiles") renderProfiles();
   renderBuilderDefault();
   renderModelDefaults();
@@ -561,7 +562,8 @@ function servedCell(p) {
         title: v.serving ? `Requests for ${v.model} run this profile. Click to go back to the model's own command.`
           : `Make requests for ${v.model} run this profile (a client asking for the model gets these settings)` }, v.serving ? "serving" : "serve"),
       iconBtn("copy", "Copy the name to ask for", () => copyText(v.variant), "ghost")),
-    h("div", { class: "cell-sub mono-sm", style: "word-break:break-all;white-space:normal;overflow:visible", title: `Ask for this name to get this profile: ${v.variant}` }, v.variant));
+    h("div", { class: "cell-sub mono-sm", style: "word-break:break-all;white-space:normal;overflow:visible", title: `Ask for this name to get this profile: ${v.variant}` }, v.variant),
+    ndNames().length && v.variant ? h("div", { style: "margin-top:4px" }, runsOnSelect(v.variant)) : null);
 }
 
 async function loadProfiles() {
@@ -3860,6 +3862,7 @@ async function loadLibrary() {
   try { ML.listed = new Set((await api("GET", "/api/library/listed")).listed); } catch (e) { ML.listed = new Set(); }
   try { ML.publicList = await api("GET", "/api/library/public-list"); } catch (e) { ML.publicList = null; }
   try { ML.listNames = await api("GET", "/api/library/list-names"); } catch (e) { ML.listNames = null; }
+  try { ND.data = await api("GET", "/api/nodes"); } catch (e) { /* no GPU nodes: no Runs on column */ }
   renderPublicList();
   $("#navModels").textContent = S.library.models.length || "";
   fillProfileSelect();
@@ -4162,7 +4165,13 @@ function renderLibrary() {
       (m.mtp_head || []).length ? h("span", { class: "chip", title: `MTP head (the first is used):\n${m.mtp_head.join("\n")}` }, m.mtp_head.length > 1 ? `MTP head ×${m.mtp_head.length}` : "MTP head") : null,
       m.format && m.format !== "gguf" ? h("span", { class: "chip" }, m.format) : null,
       ML.listed && ML.listed.has(m.id) ? h("span", { class: "pill ok", title: "Apps see this base model in the model list and can call it. ⋯ → Hide the base model from apps." }, "shown to apps") : null,
-      m.decision ? h("span", { class: "chip", title: "A llama.cpp decision model: apps ask it at POST /v1/systemone" }, `decision: ${m.decision}`) : null) },
+      m.decision ? h("span", { class: "chip", title: "A llama.cpp decision model: apps ask it at POST /v1/systemone" }, `decision: ${m.decision}`) : null,
+      m.node_only ? h("span", { class: `pill ${m.online ? "accent" : "warn"}`, title: m.online ? `Only ${m.on.join(", ")} has this file. It runs there.`
+        : `Only ${m.on.join(", ")} has this file, and it is not connected now.` }, `on ${m.on.join(", ")}${m.online ? "" : " (offline)"}`) : null) },
+    ...(ndNames().length ? [{ label: "Runs on", cell: (m) => (m.listed_only ? DASH : h("td", {},
+      runsOnSelect(m.id),
+      h("div", { class: "muted mono-sm", title: "The PCs that have this model's file (found by file name)" },
+        `files: ${[...(m.node_only ? [] : ["this PC"]), ...(m.files_on || [])].join(", ") || "this PC"}`))) }] : []),
     { key: "profiles", label: "Profiles", num: true, cell: (m) => (m.profiles
       ? h("button", { class: "btn sm ghost", onclick: () => showProfilesFor(m.id) }, String(m.profiles)) : DASH) },
     { label: "", cell: (m) => {
@@ -6974,6 +6983,29 @@ function ndChoices(m, names) {
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
   if (names.length) opts.push({ v: "each", l: names.length > 1 ? "Every PC (one copy on each)" : "Both PCs (one copy on each)" });
   return opts;
+}
+
+/** The GPU nodes that are connected and switched on. */
+function ndNames() {
+  return ND.data ? ND.data.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name) : [];
+}
+
+/** "Runs on" for one model or profile: the same picks as Servers -> GPU nodes, saved the same way. */
+function runsOnSelect(id) {
+  const m = (ND.data?.models || []).find((x) => x.id === id) || { id, configured: ["local"], pick: [] };
+  const cur = (m.pick || []).join(",");
+  const opts = ndChoices(m, ndNames());
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.pick || []).join(" → ") });
+  const sel = h("select", { "aria-label": `Where ${id} runs`, title: "Which PC this runs on. Both PCs runs a copy on each: the second starts when the first is busy." },
+    opts.map((o) => h("option", { value: o.v, selected: o.v === cur }, o.l)));
+  sel.addEventListener("change", async () => {
+    try {
+      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(id)}`, { machines: sel.value ? sel.value.split(",") : [] });
+      toast(`${id}: ${r.pick && r.pick.length ? r.pick.join(" → ") : "follows the config"}. ${r.note}.`, "ok");
+      try { ND.data = await api("GET", "/api/nodes"); } catch (e) { /* the pick is saved either way */ }
+    } catch (e) { fail(e); }
+  });
+  return sel;
 }
 
 function ndModelRow(m, names) {

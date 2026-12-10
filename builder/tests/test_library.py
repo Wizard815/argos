@@ -193,3 +193,26 @@ def test_a_renamed_model_keeps_its_id_and_file_name():
     from src.library import with_names
     (m,) = with_names([{"id": "model", "name": "model", "path": "/x"}], {"model": "Whisper large v3"})
     assert (m["id"], m["name"], m["file_name"], m["renamed"]) == ("model", "Whisper large v3", "model", True)
+
+
+def test_node_files_join_the_library(tmp_path):
+    from src.library import with_node_files
+    m = tmp_path / "models"
+    touch(m / "Qwen3-8B-Q4_K_M.gguf", 100)
+    local = scan_models(str(m))
+    files = [
+        {"node": "pc2", "path": "Qwen3-8B-Q4_K_M.gguf", "bytes": 100, "online": True},       # both machines
+        {"node": "pc2", "path": "tiel/Tiel-Coder-Q8_0.gguf", "bytes": 900, "online": True},  # only pc2
+        {"node": "pc3", "path": "x/Tiel-Coder-Q8_0.gguf", "bytes": 900, "online": False},    # and pc3
+        {"node": "pc2", "path": "tiel/mmproj-Tiel-F16.gguf", "bytes": 5},                    # a helper
+        {"node": "pc2", "path": "../etc/x.gguf", "bytes": 5},                                # outside
+    ]
+    rows = {r["id"]: r for r in with_node_files(local, files, str(m))}
+    assert set(rows) == {"qwen3-8b-q4_k_m", "tiel-coder-q8_0"}
+    assert rows["qwen3-8b-q4_k_m"]["files_on"] == ["pc2"]
+    assert not rows["qwen3-8b-q4_k_m"].get("node_only")
+    tiel = rows["tiel-coder-q8_0"]
+    assert tiel["node_only"] and tiel["on"] == ["pc2", "pc3"] and tiel["online"]
+    assert tiel["path"] == str(m / "tiel" / "Tiel-Coder-Q8_0.gguf")
+    assert tiel["quant"] == "Q8_0" and tiel["size"] == 900
+    assert scan_models(str(m))[0].get("files_on") is None, "the cached scan is not changed"
