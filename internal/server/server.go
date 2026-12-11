@@ -535,6 +535,7 @@ func (s *Server) routes() {
 	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
 	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
+	mux.Handle("PUT /api/nodes/priority", apiChain.ThenFunc(s.handleAPINodePriority))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))

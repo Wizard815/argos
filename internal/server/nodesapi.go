@@ -101,6 +101,9 @@ type nodesView struct {
 	// Cluster page; empty follows the config (ConfigDefault).
 	DefaultPick   []string `json:"default_pick"`
 	ConfigDefault []string `json:"config_default"`
+	// Priority ranks machines for "auto" placement: higher first; a machine
+	// not listed is 0, neutral.
+	Priority map[string]int `json:"priority"`
 }
 
 type nodeView struct {
@@ -112,7 +115,7 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	pc := s.cfg.Routing.Router.Settings.Pool
 	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
 		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{},
-		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor("")}
+		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor(""), Priority: nodes.Default.Priority()}
 	if view.DefaultPick == nil {
 		view.DefaultPick = []string{}
 	}
@@ -222,6 +225,24 @@ func (s *Server) handleAPINodeDefault(w http.ResponseWriter, r *http.Request) {
 	}
 	s.proxylog.Infof("nodes: models with no pick run on %v", def)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_pick": def})
+}
+
+// handleAPINodePriority ranks the machines for Any PC placement:
+// {"priority":{"pc2":2,"local":1}}; left out or 0 is neutral.
+func (s *Server) handleAPINodePriority(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Priority map[string]int `json:"priority"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := nodes.Default.SetPriority(body.Priority); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	s.proxylog.Infof("nodes: Any PC priority %v", nodes.Default.Priority())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "priority": nodes.Default.Priority()})
 }
 
 // nodeFiles is one node's model files, for the Models library: a model whose

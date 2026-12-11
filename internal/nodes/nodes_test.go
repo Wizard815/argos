@@ -157,3 +157,17 @@ func TestNodes_SplitIsSavedAndLoaded(t *testing.T) {
 	require.NoError(t, r2.SetSpread("m", []string{"local", "pc2"}, true))
 	assert.Nil(t, r2.Split("m"), "spread and split are one or the other")
 }
+
+func TestNodes_PriorityIsSavedAndLoaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes.json")
+	r := NewRegistry()
+	require.NoError(t, r.LoadPrefs(path))
+	require.NoError(t, r.SetPriority(map[string]int{"pc2": 2, "local": 0, "PC3": -1}))
+	assert.Equal(t, map[string]int{"pc2": 2, "pc3": -1}, r.Priority(), "0 is neutral and not kept")
+	assert.Error(t, r.SetPriority(map[string]int{"pc2": 50}))
+	assert.Error(t, r.SetPriority(map[string]int{"bad name!": 1}))
+
+	r2 := NewRegistry()
+	require.NoError(t, r2.LoadPrefs(path))
+	assert.Equal(t, map[string]int{"pc2": 2, "pc3": -1}, r2.Priority())
+}

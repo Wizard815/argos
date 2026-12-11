@@ -161,6 +161,7 @@ type Registry struct {
 	spread    map[string]bool     // models run as a copy on every machine in their pick
 	def       []string            // machines for models with no pick, set on the Cluster page
 	split     map[string]bool     // models run as one copy over every machine in their pick (RPC)
+	priority  map[string]int      // machine -> rank for "auto": higher is tried first; 0 is neutral
 
 	token func() string
 }
@@ -169,13 +170,14 @@ type Registry struct {
 // environment.
 func NewRegistry() *Registry {
 	return &Registry{
-		nodes:  map[string]*Node{},
-		prefs:  map[string][]string{},
-		off:    map[string]bool{},
-		spread: map[string]bool{},
-		split:  map[string]bool{},
-		now:    time.Now,
-		token:  func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
+		nodes:    map[string]*Node{},
+		prefs:    map[string][]string{},
+		off:      map[string]bool{},
+		spread:   map[string]bool{},
+		split:    map[string]bool{},
+		priority: map[string]int{},
+		now:      time.Now,
+		token:    func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
 }
 
@@ -380,6 +382,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.off = map[string]bool{}
 	r.spread = map[string]bool{}
 	r.split = map[string]bool{}
+	r.priority = map[string]int{}
 	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -394,6 +397,7 @@ func (r *Registry) LoadPrefs(path string) error {
 		Spread []string            `json:"spread"`
 		Def    []string            `json:"default"`
 		Split  []string            `json:"split"`
+		Prio   map[string]int      `json:"priority"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -409,6 +413,11 @@ func (r *Registry) LoadPrefs(path string) error {
 		}
 	}
 	r.def = CleanMachines(saved.Def)
+	for m, v := range saved.Prio {
+		if (m == Local || ValidName(m)) && v != 0 && v >= -PriorityMax && v <= PriorityMax {
+			r.priority[m] = v
+		}
+	}
 	for _, m := range saved.Split {
 		if splitOK(r.prefs[m]) == nil {
 			r.split[m] = true
@@ -481,6 +490,43 @@ func (r *Registry) SetDefaultPick(machines []string) error {
 	return r.saveLocked()
 }
 
+// PriorityMax bounds a machine's priority either way.
+const PriorityMax = 9
+
+// Priority is each machine's rank for "auto" placement (higher first); a
+// machine not listed is 0, neutral.
+func (r *Registry) Priority() map[string]int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]int, len(r.priority))
+	for k, v := range r.priority {
+		out[k] = v
+	}
+	return out
+}
+
+// SetPriority replaces every machine's rank; 0 or a machine left out is
+// neutral. Saved with the picks.
+func (r *Registry) SetPriority(ranks map[string]int) error {
+	clean := map[string]int{}
+	for m, v := range ranks {
+		m = strings.TrimSpace(strings.ToLower(m))
+		if m != Local && !ValidName(m) {
+			return fmt.Errorf("%q cannot name a machine: use %q or a node name", m, Local)
+		}
+		if v < -PriorityMax || v > PriorityMax {
+			return fmt.Errorf("priority for %s must be from %d to %d", m, -PriorityMax, PriorityMax)
+		}
+		if v != 0 {
+			clean[m] = v
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.priority = clean
+	return r.saveLocked()
+}
+
 // saveLocked writes the picks and switched-off nodes to the prefs file, when
 // there is one. r.mu must be held.
 func (r *Registry) saveLocked() error {
@@ -505,6 +551,9 @@ func (r *Registry) saveLocked() error {
 	saved := map[string]any{"models": r.prefs, "off": off, "spread": spread, "split": split}
 	if len(r.def) > 0 {
 		saved["default"] = r.def
+	}
+	if len(r.priority) > 0 {
+		saved["priority"] = r.priority
 	}
 	data, _ := json.MarshalIndent(saved, "", "  ")
 	tmp := r.prefsPath + ".tmp"

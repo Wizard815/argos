@@ -7167,12 +7167,32 @@ function ndDefaultCard(d, names) {
       loadNodes();
     } catch (e) { fail(e); }
   });
+  // a rank per PC: Any PC tries the highest rank that has room first
+  const prio = d.priority || {};
+  const levels = [[2, "First"], [1, "High"], [0, "Neutral"], [-1, "Low"], [-2, "Last"]];
+  const prioRow = h("div", { class: "row", style: "gap:12px;flex-wrap:wrap;margin-top:8px" },
+    ["local", ...names].map((pc) => {
+      const ps = h("select", { "aria-label": `Any PC priority for ${machineName(pc)}` });
+      levels.forEach(([v, l]) => ps.append(h("option", { value: String(v) }, l)));
+      ps.value = String(Math.max(-2, Math.min(2, prio[pc] || 0)));
+      ps.addEventListener("change", async () => {
+        const next = { ...prio, [pc]: Number(ps.value) };
+        try {
+          await api("PUT", "/api/nodes/priority", { priority: next });
+          toast(`${machineName(pc)}: ${levels.find(([v]) => String(v) === ps.value)[1]} for Any PC. It applies on the next load.`, "ok");
+          loadNodes();
+        } catch (e) { fail(e); }
+      });
+      return h("label", { class: "row", style: "gap:6px" }, h("span", {}, machineName(pc)), ps);
+    }));
   return h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Default for profiles"), h("span", { class: "spacer" }), h("label", { class: "row", style: "gap:8px" }, h("span", {}, "Profiles with no pick run on"), sel)),
     h("p", { class: "hint" }, "Any PC: each time a profile loads, Argos looks at every PC with its file and room for it, and picks the one where it writes "
       + "fastest (measured from its real answers), sharing that speed with the requests already running there. Speeds within 10% count as a tie: "
       + "then the PC running fewer models wins, then the one with the most free VRAM. A PC it never ran on counts as average, so it gets tried. "
-      + "A loaded model stays where it is until it unloads."));
+      + "A loaded model stays where it is until it unloads."),
+    h("p", { class: "hint", style: "margin-bottom:0" }, "Priority: Any PC tries the highest-ranked PCs that have room first; speed, load and free VRAM only choose between PCs of the same rank. All neutral by default."),
+    prioRow);
 }
 
 /** How the other PCs are used: one pool (argos-node, Argos picks the PC) or peers (each PC its own Argos, picked by

@@ -319,3 +319,23 @@ func TestNodes_SplitIsSetFromTheAPI(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Nil(t, nodes.Default.Split("huge"), "a plain pick ends the split")
 }
+
+func TestNodes_PriorityIsSetFromTheAPI(t *testing.T) {
+	reg := useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/priority", strings.NewReader(`{"priority":{"pc2":2,"local":-1}}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, map[string]int{"pc2": 2, "local": -1}, reg.Priority())
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var got nodesView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, 2, got.Priority["pc2"])
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/priority", strings.NewReader(`{"priority":{"pc2":99}}`)))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}

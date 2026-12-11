@@ -251,3 +251,19 @@ func newNodePoolClock(t *testing.T) (*poolSwapper, *time.Time) {
 	p.now = func() time.Time { return now }
 	return p, &now
 }
+
+func TestPool_AutoPriorityGoesFirstWhenItFits(t *testing.T) {
+	freshSpeeds(t)
+	p, reg := newNodePool(t, map[string]float64{"small": 6, "big": 22},
+		map[string]string{"small": "/app/models/small.gguf", "big": "/app/models/qwen/big.gguf"},
+		map[string][]string{"small": {nodes.Auto}, "big": {nodes.Auto}})
+	Speeds.Record("small", nodes.Local, 90)
+	require.NoError(t, reg.SetPriority(map[string]int{"pc2": 1}))
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"), "pc2 is ranked first, though this machine is faster")
+	assert.Equal(t, []string{"0"}, start(p, "big", "small"), "big does not fit on pc2: the next rank takes it")
+
+	require.NoError(t, reg.SetPriority(nil))
+	Speeds.Record("small", "pc2", 30)
+	assert.Equal(t, []string{"1"}, start(p, "small", "big"), "all neutral again: speed decides")
+}
