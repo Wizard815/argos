@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Wizard815/Argos/internal/nodes"
@@ -15,6 +16,7 @@ import (
 //
 //	POST   /api/nodes/heartbeat      a node reports itself (node token, not a key)
 //	GET    /api/nodes                machines, their GPUs, and where each model may run
+//	GET    /api/nodes/files          the model files each node has (for the Models library)
 //	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
 //	PUT    /api/nodes/{name}         {"enabled": false} switches a node off (its models unload)
 //	DELETE /api/nodes/{name}         forget a node until its next heartbeat
@@ -80,7 +82,12 @@ type nodeModel struct {
 	State      string   `json:"state"`
 	Cards      []string `json:"cards"`
 	Machine    string   `json:"machine,omitempty"` // where it runs now
+	Spread     bool     `json:"spread,omitempty"`  // a copy on each picked machine at once
+	Split      bool     `json:"split,omitempty"`   // one copy over the picked machines' GPUs (RPC)
 	SizeGiB    float64  `json:"size_gib"`
+	// Speeds is its measured writing speed (tokens/s) on each machine it
+	// answered on; "auto" placement prefers the fastest.
+	Speeds map[string]float64 `json:"speeds,omitempty"`
 }
 
 type nodesView struct {
@@ -90,6 +97,10 @@ type nodesView struct {
 	Local     []router.PoolCardStatus `json:"local"`
 	Nodes     []nodeView              `json:"nodes"`
 	Models    []nodeModel             `json:"models"`
+	// DefaultPick is where models with no pick of their own run, set on the
+	// Cluster page; empty follows the config (ConfigDefault).
+	DefaultPick   []string `json:"default_pick"`
+	ConfigDefault []string `json:"config_default"`
 }
 
 type nodeView struct {
@@ -100,7 +111,12 @@ type nodeView struct {
 func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	pc := s.cfg.Routing.Router.Settings.Pool
 	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
-		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{}}
+		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{},
+		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor("")}
+	if view.DefaultPick == nil {
+		view.DefaultPick = []string{}
+	}
+	speeds := router.Speeds.All()
 
 	var st router.PoolStatus
 	if reporter, ok := s.local.(router.PoolReporter); ok {
@@ -126,9 +142,20 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	picks := nodes.Default.Prefs()
+	spread := nodes.Default.Spread()
+	running := map[string][]string{} // spread model -> machines its copies run on now
 	for _, m := range st.Models {
+		if mach := spreadCopyMachine(s.cfg, m.ID); mach != "" && m.State != "stopped" {
+			base := m.ID[:strings.LastIndex(m.ID, "--mm")]
+			running[base] = append(running[base], mach)
+		}
+	}
+	for _, m := range st.Models {
+		if spreadCopyMachine(s.cfg, m.ID) != "" {
+			continue // shown as its model, below
+		}
 		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
-			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}}
+			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, Speeds: speeds[m.ID]}
 		if mc, ok := s.cfg.Models[m.ID]; ok {
 			if argv, err := mc.SanitizedCommand(); err == nil {
 				nm.File = modelArg(argv)
@@ -147,9 +174,75 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 				nm.Machine = n
 			}
 		}
+		if len(nodes.Default.Split(m.ID)) > 1 {
+			nm.Split = true
+			if m.State != "stopped" && len(m.Cards) > 0 {
+				var on []string
+				for _, c := range m.Cards {
+					n, _ := nodes.SplitCard(c)
+					if n == "" {
+						n = nodes.Local
+					}
+					if !slices.Contains(on, n) {
+						on = append(on, n)
+					}
+				}
+				nm.Machine = strings.Join(on, " + ")
+			}
+		}
+		if _, ok := spread[m.ID]; ok {
+			nm.Spread = true
+			nm.Machine = strings.Join(running[m.ID], " + ")
+			if nm.Machine != "" {
+				nm.State = "ready"
+			}
+		}
 		view.Models = append(view.Models, nm)
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// handleAPINodeDefault sets where models with no pick of their own run
+// ({"machines":["auto"]}, say); an empty list follows the config again.
+func (s *Server) handleAPINodeDefault(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Machines []string `json:"machines"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := nodes.Default.SetDefaultPick(body.Machines); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	def := nodes.Default.DefaultPick()
+	if def == nil {
+		def = []string{}
+	}
+	s.proxylog.Infof("nodes: models with no pick run on %v", def)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_pick": def})
+}
+
+// nodeFiles is one node's model files, for the Models library: a model whose
+// file is only on a node is listed there too, marked with the node.
+type nodeFiles struct {
+	Name     string       `json:"name"`
+	Online   bool         `json:"online"`
+	Disabled bool         `json:"disabled"`
+	Files    []nodes.File `json:"files"`
+}
+
+func (s *Server) handleAPINodeFiles(w http.ResponseWriter, r *http.Request) {
+	out := []nodeFiles{}
+	for _, n := range nodes.Default.List() {
+		files := n.Files
+		if files == nil {
+			files = []nodes.File{}
+		}
+		out = append(out, nodeFiles{Name: n.Name, Online: n.Online, Disabled: n.Disabled, Files: files})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": nodes.Default.Token() != "", "nodes": out})
 }
 
 // modelArg is the -m path of a command.
@@ -176,16 +269,48 @@ func (s *Server) handleAPINodeModel(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Machines []string `json:"machines"`
+		Spread   bool     `json:"spread"` // a copy on each machine at once
+		Split    bool     `json:"split"`  // one copy over all of them (RPC)
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := nodes.Default.SetPref(model, body.Machines); err != nil {
+	_, wasSpread := nodes.Default.Spread()[model]
+	var err error
+	if body.Split {
+		err = nodes.Default.SetSplit(model, body.Machines)
+		if err == nil {
+			msg := "splits over " + strings.Join(nodes.Default.Pref(model), " + ")
+			s.proxylog.Infof("nodes: %s %s (RPC) from its next load", model, msg)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": nodes.Default.Pref(model), "split": true,
+				"note": "it loads split across these PCs next time; unload it to move it now"})
+			return
+		}
+	} else if body.Spread {
+		err = nodes.Default.SetSpread(model, body.Machines, true)
+	} else {
+		err = nodes.Default.SetPref(model, body.Machines)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	pick := nodes.Default.Pref(model)
+	if body.Spread || wasSpread {
+		// the copies are made when the config is built: build it again
+		s.proxylog.Infof("nodes: %s runs on %s %s; reloading", model, strings.Join(pick, ", "),
+			map[bool]string{true: "at once", false: "(one copy)"}[body.Spread])
+		if s.reload != nil {
+			go s.reload()
+		}
+		note := "Argos reloads to start the copies; each loads on its first request"
+		if !body.Spread {
+			note = "Argos reloads to stop the extra copies"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": model, "pick": pick, "spread": body.Spread, "note": note})
+		return
+	}
 	if len(pick) == 0 {
 		s.proxylog.Infof("nodes: %s follows the config again (%s)", model, strings.Join(s.cfg.Routing.Router.Settings.Pool.MachinesFor(model), ", "))
 	} else {

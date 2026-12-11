@@ -1,6 +1,8 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,9 +165,21 @@ type poolSwapper struct {
 	machines    map[string][]string
 	defMachines []string
 	modelFile   map[string]string
+	// nodeOnly models have no -m file on this machine: their file is only on
+	// a node, so they never run here (see machinesFor).
+	nodeOnly map[string]bool
 
 	mu     sync.RWMutex
 	placed map[string][]string // model -> card ids chosen at its last swap
+	// shares is the GiB a split model (one copy over several PCs, RPC) holds
+	// on each of its cards: llama.cpp splits by free memory, not evenly.
+	shares map[string]map[string]float64
+	// failedOn is when a model last failed to load on each machine; the pool
+	// tries its other machines first for failCooldown (see machinesFor).
+	failedOn map[string]map[string]time.Time
+	// retry is set when a load failed and the model has another machine to
+	// try: the scheduler sends its waiting requests round again.
+	retry map[string]bool
 
 	// cpuFallback models run on the CPU when they do not fit beside what is
 	// loaded, instead of evicting it; onCPU is the ones running that way now.
@@ -251,6 +265,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		now:         time.Now,
 		machines:    make(map[string][]string),
 		modelFile:   make(map[string]string),
+		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
 	}
 	p.protectWaits = pc.ProtectWaits == nil || *pc.ProtectWaits
@@ -283,9 +298,18 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.cpuFallback[id] = true
 	}
 	for id, mc := range conf.Models {
-		p.machines[id] = pc.MachinesFor(id)
+		// only its own list: a model without one follows the Cluster page's
+		// default, then the config default (pickFor)
+		if m := pc.Nodes.Models[id]; len(m) > 0 {
+			p.machines[id] = m
+		}
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
+			if f := p.modelFile[id]; strings.HasSuffix(strings.ToLower(f), ".gguf") {
+				if _, err := os.Stat(f); errors.Is(err, os.ErrNotExist) {
+					p.nodeOnly[id] = true
+				}
+			}
 		}
 		p.sizes[id] = modelVRAMGiB(mc)
 		if mc.VRAM <= 0 && pc.Sizes[id] > 0 {
@@ -472,22 +496,23 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 	}
 
 	all := p.allCards()
-	used := make(map[string]float64, len(all))
-	models := make(map[string]int, len(all))
-	for _, id := range others {
-		for _, c := range all {
-			if u := p.usage(id, c); u > 0 {
-				used[c.id] += u
-				models[c.id]++
-			}
-		}
-	}
-	free := func(c poolCard) float64 { return c.cap - used[c.id] - p.outsideOn(c) }
+	free, models := p.roomBeside(others, all)
 
+	if cards := p.splitCards(target, all); len(cards) > 0 {
+		// one copy over this machine and the nodes (RPC): the cards together
+		// have to hold it, split as llama.cpp does, by free memory
+		return fitsOnCards(cards, p.sizes[target], true, false, free, models)
+	}
+
+	auto := p.isAuto(target)
+	var options []autoOption
 	for _, m := range p.machinesFor(target) {
 		if m == nodes.Local {
 			if ok, ids := p.fitsLocal(target, others, free, models); ok {
-				return true, ids
+				if !auto {
+					return true, ids
+				}
+				options = append(options, p.option(m, ids, others, p.allowedCards(target), free))
 			}
 			continue
 		}
@@ -502,10 +527,54 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 			}
 		}
 		if ok, ids := fitsOnCards(cards, need, p.spread[target], p.even[target], free, models); ok {
-			return true, ids
+			if !auto {
+				return true, ids
+			}
+			options = append(options, p.option(m, ids, others, cards, free))
 		}
 	}
-	return false, nil
+	if len(options) == 0 {
+		return false, nil
+	}
+	return true, bestOption(target, options).ids
+}
+
+// roomBeside is each card's free GiB with others running, and how many of
+// them are on it.
+func (p *poolSwapper) roomBeside(others []string, all []poolCard) (func(poolCard) float64, map[string]int) {
+	used := make(map[string]float64, len(all))
+	models := make(map[string]int, len(all))
+	for _, id := range others {
+		for _, c := range all {
+			if u := p.usage(id, c); u > 0 {
+				used[c.id] += u
+				models[c.id]++
+			}
+		}
+	}
+	return func(c poolCard) float64 { return c.cap - used[c.id] - p.outsideOn(c) }, models
+}
+
+// splitShares is what a split model of size GiB holds on each of its cards:
+// llama.cpp divides it in proportion to each card's free memory.
+func splitShares(cards []poolCard, ids []string, size float64, free func(poolCard) float64) map[string]float64 {
+	total := 0.0
+	room := map[string]float64{}
+	for _, c := range cards {
+		if slices.Contains(ids, c.id) {
+			room[c.id] = max(free(c), 0)
+			total += room[c.id]
+		}
+	}
+	out := make(map[string]float64, len(room))
+	for id, r := range room {
+		if total > 0 {
+			out[id] = size * r / total
+		} else {
+			out[id] = size / float64(len(room))
+		}
+	}
+	return out
 }
 
 // fitsLocal is fits on this machine's cards, where a model's
@@ -615,20 +684,49 @@ func (p *poolSwapper) allCards() []poolCard {
 // machinesFor is where target may run, in order: the pick from the Nodes
 // page, else its configured list. "*" is every connected node.
 func (p *poolSwapper) machinesFor(target string) []string {
-	list := p.machines[target]
-	if len(list) == 0 {
-		list = p.defMachines
+	return p.skipFailed(target, p.machinesForAll(target))
+}
+
+// failCooldown is how long a machine a model failed to load on is tried
+// last for that model.
+const failCooldown = 5 * time.Minute
+
+// skipFailed drops the machines target failed to load on within
+// failCooldown, unless that leaves none: then it tries them all again.
+func (p *poolSwapper) skipFailed(target string, ms []string) []string {
+	bad := p.failedOn[target]
+	if len(bad) == 0 || len(ms) < 2 {
+		return ms
 	}
+	now := p.now()
+	var out []string
+	for _, m := range ms {
+		if t, ok := bad[m]; !ok || now.Sub(t) >= failCooldown {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return ms
+	}
+	return out
+}
+
+// machinesForAll is machinesFor before failed machines are skipped.
+func (p *poolSwapper) machinesForAll(target string) []string {
 	if p.nodes == nil {
 		return []string{nodes.Local}
 	}
-	if pick := p.nodes.Pref(target); len(pick) > 0 {
-		list = pick
-	}
+	list := p.pickFor(target)
 	if len(list) == 0 {
 		return []string{nodes.Local}
 	}
+	if slices.Contains(list, nodes.Auto) {
+		return p.autoMachines(target)
+	}
 	out := p.nodes.Expand(list)
+	if p.nodeOnly[target] {
+		return p.nodeOnlyMachines(target, out)
+	}
 	if slices.Contains(out, nodes.Local) {
 		return out
 	}
@@ -640,6 +738,104 @@ func (p *poolSwapper) machinesFor(target string) []string {
 	// None of its machines is connected with the model file: run it here
 	// rather than not at all (the second PC is off, say).
 	return append(out, nodes.Local)
+}
+
+// splitCards is the cards a split model runs over: this machine's (its pin
+// applies) and those of each node in its split that is online and lends its
+// GPUs over RPC. Nil when the model is not split, or no node can take part,
+// so it plans as a model of this machine alone.
+func (p *poolSwapper) splitCards(target string, all []poolCard) []poolCard {
+	if p.nodes == nil || p.nodeOnly[target] || p.cpuOnly[target] || p.sizes[target] == 0 {
+		return nil
+	}
+	ms := p.nodes.Split(target)
+	if len(ms) < 2 {
+		return nil
+	}
+	out := slices.Clone(p.allowedCards(target))
+	joined := false
+	for _, m := range ms[1:] {
+		n, ok := p.nodes.Get(m)
+		if !ok || !n.Online || n.Disabled || !n.RPC {
+			continue
+		}
+		for _, c := range all {
+			if c.node == m {
+				out = append(out, c)
+				joined = true
+			}
+		}
+	}
+	if !joined {
+		return nil
+	}
+	return out
+}
+
+// pickFor is target's list of machines before it is expanded: its pick from
+// the Cluster page, else its own config list, else the default picked on the
+// Cluster page, else the config default.
+func (p *poolSwapper) pickFor(target string) []string {
+	if pick := p.nodes.Pref(target); len(pick) > 0 {
+		return pick
+	}
+	if list := p.machines[target]; len(list) > 0 {
+		return list
+	}
+	if def := p.nodes.DefaultPick(); len(def) > 0 {
+		return def
+	}
+	return p.defMachines
+}
+
+// isAuto reports whether Argos chooses target's machine (nodes.Auto).
+func (p *poolSwapper) isAuto(target string) bool {
+	return p.nodes != nil && slices.Contains(p.pickFor(target), nodes.Auto)
+}
+
+// autoMachines is every machine an "auto" model can run on: this one (unless
+// its file is only on nodes) and each online node with the file. fits scores
+// them rather than taking the first.
+func (p *poolSwapper) autoMachines(target string) []string {
+	var out []string
+	if !p.nodeOnly[target] {
+		out = append(out, nodes.Local)
+	}
+	for _, n := range p.nodes.Online() {
+		if p.sizeOn(target, n.Name) > 0 {
+			out = append(out, n.Name)
+		}
+	}
+	if len(out) == 0 {
+		return []string{nodes.Local}
+	}
+	return out
+}
+
+// nodeOnlyMachines is where a model whose file is not on this machine may
+// run: the nodes in its list that have the file, in order, else every online
+// node that has it. This machine is left out, since llama-server cannot open
+// a file that is not there; it stays only when no node has the file, so the
+// start fails with llama-server's own "file not found".
+func (p *poolSwapper) nodeOnlyMachines(target string, listed []string) []string {
+	var out []string
+	for _, m := range listed {
+		if m != nodes.Local && p.sizeOn(target, m) > 0 {
+			out = append(out, m)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, n := range p.nodes.Online() {
+		if p.sizeOn(target, n.Name) > 0 {
+			out = append(out, n.Name)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	return []string{nodes.Local}
 }
 
 // sizeOn is the GiB target needs on node m: its configured or estimated
@@ -714,6 +910,9 @@ func (p *poolSwapper) usage(id string, c poolCard) float64 {
 	}
 	if !slices.Contains(cards, c.id) {
 		return 0
+	}
+	if sh, ok := p.shares[id]; ok {
+		return sh[c.id]
 	}
 	size := p.sizes[id]
 	if c.node != "" {
@@ -871,14 +1070,25 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 			cards = cardIDs(p.allowedCards(target))
 		}
 		p.placed[target] = cards
+		delete(p.shares, target)
+		if all := p.allCards(); ok && len(p.splitCards(target, all)) > 0 {
+			free, _ := p.roomBeside(staying, all)
+			if p.shares == nil {
+				p.shares = map[string]map[string]float64{}
+			}
+			p.shares[target] = splitShares(all, cards, p.sizes[target], free)
+		}
 		// Forget models that are gone or about to be stopped for this swap.
 		for id := range p.placed {
 			if id != target && (!slices.Contains(running, id) || slices.Contains(evict, id)) {
 				delete(p.placed, id)
+				delete(p.shares, id)
 			}
 		}
 		cardNote = " on GPU " + strings.Join(cards, ",")
-		if p.onNode(target) {
+		if _, split := p.shares[target]; split {
+			cardNote = " split across PCs (RPC) on GPU " + strings.Join(cards, ",")
+		} else if p.onNode(target) {
 			n, _ := nodes.SplitCard(cards[0])
 			cardNote = " on node " + n + " GPU " + strings.Join(cards, ",")
 		}
@@ -945,9 +1155,12 @@ func (p *poolSwapper) OnServeDone(id string) {
 func (p *poolSwapper) OnSwapDone(id string, took time.Duration, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	m := p.machineOf(id)
 	if err != nil {
+		p.loadFailed(id, m, err)
 		return
 	}
+	delete(p.failedOn[id], m)
 	p.loadTime[id] = took
 	p.lastUsed[id] = p.now()
 }
@@ -1059,8 +1272,8 @@ func (p *poolSwapper) homeward(node string, running []string) []string {
 	defer p.mu.RUnlock()
 	var out []string
 	for _, id := range running {
-		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] {
-			continue
+		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] || p.isAuto(id) {
+			continue // an "auto" model has no home: Argos chose where it runs
 		}
 		cards := p.placed[id]
 		if len(cards) == 0 {
@@ -1077,4 +1290,46 @@ func (p *poolSwapper) homeward(node string, running []string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// loadFailed remembers that id failed to load on machine m, and whether a
+// request waiting for it can try another machine (RetryElsewhere). A split
+// model, or a load Argos cancelled itself, is not retried elsewhere.
+func (p *poolSwapper) loadFailed(id, m string, err error) {
+	if p.nodes == nil || errors.Is(err, context.Canceled) || len(p.shares[id]) > 0 {
+		return
+	}
+	if p.failedOn == nil {
+		p.failedOn = map[string]map[string]time.Time{}
+	}
+	if p.failedOn[id] == nil {
+		p.failedOn[id] = map[string]time.Time{}
+	}
+	p.failedOn[id][m] = p.now()
+	all := p.machinesForAll(id)
+	left := p.skipFailed(id, all)
+	if len(all) > 1 && !slices.Contains(left, m) {
+		if p.retry == nil {
+			p.retry = map[string]bool{}
+		}
+		p.retry[id] = true
+		p.logger.Warnf("pool: %s failed to load on %s (%v); its requests try %s next", id, machineLabel(m), err, strings.Join(left, ", "))
+	}
+}
+
+// RetryElsewhere implements scheduler.Retrier: true once after a failed load
+// when the model has another machine to try.
+func (p *poolSwapper) RetryElsewhere(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ok := p.retry[id]
+	delete(p.retry, id)
+	return ok
+}
+
+func machineLabel(m string) string {
+	if m == nodes.Local {
+		return "this machine"
+	}
+	return m
 }

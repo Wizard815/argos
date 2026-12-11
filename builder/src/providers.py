@@ -16,6 +16,11 @@ import urllib.request
 from typing import Optional
 
 KEY = "_providers"
+# How the other PCs are used (Cluster page): "pool" = they run argos-node and this Argos picks the PC for each model
+# (GPUStack-style); "peers" = each runs its own Argos and its models are listed here as <pc>/<model>, the PC picked
+# by name (llama-swap peers-style). Peers are providers with "peer" set; they are only served in "peers" mode.
+MODE_KEY = "_cluster_mode"
+MODES = ("pool", "peers")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
 _catalog_cache: dict = {}
 
@@ -31,8 +36,11 @@ def clean(d: dict, old: Optional[dict] = None) -> dict:
     if isinstance(models, str):
         models = models.replace("\n", ",").split(",")
     key = str(d.get("api_key") or "") or (old or {}).get("api_key", "")
+    peer = bool(d.get("peer", (old or {}).get("peer", False)))
     return {"name": name, "url": url, "api_key": key, "enabled": d.get("enabled", True) is not False,
             "models": sorted({str(m).strip() for m in models if str(m).strip()}),
+            # a peer (another PC's Argos) offers every model it lists unless models are picked by hand
+            "peer": peer, "all_models": bool(d.get("all_models", (old or {}).get("all_models", peer))),
             "label": str(d.get("label") or "").strip()[:60], "prices": clean_prices(d.get("prices"))}
 
 
@@ -103,6 +111,42 @@ def listed(store) -> list[dict]:
     return out
 
 
+def cluster_mode(store) -> str:
+    m = (store.get_settings() or {}).get(MODE_KEY)
+    return m if m in MODES else "pool"
+
+
+def served(store) -> list[dict]:
+    """The providers requests may use now: every listed one, except peers outside "peers" mode."""
+    peers_on = cluster_mode(store) == "peers"
+    return [p for p in listed(store) if peers_on or not p.get("peer")]
+
+
+_refreshing: dict = {}
+
+
+def offered(p: dict) -> list[str]:
+    """The model names a provider offers: the picked ones, and with ``all_models`` every one in its last model list.
+    The list is never fetched here (a request must not wait on another PC): a stale or missing one is fetched in the
+    background, at most once a minute."""
+    names = set(p["models"])
+    if p.get("all_models"):
+        hit = _catalog_cache.get(p["url"])
+        if hit:
+            names.update(r["id"] for r in hit[1])
+        if (not hit or time.time() - hit[0] > 60) and time.time() - _refreshing.get(p["url"], 0) > 60:
+            _refreshing[p["url"]] = time.time()
+            import threading
+
+            def run():
+                try:
+                    catalog(p, fresh=True)
+                except ValueError:
+                    pass
+            threading.Thread(target=run, daemon=True, name=f"models-{p['name']}").start()
+    return sorted(names)
+
+
 def public(p: dict) -> dict:
     return {**{k: v for k, v in p.items() if k != "api_key"}, "has_key": bool(p.get("api_key"))}
 
@@ -113,7 +157,7 @@ def resolve(model: str, providers: list[dict]) -> Optional[tuple[dict, str]]:
     if not sep:
         return None
     for p in providers:
-        if p["enabled"] and p["name"] == name and rest in p["models"]:
+        if p["enabled"] and p["name"] == name and (rest in p["models"] or (p.get("all_models") and rest in offered(p))):
             return p, rest
     return None
 
@@ -124,9 +168,10 @@ def model_entries(providers: list[dict]) -> list[dict]:
     for p in providers:
         if not p["enabled"]:
             continue
-        for m in p["models"]:
+        for m in offered(p):
+            meta = {"provider": p["name"], "peer": True, "machine": p["name"]} if p.get("peer") else {"provider": p["name"], "cloud": True}
             out.append({"id": f"{p['name']}/{m}", "object": "model", "created": 0, "owned_by": p["name"],
-                        "meta": {"argos": {"provider": p["name"], "cloud": True}}})
+                        "meta": {"argos": meta}})
     return out
 
 

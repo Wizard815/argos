@@ -8,7 +8,7 @@ from flask import Blueprint, request
 
 from ..downloader import DownloadError, fit
 from ..integrations import engine_api
-from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names
+from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names, with_node_files
 from ..telemetry import read_amd_sysfs, read_engine, read_nvidia_smi
 from ..web import body, check_id, ctx, err, ok
 from .core import _render
@@ -25,7 +25,8 @@ def library():
     c = ctx()
     d = models_dir()
     names = c.store.get_settings().get(NAMES_KEY) or {}
-    models = with_names(library_with_profiles(scan_models(d), c.store.list_profiles()), names)
+    node_list, nodes_error = _node_files(c)
+    models = with_names(library_with_profiles(with_node_files(scan_models(d), node_list, d), c.store.list_profiles()), names)
     media = with_names(scan_media(d), names)
     try:  # which runner serves each audio and image model, or why none does
         status = c.runners.media_status() if getattr(c, "runners", None) is not None else {}
@@ -34,7 +35,19 @@ def library():
     for m in media:
         if m["id"] in status:
             m["runner_status"] = status[m["id"]]
-    return ok(models_dir=d, exists=os.path.isdir(d), models=models, media=media)
+    machines = [n["name"] for n in node_list if n.get("online") and not n.get("disabled")]
+    return ok(models_dir=d, exists=os.path.isdir(d), models=models, media=media, machines=machines, nodes_error=nodes_error)
+
+
+def _node_files(c) -> tuple[list[dict], str]:
+    """The GPU nodes' model files, from the engine; none (and why) when it has no nodes or does not answer."""
+    url = c.settings.get("integrations")["engine_url"]
+    if not url:
+        return [], ""
+    try:
+        return engine_api.node_files(url), ""
+    except Exception as exc:  # noqa: BLE001 - the library still lists this machine's models
+        return [], f"could not read the GPU nodes' files: {exc}"
 
 
 @bp.get("/api/library/listed")

@@ -33,11 +33,17 @@ const gib = 1 << 30
 // Detect returns the installed cards ordered by numeric ID. rocm-smi is
 // preferred because its indices are the ones HIP_VISIBLE_DEVICES uses; the
 // sysfs fallback numbers the cards 0..n-1 in DRM order, HIP's usual order.
-// source reports where the cards came from, "rocm-smi" or "sysfs"; both are
-// empty when nothing could be read.
+// On an NVIDIA box (a P4 or T400 node) nvidia-smi answers instead; its index
+// is the one CUDA_VISIBLE_DEVICES takes. nvidia-smi comes before sysfs because
+// a CUDA container still sees the host's AMD cards in /sys/class/drm.
+// source reports where the cards came from, "rocm-smi", "nvidia-smi" or
+// "sysfs"; both are empty when nothing could be read.
 func Detect() (cards []Card, source string) {
 	if cards := fromROCmSMI(); len(cards) > 0 {
 		return cards, "rocm-smi"
+	}
+	if cards, _ := fromNvidiaSMI(); len(cards) > 0 {
+		return cards, "nvidia-smi"
 	}
 	if cards := FromSysfs(SysfsRoot); len(cards) > 0 {
 		return cards, "sysfs"
@@ -138,7 +144,50 @@ func Used() map[string]float64 {
 			return used
 		}
 	}
+	if cards, used := fromNvidiaSMI(); len(cards) > 0 {
+		return used
+	}
 	return UsedFromSysfs(SysfsRoot)
+}
+
+// NvidiaSMIArgs is the nvidia-smi call used to read VRAM. A var for tests.
+var NvidiaSMIArgs = []string{"nvidia-smi", "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"}
+
+func fromNvidiaSMI() ([]Card, map[string]float64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, NvidiaSMIArgs[0], NvidiaSMIArgs[1:]...).Output()
+	if err != nil {
+		return nil, nil
+	}
+	return ParseNvidiaSMI(string(out))
+}
+
+// ParseNvidiaSMI reads `nvidia-smi --query-gpu=index,memory.total,memory.used
+// --format=csv,noheader,nounits` output (MiB) into cards and their used GiB.
+func ParseNvidiaSMI(text string) ([]Card, map[string]float64) {
+	var cards []Card
+	used := map[string]float64{}
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Split(line, ",")
+		if len(f) < 3 {
+			continue
+		}
+		id := strings.TrimSpace(f[0])
+		if _, err := strconv.Atoi(id); err != nil {
+			continue
+		}
+		total, err := strconv.ParseFloat(strings.TrimSpace(f[1]), 64)
+		if err != nil || total <= 0 {
+			continue
+		}
+		cards = append(cards, Card{ID: id, TotalGiB: total / 1024})
+		if u, err := strconv.ParseFloat(strings.TrimSpace(f[2]), 64); err == nil && u >= 0 {
+			used[id] = u / 1024
+		}
+	}
+	sortCards(cards)
+	return cards, used
 }
 
 // ParseROCmSMIUsed reads the `VRAM Total Used Memory (B)` lines.

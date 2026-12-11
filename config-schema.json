@@ -359,6 +359,11 @@
             "default": "",
             "description": "Path to a JSON file that remembers the active profile across restarts. The file is read on startup and rewritten whenever the active profile changes, including when profiles are turned off. A remembered selection wins over hooks.on_startup.profile, which remains the fallback for a first run, a deleted file, or a remembered name that is no longer configured. Empty disables the feature."
         },
+        "savedContextsFile": {
+            "type": "string",
+            "default": "",
+            "description": "Path to a JSON file listing the chat contexts saved by name (POST /api/ctx/save), so they survive an Argos restart. The cache files themselves are llama-server's, in the model's --slot-save-path. Empty keeps the list in memory only."
+        },
         "modelTogglesFile": {
             "type": "string",
             "default": "",

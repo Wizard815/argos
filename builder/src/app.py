@@ -359,7 +359,7 @@ def create_app(config: dict | None = None) -> Flask:
     from . import others_vram
 
     def _read_others():
-        """What each runner outside Argos holds on the GPUs (Servers -> Others)."""
+        """What each runner outside Argos holds on the GPUs (Engines -> Others)."""
         pb = app.extensions["pb"]
         rec = pb.runners.records()
         if not any(r.get("enabled", True) and pb.runners.where(r) != "here" for r in rec.values()):

@@ -17,6 +17,9 @@ services:
     ports:
       # Argos calls back here. Only Argos needs to reach it; every call carries the node token.
       - "${NODE_PORT:-8089}:8089"
+      # llama.cpp RPC, for models split across PCs. It has no login: publish it only on
+      # the direct link's address (RPC_LINK_IP, e.g. the 10G cable's IP on this PC).
+      - "${RPC_LINK_IP:-127.0.0.1}:${RPC_PORT:-50052}:${RPC_PORT:-50052}"
     devices:
       - /dev/kfd
       - /dev/dri
@@ -33,3 +36,7 @@ services:
       - ARGOS_NODE_ADVERTISE=${ARGOS_NODE_ADVERTISE:?set ARGOS_NODE_ADVERTISE to http://<this PC's LAN IP>:8089}
       - ARGOS_NODE_LLAMA_SERVER=${ARGOS_NODE_LLAMA_SERVER:-/app/llama-server}
       - ARGOS_NODE_RESERVE_GIB=${ARGOS_NODE_RESERVE_GIB:-1}
+      # split across PCs: listen inside the container, tell Argos the link address
+      - ARGOS_NODE_RPC_HOST=0.0.0.0
+      - ARGOS_NODE_RPC_ADVERTISE=${RPC_LINK_IP:-127.0.0.1}
+      - ARGOS_NODE_RPC_PORT=${RPC_PORT:-50052}

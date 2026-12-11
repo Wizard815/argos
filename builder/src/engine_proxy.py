@@ -335,7 +335,7 @@ def _convert_plan(engine_path: str) -> tuple[str, str, dict | None]:
     if mode == "always":
         return kind, "always", parsed
     from . import model_groups, providers
-    provs = providers.listed(store) if store is not None else []
+    provs = providers.served(store) if store is not None else []
     model = str(parsed["model"])
     bare = model_groups.resolve(model, {p["name"] for p in provs}) or model
     if providers.resolve(bare, provs):
@@ -382,6 +382,22 @@ def _fill_listed(engine_url: str, store, pnames: set) -> None:
         model_groups.arrange_for(store, [r for r in rows if isinstance(r, dict)], pnames)
     except (OSError, ValueError, AttributeError):
         pass
+
+
+# What apps never see in the model list: the launch command (file paths, flags) and env. They need the name only;
+# Argos's own pages read the engine directly.
+HIDDEN_META = ("cmd", "env")
+
+
+def hide_launch(rows: list) -> list:
+    """The list rows without the launch details in ``meta.argos`` (``HIDDEN_META``)."""
+    out = []
+    for r in rows:
+        argos = ((r.get("meta") or {}).get("argos")) if isinstance(r, dict) else None
+        if isinstance(argos, dict) and any(k in argos for k in HIDDEN_META):
+            r = {**r, "meta": {**r["meta"], "argos": {k: v for k, v in argos.items() if k not in HIDDEN_META}}}
+        out.append(r)
+    return out
 
 
 def may_push(key: dict | None) -> bool:
@@ -458,7 +474,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
 
     # ----- a family prefix (qwen/<name>) and the cloud providers (providers.py, model_groups.py) -----
     from . import model_groups, providers
-    provs = providers.listed(store) if store is not None else []
+    provs = providers.served(store) if store is not None else []
     pnames = {p["name"] for p in provs}
     # a JSON body, or a multipart upload (audio, images): the listed name is in its "model" field either way
     form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")
@@ -735,7 +751,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), key["rules"], groups)]
                 if arules and arules.get("models"):
                     rows = [m for m in rows if gateway.model_allowed(str(m.get("id") or ""), arules, groups)]
-                listing["data"] = model_groups.arrange_for(store, rows, pnames)
+                listing["data"] = hide_launch(model_groups.arrange_for(store, rows, pnames))
                 data = json.dumps(listing).encode()
             except (ValueError, AttributeError):
                 pass

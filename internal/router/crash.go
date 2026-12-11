@@ -24,7 +24,7 @@ var reFatal = regexp.MustCompile(`(?i)GGML_ASSERT|ggml_abort|segmentation fault|
 // node stopped answering, or was not connected (cmd/argos-node/run.go). Such
 // exits are shown but not counted towards crashLimit, so a model that lived
 // on a node that went away still starts on another machine.
-var reNodeLost = regexp.MustCompile(`argos-node run: (lost node|cannot reach node|node "[^"]*" is not connected)`)
+var reNodeLost = regexp.MustCompile(`argos-node (run|split): (lost node|cannot reach node|node "[^"]*" is not connected)`)
 
 // crashTailLines is how many of a model's last log lines a crash keeps, so a
 // failure no pattern above knows still says what the process last printed.

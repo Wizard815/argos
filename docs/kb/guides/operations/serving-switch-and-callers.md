@@ -38,7 +38,7 @@ to one that is off gets 503 `endpoint_off`.
 **Callers -> Machines -> Block** refuses every model request from one
 address with 403 `caller_blocked`. Other machines keep working.
 
-GPU nodes are switched off on **Servers -> GPU nodes** (see the GPU nodes
+GPU nodes are switched off on **Cluster** (see the GPU nodes
 guide): the pool stops placing models there.
 
 ## The caller log

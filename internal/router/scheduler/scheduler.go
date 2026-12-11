@@ -48,6 +48,13 @@ type Swapper interface {
 // so it can weigh how busy, how recently used and how costly to reload a model
 // is when choosing what to evict. All calls come from the run-loop goroutine,
 // the same one that calls EvictionFor.
+// Retrier is implemented by planners that can place a model elsewhere after
+// it failed to load (the pool, on another machine). RetryElsewhere is asked
+// once per failed load; true sends the swap's waiting requests round again.
+type Retrier interface {
+	RetryElsewhere(modelID string) bool
+}
+
 type UsageObserver interface {
 	// OnServeStart runs when a request is handed to modelID's process.
 	OnServeStart(modelID string)

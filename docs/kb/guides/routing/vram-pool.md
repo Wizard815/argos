@@ -2,9 +2,9 @@
 title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
-tags: [routing, pool, vram, eviction, swap, gpu, memory, persistent]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.cpuFallback]
-updated: 2026-11-26
+tags: [routing, pool, vram, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.cpuFallback, savedContextsFile]
+updated: 2026-12-10
 ---
 
 # VRAM-aware pool router
@@ -85,6 +85,47 @@ built with other RoPE settings loads without error and answers wrong. The path
 is inside the llama.cpp container, and each file is as big as that slot's
 cache (hundreds of MB at 100k tokens). In Mode 2 every load is a new container,
 so mount a folder there for it.
+
+### Save a chat's context by name
+
+The same files can hold a chat for later: save its cache as `projectX` today,
+load it back tomorrow, and its next turn starts where it stopped instead of
+reading the whole conversation again. Hermes Studio's `ctx` tool and `/ctx`
+command call these:
+
+```text
+GET    /api/ctx                list saved contexts, newest first, with fits
+POST   /api/ctx/save           {"name": "projectX", "match": "first words of the chat"}
+POST   /api/ctx/restore        {"name": "projectX"}
+DELETE /api/ctx/projectX       forget the name
+```
+
+Argos finds the slot by `match` (text from the chat's first message), else
+`model` plus `slot`, else the conversation that ran last. On restore it loads
+the file into a free slot and points that conversation at it, so its next
+turn goes there. Keep the list across restarts with:
+
+```yaml
+savedContextsFile: /app/config.d/saved-contexts.json
+models:
+  coder:
+    cmd: llama-server -m /app/models/coder.gguf --parallel 2 --slot-save-path /app/models/slot-cache
+```
+
+What goes wrong:
+
+- llama-server will not start if the `--slot-save-path` folder does not exist
+  inside its container: create it first. `/tmp` is lost when the container goes.
+- A restore is refused when the model now runs with other cache settings
+  (model file, context, cache types, RoPE, `--parallel`, KV unified), or the
+  model isn't loaded: send it a message first.
+- A busy slot is not saved or overwritten: try again when the answer is done.
+- It only helps the same conversation. A new chat with another system prompt
+  shares little of the cache.
+- Deleting a name does not delete its file (llama-server can't); saving the
+  name again overwrites it. Files are hundreds of MB at 100k tokens.
+- Without `savedContextsFile` the names are lost when Argos restarts, though
+  the files stay.
 
 ### Loop guard
 

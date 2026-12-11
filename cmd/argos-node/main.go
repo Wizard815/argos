@@ -5,6 +5,7 @@
 //	argos-node serve      report this machine to Argos and run models it asks for
 //	argos-node check      print what it found here and whether Argos answers
 //	argos-node run -- …   used by Argos itself: run a model on a node and forward its port
+//	argos-node split -- … used by Argos itself: run a model here, split over the nodes (RPC)
 //
 // The node dials in: every 5 seconds it posts its GPUs (total and used VRAM)
 // and its .gguf files to ARGOS_URL/api/nodes/heartbeat. Argos's pool then
@@ -29,6 +30,9 @@ func usage() {
   argos-node check     show the GPUs and model files found, and test the link to Argos
   argos-node run -- <llama-server command>
                        (Argos runs this itself) run a model on a node, forward its port here
+  argos-node split -- <llama-server command>
+                       (Argos runs this itself) run a model here with some of its layers on
+                       the nodes' GPUs (llama.cpp RPC)
 
 Settings (environment):
   ARGOS_URL               the main Argos engine, e.g. http://192.168.20.5:8081 (required)
@@ -39,6 +43,13 @@ Settings (environment):
   ARGOS_NODE_LLAMA_SERVER llama-server to run (default: on PATH, else /app/llama-server)
   ARGOS_NODE_MODELS       model folders, comma separated (default /models)
   ARGOS_NODE_RESERVE_GIB  VRAM kept free on each card (default 1)
+  ARGOS_NODE_RPC          off: never lend GPUs to a model split across PCs (default on)
+  ARGOS_NODE_RPC_SERVER   ggml-rpc-server to run (default: on PATH or next to llama-server)
+  ARGOS_NODE_RPC_HOST     address it listens on: the fast link's IP (default: ADVERTISE's host).
+                          It has no login, so use a direct link or a trusted LAN only
+  ARGOS_NODE_RPC_ADVERTISE the address Argos dials for it, when HOST is 0.0.0.0 (Docker)
+  ARGOS_NODE_RPC_PORT     a fixed port for it (Docker maps it; one split at a time); default any free port
+  ARGOS_NODE_RPC_CACHE    off: do not cache sent weights on this PC (default on)
 `)
 }
 
@@ -55,6 +66,8 @@ func main() {
 		err = check()
 	case "run":
 		os.Exit(run(os.Args[2:]))
+	case "split":
+		os.Exit(split(os.Args[2:]))
 	case "version", "-version", "--version":
 		fmt.Println(version)
 	default:

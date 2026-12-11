@@ -194,7 +194,11 @@ type Config struct {
 	// model detail view (standard, single_gpu or multi_model). It must live
 	// in the -config-dir so it survives reloads and restarts. Empty disables
 	// the detail-view control.
-	ModelTogglesFile   string            `yaml:"modelTogglesFile"`
+	ModelTogglesFile string `yaml:"modelTogglesFile"`
+	// SavedContextsFile lists the chat contexts saved by name (POST
+	// /api/ctx/save) so they survive an Argos restart. Empty keeps the list in
+	// memory only; the cache files themselves are llama-server's.
+	SavedContextsFile  string            `yaml:"savedContextsFile"`
 	LogRequests        bool              `yaml:"logRequests"`
 	LogLevel           string            `yaml:"logLevel"`
 	LogTimeFormat      string            `yaml:"logTimeFormat"`

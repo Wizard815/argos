@@ -25,6 +25,10 @@ import (
 // serves /info on --host:--port, telling what it was started with.
 func TestMain(m *testing.M) {
 	if os.Getenv("FAKE_LLAMA") == "1" {
+		if len(os.Args) > 1 && os.Args[1] == "-H" {
+			fakeRPC(os.Args[1:])
+			return
+		}
 		fakeLlama(os.Args[1:])
 		return
 	}
@@ -32,9 +36,11 @@ func TestMain(m *testing.M) {
 }
 
 func fakeLlama(args []string) {
-	host, port, model := "", "", ""
+	host, port, model, rpc := "", "", "", ""
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
+		case "--rpc":
+			rpc = args[i+1]
 		case "--host":
 			host = args[i+1]
 		case "--port":
@@ -46,9 +52,38 @@ func fakeLlama(args []string) {
 	fmt.Println("fake llama-server listening on", host, port)
 	http.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"host": host, "port": port, "model": model,
-			"gpus": os.Getenv("HIP_VISIBLE_DEVICES"), "token": r.Header.Get("X-Argos-Node-Token"), "path": r.URL.Path})
+			"gpus": os.Getenv("HIP_VISIBLE_DEVICES"), "rpc": rpc, "token": r.Header.Get("X-Argos-Node-Token"), "path": r.URL.Path})
 	})
 	http.ListenAndServe(net.JoinHostPort(host, port), nil)
+}
+
+// fakeRPC stands in for ggml-rpc-server: it listens on -H:-p and says
+// which GPUs it was given.
+func fakeRPC(args []string) {
+	host, port, cache := "", "", false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-H":
+			host = args[i+1]
+		case "-p":
+			port = args[i+1]
+		case "-c":
+			cache = true
+		}
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		fmt.Println("fake rpc:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Starting RPC server on %s:%s, GPU %s, cache %v\n", host, port, os.Getenv("HIP_VISIBLE_DEVICES"), cache)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		c.Close()
+	}
 }
 
 func freePort(t *testing.T) int {

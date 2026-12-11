@@ -410,7 +410,7 @@ const S = {
   lastBench: {},        // launch id -> last recorded run
 };
 const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
-  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Servers", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
+  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Cluster", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
 function once(key, fn) {
@@ -431,7 +431,8 @@ const onShow = {
   serverlogs: () => { loadServerLogs(true); loadGpuProcs(); loadRunLogs(); },
   assistant: () => loadAssistant(),
   env: () => loadEnv(),
-  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); if (lsGet("argos.tab.servers") === "nodes") loadNodes(); },
+  servers: () => { loadServers(); if (lsGet("argos.tab.servers") === "local") loadLocal(); },
+  cluster: () => loadNodes(),
   integrations: () => loadIntegrations(),
   callers: () => loadCallers(),
   settings: () => loadSettings().then(renderSettings).then(loadIntegrations).then(() => {
@@ -803,7 +804,87 @@ const B = { cmd: "", parsed: null, profileId: null, source: "", layout: "multi",
 
 const isDirty = () => !!B.parsed && (B.cmd !== B.saved.cmd || $("#bName").value.trim() !== B.saved.name);
 function markSaved() { B.saved = { cmd: B.cmd, name: $("#bName").value.trim(), base: $("#bBase").value }; renderDirty(); }
-function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); }
+function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disabled = !B.profileId; renderBuilderDefault(); renderKvWarn(); renderRunsOn(); }
+
+// ── Runs on: which PC runs this preset ───────────────────────
+// With a GPU node (argos-node) connected, a preset can run on this machine or on a node that has the model's file.
+// The pick is the engine's own (Cluster shows the same one), keyed by the preset's Argos model id.
+const RUN = { for: undefined, data: null, busy: false };
+async function renderRunsOn(force = false) {
+  const field = $("#bRunsField"), sel = $("#bRuns");
+  if (!field) return;
+  const key = B.profileId || "";
+  if (force || RUN.for !== key) {
+    RUN.for = key;
+    RUN.data = null;
+    if (key) {
+      try { RUN.data = await api("GET", `/api/profiles/${encodeURIComponent(key)}/machines`); } catch (e) { RUN.data = null; }
+      if (RUN.for !== key) return; // another preset was opened meanwhile
+    }
+  }
+  const m = builderModel();
+  const libOn = (m && m.on) || [];
+  const nodesNow = (RUN.data && RUN.data.machines) || (S.library && S.library.machines) || [];
+  if (!nodesNow.length && !(m && m.remote)) { field.hidden = true; return; }
+  field.hidden = false;
+  if (!B.profileId) {
+    fill(sel, h("option", { value: "" }, "Save the preset first"));
+    sel.disabled = true;
+    field.title = "Where a preset runs is set once it is saved";
+    return;
+  }
+  const row = RUN.data && RUN.data.model;
+  const has = new Set([...libOn, ...((row && row.file_on) || [])]);
+  const withFile = nodesNow.filter((n) => has.has(n));
+  const remote = !!(m && m.remote);
+  const def = (RUN.data && RUN.data.default_pick) || [];
+  const opts = [{ v: "", l: remote ? "Automatic: a PC that has the file"
+    : def.length ? `Cluster default (${def.map(machineName).join(" → ")})` : `Follow config (${((row && row.configured) || ["local"]).map(machineName).join(" → ")})` }];
+  if (withFile.length) opts.push({ v: "auto", l: "Any PC: Argos picks the best one" });
+  if (!remote) opts.push({ v: "local", l: "This machine only" });
+  for (const n of withFile) {
+    if (!remote) {
+      opts.push({ v: `${n},local`, l: `${n} first, else this machine` });
+      opts.push({ v: `local,${n}`, l: `This machine first, else ${n}` });
+    }
+    opts.push({ v: n, l: `Only ${n}` });
+  }
+  if (remote && withFile.length > 1) for (const n of withFile) opts.push({ v: [n, ...withFile.filter((x) => x !== n)].join(","), l: `${n} first, then the others` });
+  // a copy on each PC at once: requests fill one, then go to the next; one going down leaves the other
+  const both = remote ? withFile : ["local", ...withFile];
+  if (both.length > 1) opts.push({ v: `spread:${both.join(",")}`, l: `All at once: ${both.map(machineName).join(" and ")}` });
+  // one copy over this machine's GPUs and the other PCs' (llama.cpp RPC): for a model too big for one PC
+  const rpc = (RUN.data && RUN.data.rpc_machines) || [];
+  if (!remote && rpc.length) {
+    for (const n of rpc) opts.push({ v: `split:local,${n}`, l: `Split across PCs: this machine + ${n}` });
+    if (rpc.length > 1) opts.push({ v: `split:local,${rpc.join(",")}`, l: `Split across PCs: this machine + ${rpc.join(" + ")}` });
+  }
+  const cur = runPrefix(row) + ((row && row.pick) || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: runLabel(row) });
+  fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
+  sel.value = cur;
+  sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
+  const sp = Object.entries((row && row.speeds) || {}).map(([pc, v]) => `${machineName(pc)} ${num(v, 1)} t/s`).join(", ");
+  const now = (row && row.machine ? `Running now on ${machineName(row.machine)}. ` : "") + (sp ? `Measured speed: ${sp}. ` : "");
+  field.title = !(RUN.data && RUN.data.engine) ? "No Argos URL set, so there is nowhere to save the pick"
+    : `${now}A change applies the next time it loads; unload it to move it now.${withFile.length < nodesNow.length ? ` ${nodesNow.filter((n) => !has.has(n)).join(", ")} ${nodesNow.length - withFile.length > 1 ? "do" : "does"} not have the file.` : ""}`;
+}
+const runPrefix = (row) => (row && row.spread ? "spread:" : row && row.split ? "split:" : "");
+const runLabel = (row) => (row.spread ? "All at once: " : row.split ? "Split across PCs: " : "") + row.pick.map(machineName).join(row.spread ? " and " : row.split ? " + " : " → ");
+const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n === "auto" ? "any PC" : n);
+async function setRunsOn() {
+  const sel = $("#bRuns");
+  if (!B.profileId) return;
+  if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
+  RUN.busy = true;
+  try {
+    const spread = sel.value.startsWith("spread:"), split = sel.value.startsWith("split:"), v = sel.value.replace(/^(spread|split):/, "");
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: v ? v.split(",") : [], spread, split });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(spread ? " and " : split ? " + " : ", then ") : "what the config says"}${spread ? " at once" : split ? ", split across them" : ""}. ${r.note || ""}`, "ok");
+  } catch (e) { fail(e); }
+  RUN.busy = false;
+  renderRunsOn(true);
+}
 
 // The model's default profile: what a client asking for the model's own name gets (Hermes keeps that one
 // name selected, so changing the default here needs no refresh there). Same switch as "serve" on Profiles.
@@ -1082,6 +1163,7 @@ function initBuilder() {
   $("#bSave").onclick = () => saveProfile(false);
   $("#bSaveNew").onclick = () => saveProfile(true);
   $("#bDefault").onclick = toggleBuilderDefault;
+  $("#bRuns").addEventListener("change", setRunsOn);
   $("#bLaunch").onclick = async () => { await B.queue; launch(B.cmd, $("#bBase").value.trim(), $("#bName").value.trim(), B.profileId); };
   $("#bCopy").onclick = async () => { await B.queue; copyText(B.layout === "multi" ? (B.parsed.run_multiline || B.parsed.multiline) : (B.parsed.run_command || B.parsed.command)); };
   $("#bRaw").onclick = () => { $("#bRawText").value = B.parsed.multiline; $("#bRawBox").hidden = false; $("#bPreview").hidden = true; $("#bRawText").focus(); };
@@ -3945,11 +4027,19 @@ function libraryGroupOf(m) {
   if (ML.by === "kind") { const k = KIND_GROUPS.find(([v]) => v === m.kind); return { key: `k:${m.kind}`, label: k ? k[1] : cap1(m.kind) }; }
   if (ML.by === "family") { const f = modelFamily(m); return { key: `f:${f}`, label: f }; }
   if (ML.by === "folder") return { key: `d:${m.dir}`, label: m.dir === "." ? "(top of the models folder)" : m.dir };
+  if (ML.by === "pc") {
+    // which PC has the file: this machine only, this machine and a node, or only a node (it runs there)
+    const on = m.on || ["local"], others = on.filter((n) => n !== "local");
+    if (!others.length) return { key: "p:0", label: "This machine only" };
+    return on.includes("local") ? { key: `p:1:${others.join(",")}`, label: `This machine and ${others.join(", ")}` }
+      : { key: `p:2:${others.join(",")}`, label: `Only on ${others.join(", ")}` };
+  }
   const g = myGroupOf(m);
   return g ? { key: `g:${g.name}`, label: g.name } : { key: "g:", label: "Ungrouped" };
 }
 function libraryGroupOrder(a, b) {
   if (ML.by === "kind") return KIND_GROUPS.findIndex(([v]) => `k:${v}` === a.key) - KIND_GROUPS.findIndex(([v]) => `k:${v}` === b.key);
+  if (ML.by === "pc") return a.key.localeCompare(b.key);
   if (ML.by === "mine") {
     const i = (g) => (g.key === "g:" ? 1e6 : ML.groups.findIndex((x) => `g:${x.name}` === g.key));
     return i(a) - i(b);
@@ -4042,12 +4132,12 @@ function modelMenu(btnEl, m) {
   popMenu(btnEl, [
     { label: "Rename…", icon: "pencil", run: () => renameModel(m) },
     { label: "Move to group…", icon: "layers", run: () => newGroupBox(m) },
-    m.listed_only ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
+    m.listed_only || m.remote ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
     m.listed_only ? null : ML.listed.has(m.id)
       ? { label: "Hide the base model from apps", icon: "x", run: () => setListed(m, false) }
       : { label: "Show the base model to apps", icon: "plug", run: () => setListed(m, true) },
     g ? { label: `Take out of ${g.name}`, icon: "x", run: () => saveGroups(ML.groups.map((x) => ({ name: x.name, models: x.models.filter((id) => id !== m.id) }))) } : null,
-    { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
+    m.remote ? null : { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
   ]);
 }
 
@@ -4105,17 +4195,17 @@ async function helpersBox(m) {
 function renderLibrary() {
   const lib = S.library;
   if (!lib) return;
-  $("#mSub").textContent = `Every model in ${lib.models_dir}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
+  $("#mSub").textContent = `Every model in ${lib.models_dir}${(lib.machines || []).length ? ` and on ${lib.machines.join(", ")} (GPU nodes)` : ""}. GGUFs get a ready-made prefab command; audio and image models are listed so you can see what you have. Apps only see the profiles you make (by their names); ⋯ → Show the base model to apps lists a model as it is.`;
   const q = $("#mSearch").value.trim().toLowerCase();
   const media = lib.media || [];
   const all = [...lib.models, ...media];
-  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
+  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${(m.on || []).join(" ")} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
   const audio = media.filter((m) => m.kind === "audio").length, image = media.length - audio;
   $("#mCount").textContent = [`${lib.models.length} model${lib.models.length === 1 ? "" : "s"}`, audio ? `${audio} audio` : null, image ? `${image} image` : null].filter(Boolean).join(" · ");
 
   // grouping controls
   const by = h("select", { title: "Group the list", "aria-label": "Group by" }, [["kind", "Group: kind"], ["family", "Group: name (Qwen, Gemma…)"], ["folder", "Group: folder"],
-    ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
+    ["pc", "Group: PC"], ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
   by.value = ML.by;
   by.addEventListener("change", () => { ML.by = by.value; mlSave(); renderLibrary(); });
   const keys = () => [...new Set(rows.map((m) => libraryGroupOf(m).key))];
@@ -4161,6 +4251,7 @@ function renderLibrary() {
       m.mmproj.length ? h("span", { class: "chip", title: `Vision projector (the first is used):\n${m.mmproj.join("\n")}` }, m.mmproj.length > 1 ? `mmproj ×${m.mmproj.length}` : "mmproj") : null,
       (m.mtp_head || []).length ? h("span", { class: "chip", title: `MTP head (the first is used):\n${m.mtp_head.join("\n")}` }, m.mtp_head.length > 1 ? `MTP head ×${m.mtp_head.length}` : "MTP head") : null,
       m.format && m.format !== "gguf" ? h("span", { class: "chip" }, m.format) : null,
+      machinePills(m),
       ML.listed && ML.listed.has(m.id) ? h("span", { class: "pill ok", title: "Apps see this base model in the model list and can call it. ⋯ → Hide the base model from apps." }, "shown to apps") : null,
       m.decision ? h("span", { class: "chip", title: "A llama.cpp decision model: apps ask it at POST /v1/systemone" }, `decision: ${m.decision}`) : null) },
     { key: "profiles", label: "Profiles", num: true, cell: (m) => (m.profiles
@@ -4176,11 +4267,20 @@ function renderLibrary() {
   ], rows, librarySort, empty, { ...groupOpts, subRows: (m) => (ML.files.has(m.path) ? modelFileRows(m) : []) });
 }
 
+/** Which PC has a model's file, once a GPU node (argos-node) is connected: "on pc2" for a model whose file is only
+ * on that PC (it runs there), "also on pc2" for one this machine has too. Nothing without nodes. */
+function machinePills(m) {
+  const on = m.on || [];
+  if (m.remote) return h("span", { class: "pill accent", title: `The file is only on ${on.join(" and ")}, not on this machine. Its profiles run there; this machine is never used for it.` }, `on ${on.join(", ")}`);
+  const others = on.filter((n) => n !== "local");
+  return others.length ? h("span", { class: "chip", title: `${others.join(" and ")} ${others.length > 1 ? "have" : "has"} this file too, so its profiles can run there. Pick where in the profile's Runs on.` }, `also on ${others.join(", ")}`) : null;
+}
+
 /** What happens to an audio or image model: the runner that serves it, or why none does. llama-server runs
- * neither, so these have no profile; a runner (Servers -> Others) is what serves them. */
+ * neither, so these have no profile; a runner (Engines -> Others) is what serves them. */
 function mediaStatus(m) {
   const st = m.runner_status;
-  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Servers → Others serves them." }, "listed only");
+  if (!st) return h("span", { class: "muted mono-sm", title: "llama-server does not run audio or image models. A runner on Engines → Others serves them." }, "listed only");
   if (st.state === "served") return h("span", { class: "pill ok", title: st.why }, `served by ${st.label}`);
   const go = () => { show("servers"); const t = document.querySelector(`[data-tabs="servers"] [data-pane="local"]`); if (t) t.click(); };
   if (st.state === "own_model") return h("span", { class: "muted mono-sm", title: st.why }, `${st.label} uses its own model`);
@@ -4693,7 +4793,7 @@ async function loadRequests() {
   ], res.stats, { key: null, asc: false }, url ? "No requests in this range." : "No request history yet.");
   renderTable($("#rTable"), [
     { key: "ts", label: "When", cell: (r) => h("span", { class: "muted", title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)) },
-    { key: "model", label: "Model", cell: (r) => r.model || DASH },
+    { key: "model", label: "Model", cell: (r) => (r.model ? h("span", { title: r.model }, mname(r.model)) : DASH) },
     { key: "tokens_per_second", label: "Gen t/s", num: true, cell: (r) => num(r.tokens_per_second, 1) },
     { key: "prompt_per_second", label: "Prompt t/s", num: true, cell: (r) => prefillCell(r.prompt_per_second, r.prefill_high_tps, r.prefill_low_tps) },
     { label: "In / out", num: true, cell: (r) => `${num(r.input_tokens, 0)} / ${num(r.output_tokens, 0)}` },
@@ -6537,7 +6637,7 @@ const svAuto = (i) => SV_COLORS[1 + (i % (SV_COLORS.length - 1))][0];
 const blankServer = () => ({ id: null, name: "", kind: "ssh", host: "", port: 22, gpu: "auto", env_kind: "none", env_value: "", llama_server: "",
   model_dirs: [], download_dir: "", color: "", status: "unknown", engines: {}, has_key: false, is_default: false });
 
-// ── Servers → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
+// ── Engines → Others: whisper, Kokoro, sd-server and custom runners, here or elsewhere ──
 const LC = { data: null, polling: {}, open: new Set(), catalog: {}, pick: {} };
 /** The models a runner can download: a dropdown of every choice (grouped) and a Download button. */
 function catalogRow(r) {
@@ -7017,6 +7117,8 @@ document.addEventListener("DOMContentLoaded", () => {
 const ND = { data: null, timer: null };
 
 async function loadNodes() {
+  try { ND.mode = await api("GET", "/api/cluster/mode"); } catch (e) { ND.mode = null; }
+  try { ND.files = Object.fromEntries((await api("GET", "/api/nodes/files")).nodes.map((n) => [n.name, n.files])); } catch (e) { ND.files = {}; }
   try {
     ND.data = await api("GET", "/api/nodes");
     const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
@@ -7025,53 +7127,187 @@ async function loadNodes() {
   } catch (e) { fail(e); }
   clearTimeout(ND.timer);
   // keep it live while the tab is open
-  if (S.view === "servers" && $(".tabs[data-tabs=servers] button.on")?.dataset.pane === "nodes") ND.timer = setTimeout(loadNodes, 5000);
+  if (S.view === "cluster") ND.timer = setTimeout(loadNodes, 5000);
 }
 
 const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
 
-function ndMachine(title, sub, cards, extra) {
+function ndMachine(title, sub, cards, extra, more) {
   return h("div", { class: "card" },
     h("div", { class: "sv-head" }, h("span", { class: "sv-title" }, title), sub, h("span", { class: "spacer" }), extra),
+    more,
     cards.length ? cardBars(cards, ndShare) : h("p", { class: "hint" }, "No GPU cards reported."));
 }
 
+const upFor = (s) => (s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 60)} min`);
+
+/** What a node reports about itself beyond its VRAM: CPU, memory, disk, each card's heat and power, its model files. */
+function ndDetails(n) {
+  const sys = n.system, chips = [];
+  if (sys) {
+    if (sys.cores) chips.push(h("span", { class: "chip", title: "CPU use since the last heartbeat, and the 1-minute load" }, `CPU ${num(sys.cpu_percent, 0)}% of ${sys.cores} cores · load ${num(sys.load1, 1)}`));
+    if (sys.ram_total_gib) chips.push(h("span", { class: `chip${sys.ram_used_gib / sys.ram_total_gib > 0.9 ? " warn" : ""}` }, `RAM ${num(sys.ram_used_gib, 1)} of ${num(sys.ram_total_gib, 0)} GiB`));
+    if (sys.disk_total_gib) chips.push(h("span", { class: `chip${sys.disk_free_gib / sys.disk_total_gib < 0.1 ? " warn" : ""}`, title: "the disk of its models folder" }, `disk ${num(sys.disk_free_gib, 0)} GiB free of ${num(sys.disk_total_gib, 0)}`));
+    if (sys.uptime_s) chips.push(h("span", { class: "chip" }, `up ${upFor(sys.uptime_s)}`));
+  }
+  if (n.rpc) chips.push(h("span", { class: "chip ok", title: "ggml-rpc-server found: this PC can hold layers of a model split across PCs" }, "lends GPUs over RPC"));
+  for (const g of n.gpus || []) {
+    const bits = [g.temp_c ? `${num(g.temp_c, 0)}°C` : null, g.power_w ? `${num(g.power_w, 0)} W` : null, g.busy_pct != null && (g.temp_c || g.power_w) ? `${num(g.busy_pct || 0, 0)}% busy` : null].filter(Boolean);
+    if (bits.length) chips.push(h("span", { class: `chip${g.temp_c >= 90 ? " warn" : ""}`, title: g.name || "" }, `GPU ${g.id}: ${bits.join(" · ")}`));
+  }
+  const files = (ND.files || {})[n.name] || [];
+  const total = files.reduce((a, f) => a + (f.bytes || 0), 0);
+  const list = files.length ? h("details", { class: "nd-files" }, h("summary", {}, `${files.length} model file${files.length === 1 ? "" : "s"} · ${size(total)}`),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("tbody", {}, files.map((f) => h("tr", {}, h("td", { class: "mono-sm" }, f.path), h("td", { class: "num" }, size(f.bytes)))))))) : null;
+  if (!chips.length && !list) return n.online && !sys ? h("p", { class: "hint" }, "This argos-node is older: update it to see its CPU, memory, disk and GPU heat here.") : null;
+  return h("div", { class: "stack", style: "gap:8px;margin:6px 0 10px" }, chips.length ? h("div", { class: "chips" }, chips) : null, list);
+}
+
 /** The choices for one model: follow the config, or a list of machines in order. */
+/** What a profile with no pick of its own follows: the default set on this page, else the config. */
+const ndDefault = (m) => {
+  const def = (ND.data && ND.data.default_pick) || [];
+  return def.length ? `Cluster default (${def.map(machineName).join(" → ")})` : `Follow config (${(m.configured || ["local"]).map(machineName).join(" → ")})`;
+};
+
 function ndChoices(m, names) {
-  const opts = [{ v: "", l: `Follow config (${m.configured.join(" → ")})` }, { v: "local", l: "This machine only" }];
+  const opts = [{ v: "", l: ndDefault(m) }];
+  if (names.length) opts.push({ v: "auto", l: "Any PC: Argos picks the best one" });
+  opts.push({ v: "local", l: "This machine only" });
   for (const n of names) {
     opts.push({ v: `${n},local`, l: `${n} first, else this machine` });
     opts.push({ v: `local,${n}`, l: `This machine first, else ${n}` });
     opts.push({ v: n, l: `Only ${n}` });
   }
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
+  const withFile = names.filter((n) => (m.file_on || []).includes(n));
+  if (withFile.length) opts.push({ v: `spread:local,${withFile.join(",")}`, l: `All at once: this machine and ${withFile.join(" and ")}` });
+  const rpc = ((ND.data && ND.data.nodes) || []).filter((n) => n.online && !n.disabled && n.rpc).map((n) => n.name);
+  if (m.file && rpc.length) {
+    for (const n of rpc) opts.push({ v: `split:local,${n}`, l: `Split across PCs: this machine + ${n}` });
+    if (rpc.length > 1) opts.push({ v: `split:local,${rpc.join(",")}`, l: `Split across PCs: this machine + ${rpc.join(" + ")}` });
+  }
   return opts;
 }
 
 function ndModelRow(m, names) {
-  const cur = (m.pick || []).join(",");
+  const cur = runPrefix(m) + (m.pick || []).join(",");
   const sel = h("select", { "aria-label": `Where ${m.id} runs` });
   const opts = ndChoices(m, names);
-  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: (m.pick || []).join(" → ") });
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: runLabel({ ...m, pick: m.pick || [] }) });
   opts.forEach((o) => sel.append(h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.addEventListener("change", async () => {
     try {
-      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: sel.value ? sel.value.split(",") : [] });
-      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.join(" → ") : "follows the config"}. ${r.note}.`, "ok");
+      const spread = sel.value.startsWith("spread:"), split = sel.value.startsWith("split:"), v = sel.value.replace(/^(spread|split):/, "");
+      const r = await api("PUT", `/api/nodes/models/${encodeURIComponent(m.id)}`, { machines: v ? v.split(",") : [], spread, split });
+      toast(`${m.id}: ${r.pick && r.pick.length ? r.pick.map(machineName).join(spread ? " and " : split ? " + " : " → ") + (spread ? " at once" : split ? ", split across them" : "") : "follows the default"}. ${r.note}.`, "ok");
       loadNodes();
     } catch (e) { fail(e); }
   });
-  const where = m.machine ? h("span", { class: "pill ok" }, m.machine === "local" ? "this machine" : m.machine)
+  const where = m.machine ? h("span", { class: "pill ok", title: m.split ? "one copy, its layers on each of these PCs (RPC)" : "" }, m.machine.split(" + ").map(machineName).join(" + "))
     : h("span", { class: "muted" }, m.state);
-  const files = m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
-  return h("tr", {}, h("td", {}, m.id), h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where));
+  const files = m.split ? h("span", { class: "muted", title: "the other PCs get the weights over the network" }, "here (sent over RPC)") : m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
+  // a saved profile is its own Argos model, <model>--<profile>: show the profile's name over its model
+  const [base, label] = m.id.includes("--") ? [m.id.slice(0, m.id.indexOf("--")), m.id.slice(m.id.indexOf("--") + 2)] : [m.id, ""];
+  const name = label ? h("td", { title: m.id }, h("span", { class: "strong" }, label), h("div", { class: "muted mono-sm" }, base))
+    : h("td", { title: m.id }, base, h("div", { class: "muted mono-sm" }, "the model's own command"));
+  return h("tr", {}, name, h("td", {}, m.size_gib ? gib(m.size_gib) : DASH), h("td", {}, files), h("td", {}, sel), h("td", {}, where), h("td", {}, ndSpeeds(m)));
+}
+
+/** The profile's measured writing speed on each PC it answered on: what "Any PC" goes by. */
+function ndSpeeds(m) {
+  const sp = Object.entries(m.speeds || {}).sort((a, b) => b[1] - a[1]);
+  if (!sp.length) return h("span", { class: "muted", title: "Learned from real answers of 16 tokens or more" }, "not measured yet");
+  return h("span", { class: "row", style: "gap:4px;flex-wrap:wrap" }, sp.map(([pc, v], i) =>
+    h("span", { class: `chip${i === 0 && sp.length > 1 ? " ok" : ""}`, title: "tokens a second, a running average of its answers there" }, `${machineName(pc)} ${num(v, 1)} t/s`)));
+}
+
+/** Where profiles with no pick of their own run: this machine (the config), or Any PC for the whole cluster. */
+function ndDefaultCard(d, names) {
+  const sel = h("select", { id: "ndDefault", "aria-label": "Where profiles with no pick run" });
+  const opts = [{ v: "", l: `Follow config (${(d.config_default && d.config_default.length ? d.config_default : ["local"]).map(machineName).join(" → ")})` },
+    { v: "auto", l: "Any PC: Argos picks the best one" }, { v: "local", l: "This machine only" }];
+  if (names.length) opts.push({ v: "local,*", l: "This machine first, then any node" });
+  const cur = (d.default_pick || []).join(",");
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: d.default_pick.map(machineName).join(" → ") });
+  opts.forEach((o) => sel.append(h("option", { value: o.v }, o.l)));
+  sel.value = cur;
+  sel.addEventListener("change", async () => {
+    try {
+      const r = await api("PUT", "/api/nodes/default", { machines: sel.value ? sel.value.split(",") : [] });
+      toast(`Profiles with no pick run on ${r.default_pick.length ? r.default_pick.map(machineName).join(" → ") : "what the config says"}. It applies on their next load.`, "ok");
+      loadNodes();
+    } catch (e) { fail(e); }
+  });
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Default for profiles"), h("span", { class: "spacer" }), h("label", { class: "row", style: "gap:8px" }, h("span", {}, "Profiles with no pick run on"), sel)),
+    h("p", { class: "hint" }, "Any PC: each time a profile loads, Argos looks at every PC with its file and room for it, and picks the one where it writes "
+      + "fastest (measured from its real answers), sharing that speed with the requests already running there. Speeds within 10% count as a tie: "
+      + "then the PC running fewer models wins, then the one with the most free VRAM. A PC it never ran on counts as average, so it gets tried. "
+      + "A loaded model stays where it is until it unloads."));
+}
+
+/** How the other PCs are used: one pool (argos-node, Argos picks the PC) or peers (each PC its own Argos, picked by
+ * name as <pc>/<model>). One is on at a time: they would compete for the same GPUs. */
+function clusterModeCard() {
+  const m = ND.mode;
+  if (!m) return null;
+  const pick = async (mode) => {
+    if (mode === m.mode) return;
+    const why = mode === "peers"
+      ? "Switch to picking the PC by name? The GPU nodes are switched off (their models unload), and each peer PC's models are listed as <pc>/<model>."
+      : "Switch to one pool? Argos picks the PC for each profile again: the GPU nodes switched off for peers come back on, and the peers' models leave the list.";
+    if (!(await confirmBox(why, "Switch"))) return;
+    try {
+      const r = await api("PUT", "/api/cluster/mode", { mode });
+      toast(`${mode === "peers" ? "Peers: pick the PC by name" : "One pool: Argos picks the PC"}${r.nodes.length ? `. Switched ${mode === "peers" ? "off" : "on"}: ${r.nodes.join(", ")}` : ""}.`, r.problems.length ? "err" : "ok");
+      if (r.problems.length) toast(r.problems.join("; "), "err");
+      loadNodes();
+    } catch (e) { fail(e); }
+  };
+  const opt = (v, title, sub) => h("button", { type: "button", class: m.mode === v ? "on" : "", "aria-pressed": String(m.mode === v), onclick: () => pick(v) },
+    h("b", {}, title), h("div", { class: "muted mono-sm" }, sub));
+  const peers = m.mode === "peers" ? h("div", { class: "stack", style: "margin-top:12px" },
+    m.peers.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, ["PC", "Its Argos", "Models", ""].map((t) => h("th", {}, t)))),
+      h("tbody", {}, m.peers.map((p) => h("tr", {}, h("td", {}, h("span", { class: "strong" }, p.name)), h("td", { class: "mono-sm" }, p.url),
+        h("td", {}, p.model_count == null ? h("span", { class: "muted" }, "reading…") : `${p.model_count} as ${p.name}/…`),
+        h("td", { class: "actions" }, iconBtn("trash", `Remove ${p.name}`, async () => {
+          if (!(await confirmBox(`Remove ${p.name}? Its models leave the list; apps calling ${p.name}/… get an error.`, "Remove"))) return;
+          try { await api("DELETE", `/api/providers/${encodeURIComponent(p.name)}`); loadNodes(); } catch (e) { fail(e); }
+        }, "ghost"))))))) : h("p", { class: "hint" }, "No peer PCs yet. Add each PC that runs its own Argos."),
+    btn("Add a PC", addPeerBox, "sm primary", "plus")) : null;
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "How the other PCs are used")),
+    h("div", { class: "seg cluster-mode", role: "group", "aria-label": "Cluster mode" },
+      opt("pool", "One pool: Argos picks the PC", "Other PCs run argos-node. Profiles go to a PC with the file and room; apps see one name."),
+      opt("peers", "Peers: pick the PC by name", "Other PCs run their own Argos. Their models show here as pc2/model; apps pick the PC.")),
+    peers);
+}
+
+function addPeerBox() {
+  const name = h("input", { type: "text", placeholder: "codebox", spellcheck: "false" });
+  const url = h("input", { type: "text", placeholder: "http://192.168.1.20:8080/v1", spellcheck: "false" });
+  const key = h("input", { type: "password", placeholder: "its API key, if it has keys on", autocomplete: "off" });
+  modal("Add a PC by name", h("div", { class: "stack" },
+    h("p", { class: "hint", style: "margin:0" }, "A PC that runs its own Argos. Every model it lists shows here as <name>/<model>, and requests for those go to it."),
+    h("label", { class: "field" }, h("span", {}, "Name (starts its models' names)"), name),
+    h("label", { class: "field" }, h("span", {}, "Its Argos, ending in /v1"), url),
+    h("label", { class: "field" }, h("span", {}, "API key"), key)), [
+    { label: "Cancel", run: (c) => c() },
+    { label: "Add", cls: "primary", icon: "plus", run: async (c) => {
+      try {
+        await api("POST", "/api/providers", { name: name.value.trim(), url: url.value.trim(), api_key: key.value, peer: true, all_models: true, label: "peer PC" });
+        c(); toast(`${name.value.trim()} added. Its models show up within a minute.`, "ok"); setTimeout(loadNodes, 1500);
+      } catch (e) { fail(e); }
+    } }]);
 }
 
 function renderNodes() {
   const d = ND.data;
   if (!d) return;
-  const out = [];
+  const out = [clusterModeCard()];
   if (!d.enabled) {
     out.push(h("div", { class: "card" }, h("h2", {}, "Nodes are off"),
       h("p", { class: "hint" }, "Set ARGOS_NODE_TOKEN in Argos's .env (any long random string) and restart Argos. "
@@ -7095,14 +7331,15 @@ function renderNodes() {
     }, n.disabled ? "sm primary" : "sm danger", "power");
     if (n.disabled) sub.unshift(h("span", { class: "pill bad" }, "switched off"));
     const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
-    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget)));
+    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget), ndDetails(n)));
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
+  if (d.enabled) out.push(ndDefaultCard(d, names));
   out.push(h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", {}, "Where each model runs"), h("span", { class: "spacer" }),
-      h("p", { class: "hint" }, `A model goes to the first machine in its list where it fits, never split across machines. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
-    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Model", "VRAM", "File on", "May run on", "Now"].map((t) => h("th", {}, t)))),
+    h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room (Any PC: the best one with room). Split across PCs runs one copy over several PCs' GPUs through llama.cpp RPC; the file only has to be here. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Profile", "VRAM", "File on", "May run on", "Now", "Speed"].map((t) => h("th", {}, t)))),
       h("tbody", {}, d.models.map((m) => ndModelRow(m, names)))))));
   fill($("#ndList"), out);
 }
@@ -7203,7 +7440,7 @@ function clMachineRow(m) {
     if (!m.blocked && !(await confirmBox(`Refuse every model request from ${m.name || m.addr}? Other machines keep working.`, "Block"))) return;
     try { await api("PUT", `/api/callers/${encodeURIComponent(m.addr)}`, { blocked: !m.blocked }); loadCallers(); } catch (e) { fail(e); }
   }, m.blocked ? "sm primary" : "sm danger");
-  const models = m.models.slice(0, 4).map((x) => `${x.model} (${x.requests})`).join(", ") + (m.models.length > 4 ? ` +${m.models.length - 4}` : "");
+  const models = m.models.slice(0, 4).map((x) => `${mname(x.model)} (${x.requests})`).join(", ") + (m.models.length > 4 ? ` +${m.models.length - 4}` : "");
   const show = btn("Requests", () => { CL.addr = m.addr; $(".tabs[data-tabs=callers] button[data-pane=requests]").click(); }, "sm ghost");
   return h("tr", {},
     h("td", {}, h("div", {}, m.addr, m.host ? h("span", { class: "muted" }, ` · ${m.host}`) : null), m.blocked ? h("span", { class: "pill bad" }, "blocked") : null),
@@ -7238,7 +7475,7 @@ function renderCallers() {
       h("tbody", {}, rows.map((r) => h("tr", {},
         h("td", { title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)),
         h("td", {}, clWho(r.addr, r.name, "")),
-        h("td", {}, r.model || DASH),
+        h("td", { title: r.model || "" }, r.model ? mname(r.model) : DASH),
         h("td", { title: r.agent || "" }, `${r.method} ${r.path}`),
         h("td", {}, [r.key_name && `key ${r.key_name}`, r.app].filter(Boolean).join(" · ") || DASH),
         h("td", {}, clStatus(r)))))))
@@ -7874,10 +8111,10 @@ function cardBars(cards, usage, real = {}) {
             + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
           `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`)),
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
-        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${p.id}: ${num(p.gib)} GiB` })),
+        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
           title: `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
-      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}` }, `${p.id} ${num(p.gib)}`)),
+      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}`, title: p.id }, `${mname(p.id)} ${num(p.gib)}`)),
         other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
         other ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
@@ -8029,7 +8266,7 @@ function requestsCard(rows, inFlight, opts = {}) {
   // notices only when it starts to send the answer)
   const goneFor = (model, s) => (opts.gone || []).filter((g) => g.model === model && Date.parse(g.at) >= Date.parse(s.started) - 2000).slice(-1)[0];
   const orphanRows = orphans.map(({ model, s }) => { const g = goneFor(model, s); return h("tr", { class: "req-running" },
-    h("td", { class: "muted" }, "now"), h("td", { class: "strong" }, model), h("td", {}, DASH),
+    h("td", { class: "muted" }, "now"), h("td", { class: "strong", title: model }, mname(model)), h("td", {}, DASH),
     g ? h("td", { title: `${g.src} hung up ${ago(Date.parse(g.at) / 1000)} while this slot was ${s.phase === "prefill" ? "reading its prompt" : "answering"}. llama-server only notices once it starts sending the answer, so the slot keeps working for nobody until then. Its client probably timed out: raise its request timeout.` },
       h("span", { class: "pill bad" }, "client gone"), h("div", { class: "muted mono-sm" }, g.src))
       : h("td", { class: "muted", title: "Argos is not serving a request for this slot: a client sent it straight to the llama-server port, bypassing Argos" }, "not through Argos"),
@@ -8073,7 +8310,7 @@ function requestsCard(rows, inFlight, opts = {}) {
     REQ_SHOW.map(([v, l]) => h("option", { value: String(v), selected: v === reqShow() }, l)));
   const card = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Requests"),
     running.length ? h("span", { class: "row", style: "gap:6px;margin-left:10px" },
-      running.map(([m, n]) => h("span", { class: "pill warn", title: "requests the GPU is working on now" }, `${m} · ${n} running`))) : null,
+      running.map(([m, n]) => h("span", { class: "pill warn", title: `${m}\nrequests the GPU is working on now` }, `${mname(m)} · ${n} running`))) : null,
     h("span", { class: "spacer" }), h("span", { class: "hint" }, opts.hint || "newest first · live from the engine"),
     h("label", { class: "row", style: "gap:6px;margin-left:10px" }, h("span", { class: "hint", style: "margin:0" }, "Show"), show)), table);
   show.onchange = () => {
@@ -8109,7 +8346,7 @@ function sharingCard(models, plan) {
   h("div", { class: "table-wrap" }, simpleTable(["Model", "Alone", "Beside", "Speed beside it", "Seen", ""], rows.map(({ m, sd }) => [
     h("span", { class: "strong" }, m.id), m.solo_tps ? `${num(m.solo_tps, 1)} t/s` : DASH, sd.beside,
     `${m.solo_tps ? `${num(m.solo_tps * sd.ratio, 1)} t/s · ` : ""}${pct(sd.ratio)} (−${num((1 - sd.ratio) * 100, 0)}%)`, `${sd.samples}×`,
-    sd.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a request for ${sd.beside} waits while ${m.id} answers` : "turn the share guard on in Plan to hold it" }, guard ? `holds ${sd.beside}` : "would hold") : DASH]))));
+    sd.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a request for ${mname(sd.beside)} waits while ${mname(m.id)} answers` : "turn the share guard on in Plan to hold it" }, guard ? `holds ${mname(sd.beside)}` : "would hold") : DASH]))));
 }
 /** The CPU, once a model runs on it (CPU only, or fallen back from the GPUs): how busy it is, the RAM the models
  *  take beside everything else, and what each of them is doing. The readings are the whole machine's. */
@@ -8141,7 +8378,7 @@ function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}) {
     total ? [h("div", { class: "head", style: "margin-top:8px" }, h("span", { class: "muted" }, "RAM"),
       h("span", {}, `${num(used, 1)} / ${num(total, 0)} GiB`, cpu.swap_used_mb ? h("small", { class: "muted", title: "swap in use: the machine is short of RAM, and a model in swap is very slow" }, ` · swap ${num(gibOf(cpu.swap_used_mb), 1)}`) : null)),
       h("div", { class: "vbar", title: `${num(Math.max(total - used, 0), 1)} GiB free` },
-        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / total) * 100)}%; background:${segColor(p.id)}`, title: `${p.id}: about ${num(p.gib)} GiB` })),
+        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / total) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: about ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / total) * 100)}%; background:repeating-linear-gradient(45deg, var(--muted, #888) 0 4px, transparent 4px 8px)`, title: `everything else: ${num(other, 1)} GiB` }) : null)] : null,
     h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", { class: "dense" },
       h("thead", {}, h("tr", {}, ["Model", "RAM (its own)", "CPU (its own)", "Planned", "Now"].map((x, i) => h("th", { class: i && i < 4 ? "num" : "" }, x)))),
@@ -8251,10 +8488,10 @@ function renderLive() {
   const rows = P.models.slice().sort((a, b) => (a.state === "stopped") - (b.state === "stopped") || a.id.localeCompare(b.id));
   const table = h("table");
   renderTable(table, [
-    { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), m.id)) },
+    { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
-      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Servers → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
+      return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
         : h("span", { class: "chip", title: "llama-server, on the default server" }, "llama.cpp"); } },
     { label: "GPU", cell: (m) => m.cards.length ? m.cards.join(", ") : DASH },
     { label: "Size", num: true, cell: (m) => m.size_known ? gib(m.size_gib) : h("span", { class: "pill warn", title: "no size: this model runs alone" }, "unknown") },
@@ -8265,15 +8502,15 @@ function renderLive() {
     { label: "", cell: (m) => h("div", { class: "chips" }, m.persistent && h("span", { class: "chip" }, "kept loaded"),
       m.one_at_a_time && h("span", { class: "chip", title: "one request at a time; the rest wait in Argos, in order" }, "one at a time"),
       m.answer_first && h("span", { class: "chip", title: "a long new prompt waits while another chat on this model is answering" }, "answer first"), m.protected && h("span", { class: "chip", title: `Used in the last ${span(P.protect_seconds)}: ${P.protect_waits === false ? "it is evicted last when another model needs room" : "it stays loaded, and a request for another model that needs its room waits (Go next sends it anyway)"}. Ends on its own once the model sits idle that long.` }, "recently used")) },
-    { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${m.id}` }, "⋯");
+    { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${mname(m.id)}` }, "⋯");
       b.addEventListener("click", () => liveMenu(b, m)); return h("td", { class: "actions" }, b); } },
   ], rows, { key: null }, "No models.");
   const swaps = P.swaps.length ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Loading")),
     h("div", { class: "table-wrap" }, simpleTable(["Model", "Evicting", "Waiting requests", "Elapsed"],
-      P.swaps.map((s) => [s.model, s.evict.length ? s.evict.join(", ") : DASH, s.waiters, `${num(s.elapsed_seconds, 0)}s`])))) : null;
+      P.swaps.map((s) => [mname(s.model), s.evict.length ? s.evict.map(mname).join(", ") : DASH, s.waiters, `${num(s.elapsed_seconds, 0)}s`])))) : null;
   const queue = P.queue.length ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Queue"),
     h("span", { class: "spacer" }), h("span", { class: "hint" }, "waiting for room, or for a busy model to finish")),
-    h("div", { class: "table-wrap" }, simpleTable(["#", "Model", "Waited"], P.queue.map((q) => [q.position, q.model, `${num(q.waited_seconds, 0)}s`])))) : null;
+    h("div", { class: "table-wrap" }, simpleTable(["#", "Model", "Waited"], P.queue.map((q) => [q.position, mname(q.model), `${num(q.waited_seconds, 0)}s`])))) : null;
   // what the scheduler decided, newest first: each load says which models it pushed out and why
   const feed = (L.activity || []).filter((a) => !/^applied the scheduling plan/.test(a.message)).slice(0, 12);
   const activity = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "What the scheduler did"),
@@ -8434,7 +8671,7 @@ async function startMeasure(row) {
   const note = h("p", { class: "hint", style: "margin:10px 0 0" },
     "Launches this command here, waits for it to load, and reads the GPU memory and llama.cpp's own buffer sizes. Other models loading at the same time add noise.");
   let stopped = false;
-  const close = modal(`Measuring ${row.id}`, h("div", {}, msg, bar, note), [
+  const close = modal(`Measuring ${mname(row.id)}`, h("div", {}, msg, bar, note), [
     { label: "Cancel measurement", cls: "danger", run: async () => { try { await api("POST", `/api/schedule/measure/${job.job_id}/cancel`); } catch (e) { fail(e); } } },
     { label: "Close", run: (c) => c() },
   ], () => { stopped = true; });
@@ -8553,17 +8790,17 @@ function liveMenu(anchor, m) {
     ? `reading a prompt${sl.total ? ` ${pct(sl.progress)} of ${num(sl.total, 0)}` : ""}` : `generating${sl.generated ? `, ${num(sl.generated, 0)} out at ${num(sl.gen_tokens_per_second || 0, 1)} t/s` : ""}`}`, icon: "activity", run: () => {} }));
   popMenu(anchor, [
     ...slotRows,
-    loaded ? { label: "Unload model", icon: "square", run: () => act("unload", undefined, `Unloaded ${m.id}.`) }
-      : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${m.id}…`) },
-    m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${m.id} can be unloaded again.`) }
-      : { label: "Keep loaded: on (never unload it for others)", icon: "check", run: () => act("keep", { on: true }, `${m.id} stays loaded.`) },
-    m.one_at_a_time ? { label: "One at a time: off (requests go in together)", icon: "x", run: () => act("one_at_a_time", { on: false }, `${m.id}: requests go in together again.`) }
-      : { label: "One at a time: on (the rest wait, in order)", icon: "check", run: () => act("one_at_a_time", { on: true }, `${m.id}: one request at a time now.`) },
-    m.answer_first ? { label: "Answer first: off (every request goes straight in)", icon: "x", run: () => act("answer_first", { on: false }, `${m.id}: every request goes straight in.`) }
-      : { label: "Answer first: on (a long prompt waits while another chat answers)", icon: "check", run: () => act("answer_first", { on: true }, `${m.id}: a long new prompt now waits while another chat is answering.`) },
+    loaded ? { label: "Unload model", icon: "square", run: () => act("unload", undefined, `Unloaded ${mname(m.id)}.`) }
+      : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${mname(m.id)}…`) },
+    m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${mname(m.id)} can be unloaded again.`) }
+      : { label: "Keep loaded: on (never unload it for others)", icon: "check", run: () => act("keep", { on: true }, `${mname(m.id)} stays loaded.`) },
+    m.one_at_a_time ? { label: "One at a time: off (requests go in together)", icon: "x", run: () => act("one_at_a_time", { on: false }, `${mname(m.id)}: requests go in together again.`) }
+      : { label: "One at a time: on (the rest wait, in order)", icon: "check", run: () => act("one_at_a_time", { on: true }, `${mname(m.id)}: one request at a time now.`) },
+    m.answer_first ? { label: "Answer first: off (every request goes straight in)", icon: "x", run: () => act("answer_first", { on: false }, `${mname(m.id)}: every request goes straight in.`) }
+      : { label: "Answer first: on (a long prompt waits while another chat answers)", icon: "check", run: () => act("answer_first", { on: true }, `${mname(m.id)}: a long new prompt now waits while another chat is answering.`) },
     { label: pgMine.has(m.id) ? "Open in Playground" : "Add to Playground", icon: "play", run: async () => {
       rememberMine(m.id);
-      if (!loaded) await act("load", undefined, `Loading ${m.id} for the Playground…`);
+      if (!loaded) await act("load", undefined, `Loading ${mname(m.id)} for the Playground…`);
       S.sel = `engine:${m.id}`;
       show("playground");
       await refreshLaunches();
@@ -9253,7 +9490,6 @@ function initTabs() {
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
     else if (bar.dataset.tabs === "servers" && b.dataset.pane === "local") loadLocal();
-    else if (bar.dataset.tabs === "servers" && b.dataset.pane === "nodes") loadNodes();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "defaults") loadServed();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "moe") loadMoe();
     else if (bar.dataset.tabs === "profiles" && b.dataset.pane === "temps") loadTemps();

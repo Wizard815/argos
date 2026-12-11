@@ -33,7 +33,8 @@
     <button class="nav-item" data-view="logs"><i data-icon="activity"></i>Usage<span class="meta" id="navLogs"></span></button>
     <button class="nav-item" data-view="assistant"><i data-icon="message"></i>Assistant<span class="meta" id="navAssistant"></span></button>
     <div class="nav-sep"></div>
-    <button class="nav-item" data-view="servers"><i data-icon="server"></i>Servers<span class="meta" id="navServers"></span></button>
+    <button class="nav-item" data-view="servers"><i data-icon="server"></i>Engines<span class="meta" id="navServers"></span></button>
+    <button class="nav-item" data-view="cluster"><i data-icon="layers"></i>Cluster<span class="meta" id="navNodes"></span></button>
     <button class="nav-item" data-view="callers"><i data-icon="users"></i>Callers<span class="meta" id="navCallers"></span></button>
     <button class="nav-item" data-view="env"><i data-icon="braces"></i>Flags</button>
     <button class="nav-item" data-view="integrations"><i data-icon="plug"></i>Odysseus<span class="meta" id="navIntegrations"></span></button>
@@ -84,6 +85,7 @@
             <label class="field"><span>Model</span><input type="text" id="bBase" placeholder="Search your models…" spellcheck="false"></label>
             <label class="field"><span>Preset</span><select id="bPreset" aria-label="Preset for this model"></select></label>
             <label class="field"><span>Preset name <span class="pill warn" id="bDirty" hidden>unsaved changes</span></span><input type="text" id="bName" placeholder="qwen3-8b · fast"></label>
+            <label class="field" id="bRunsField" hidden><span>Runs on</span><select id="bRuns" aria-label="Which PC runs this preset"></select></label>
           </div>
           <div class="row">
             <button class="btn primary" id="bSave"><i data-icon="save"></i>Save</button>
@@ -625,10 +627,10 @@
     <!-- SERVERS -->
     <section class="view" id="view-servers">
       <div class="view-head">
-        <div><h1>Servers</h1><p class="sub">Where models run. setup.sh adds its llama.cpp here: inside Argos (Mode 1), a container per model beside it (Mode 2) or your containers over SSH (Mode 3). The <b>Others</b> tab holds everything that is not llama.cpp, such as whisper, Kokoro and sd-server: installed inside Argos, in their own container, or a service already running.</p></div>
+        <div><h1>Engines</h1><p class="sub">What runs the models. setup.sh adds its llama.cpp here: inside Argos (Mode 1), a container per model beside it (Mode 2) or your containers over SSH (Mode 3). The <b>Others</b> tab holds everything that is not llama.cpp, such as whisper, Kokoro and sd-server: installed inside Argos, in their own container, or a service already running.</p></div>
       </div>
       <div class="tabs" data-tabs="servers">
-        <button data-pane="remote" class="on">Remote (SSH)</button><button data-pane="local">Others</button><button data-pane="nodes">GPU nodes<span class="meta" id="navNodes"></span></button>
+        <button data-pane="remote" class="on">Remote (SSH)</button><button data-pane="local">Others</button>
       </div>
       <div class="pane on" data-pane="remote">
         <div class="row" style="margin-bottom:10px"><span class="spacer"></span>
@@ -637,13 +639,20 @@
         <div id="svList"></div>
       </div>
       <div class="pane" data-pane="local"><div id="lcList"></div></div>
-      <div class="pane" data-pane="nodes"><div id="ndList"></div></div>
+    </section>
+
+    <!-- CLUSTER -->
+    <section class="view" id="view-cluster">
+      <div class="view-head">
+        <div><h1>Cluster</h1><p class="sub">The other PCs this Argos uses. Apps still talk only to this Argos: it either picks the PC for each profile (one pool) or lists each PC's models by its name (peers).</p></div>
+      </div>
+      <div id="ndList"></div>
     </section>
 
     <!-- CALLERS -->
     <section class="view" id="view-callers">
       <div class="view-head">
-        <div><h1>Callers</h1><p class="sub">Every machine that asks Argos for a model: who (address, API key, app), which model and when, answered or refused. Switch off model serving, single endpoints or single machines here; GPU nodes are switched off under Servers → GPU nodes.</p></div>
+        <div><h1>Callers</h1><p class="sub">Every machine that asks Argos for a model: who (address, API key, app), which model and when, answered or refused. Switch off model serving, single endpoints or single machines here; GPU nodes are switched off under Cluster.</p></div>
         <span class="spacer"></span>
         <label class="field"><span>Machines seen in</span><select id="clDays" aria-label="Machines seen in the last"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option></select></label>
         <button class="btn" id="clRefresh"><i data-icon="refresh"></i>Refresh</button>

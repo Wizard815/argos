@@ -170,7 +170,7 @@ func TestDocs_RealConfigExample_SectionKeys(t *testing.T) {
 		"metricsMaxInMemory", "captureBuffer", "ui", "performance", "startPort",
 		"disableKeepAlives", "sendLoadingState", "includeAliasesInList", "globalTTL", "unloadTimeout",
 		"globalConcurrencyLimit", "macros", "apiKeys", "tailcat", "upstream",
-		"profileStateFile", "profiles", "selectors", "models", "hooks", "routing",
+		"profileStateFile", "savedContextsFile", "profiles", "selectors", "models", "hooks", "routing",
 		"odysseus",
 	}
 

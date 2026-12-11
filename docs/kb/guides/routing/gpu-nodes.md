@@ -4,7 +4,7 @@ summary: Run argos-node on a second PC and the pool plans with its GPUs too, pla
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
 config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
-updated: 2026-12-03
+updated: 2026-12-10
 ---
 
 # GPU nodes
@@ -16,6 +16,22 @@ apps use; it decides where each model runs and forwards to it.
 Without nodes, a llama.cpp container on another PC (a Server over SSH) only
 changes where `llama-server` starts. The pool still plans with this
 machine's cards, so the other PC's VRAM is never counted.
+
+## Two ways to use another PC
+
+The Cluster page switches between them. One is on at a time: they would
+compete for the same GPUs.
+
+- **One pool** (this guide): the other PC runs argos-node. Argos picks the
+  PC for each profile, and apps see one name.
+- **Peers:** the other PC runs its own full Argos. Add it on the Cluster
+  page with a name, its `/v1` URL and its API key. Every model it lists
+  shows here as `<name>/<model>`, e.g. `codebox/fast`, and apps pick the
+  PC by picking the name. Switching to peers switches the GPU nodes off
+  (their models unload); switching back turns on only the ones it
+  switched off.
+  The peer's list is read every minute in the background. A peer that is
+  down keeps its last list, and calls to it fail with its error.
 
 ## How it works
 
@@ -72,7 +88,7 @@ routing:
           prefsFile: /app/config.d/nodes.json
 ```
 
-Or pick it per model on **Servers -> GPU nodes**. A pick there wins over the
+Or pick it per model on **Cluster**. A pick there wins over the
 config and is saved in `prefsFile`. It applies on the model's next load;
 unload it to move it now.
 
@@ -80,9 +96,129 @@ A setup with two 32 GB MI50s here and one 16 GB MI50 on `pc2`: keep the big
 models on `local`, and give the small and medium ones `["local", "pc2"]` so
 they spill over instead of unloading what is loaded here.
 
+## Models that are only on the other PC
+
+Models → Library lists the node's `.gguf` files too. A model whose file is
+only on the node is marked **on pc2**; one both PCs have is marked
+**also on pc2**. Offline and switched-off nodes add nothing.
+
+A model that is only on the node gets profiles like any other. It always
+runs on a node that has its file, even when its list says `local`: this
+machine has no file to open. If no connected node has it, the start fails
+with llama-server's "file not found".
+
+## Pick the PC in the profile
+
+The Builder shows **Runs on** under the preset name once a node is
+connected. It sets the same pick as Cluster, for that one
+profile. Only nodes that have the model's file are offered. Save the
+preset first; the pick applies on its next load.
+
+## Let Argos pick the PC (Any PC)
+
+Pick **Any PC: Argos picks the best one** in a profile's **Runs on**, or on
+the Cluster page for one profile. To make it the rule for every profile with
+no pick of its own, set **Default for profiles** on the Cluster page (saved
+in the prefs file as `"default": ["auto"]`; in a config list the word is
+`auto`).
+
+Each time the profile loads, Argos looks at every PC that has its file and
+room for it, and picks:
+
+1. the one where it writes fastest, measured from its real answers there
+   (16 tokens or more), divided by the requests that PC is already answering;
+2. within 10% of each other: the PC running fewer models;
+3. then the PC with the most free VRAM.
+
+A PC the profile never ran on counts as the middle of the others, so it gets
+tried. Speeds show in the Cluster table's **Speed** column. What goes wrong:
+speeds live in memory, so a restart learns them again; a loaded model stays
+where it is until it unloads, so a faster PC freeing up does not move it; and
+it never evicts a model on one PC while another PC has room.
+
+## Split one model across PCs (RPC)
+
+For a model too big for any one PC. Pick **Split across PCs: this machine +
+pc2** in Runs on (or on the Cluster page). llama-server runs on this machine
+and borrows the other PCs' GPUs through llama.cpp's RPC backend: one copy,
+its layers spread over every card, in proportion to free memory.
+
+What it needs:
+
+- llama.cpp built with `-DGGML_RPC=ON` on both ends: this machine's
+  llama-server, and `ggml-rpc-server` on each node (argos-node finds it on
+  the PATH or next to llama-server, or set `ARGOS_NODE_RPC_SERVER`). The
+  Cluster page shows **lends GPUs over RPC** on a node that has it.
+- The model file only on this machine. The node gets the weights over the
+  network on the first load and caches them (`ARGOS_NODE_RPC_CACHE=off` to
+  stop that).
+- `ARGOS_NODE_RPC_HOST` on the node: the address of the fast link (a direct
+  10G cable, say). ggml-rpc-server has **no login**: anything that reaches
+  that port can use the GPUs. argos-node only starts it while a split model
+  is loaded, and only on that address. Keep it off networks you don't trust.
+
+In Docker (`docker/node/compose.yaml`) set `RPC_LINK_IP` in the node's
+`.env` to the link's address on that PC: the server listens inside the
+container on a fixed port (`RPC_PORT`, default 50052), published on that
+address only, so each node lends to one split model at a time.
+
+What goes wrong: every token crosses the link, so it is slower than the same
+model on one PC (latency matters more than bandwidth); if a node goes away
+the model stops and loads again on the PCs that are left; a node without an
+RPC server is left out of the split. `ARGOS_NODE_RPC=off` stops a node
+lending its GPUs.
+
+### NVIDIA cards (P4, T400) next to the MI50s
+
+One argos-node drives one backend, so a PC's NVIDIA card gets a second
+node of its own. `docker/node/compose.cuda.yaml` is that node: copy
+`docker/node/.env.cuda.example` to `.env.cuda`, give it its own
+`ARGOS_NODE_NAME` (`pc1-p4`, `pc2-t400`), `NODE_PORT` (8090) and `RPC_PORT`
+(50053), and the card as nvidia-smi numbers it (`NVIDIA_GPU`). Then:
+
+```sh
+docker compose -f docker/node/compose.cuda.yaml --env-file docker/node/.env.cuda up -d --build
+```
+
+It builds llama.cpp itself (`docker/node/cuda.Dockerfile`, CUDA 12.8, RPC on,
+for the P4 and T400), because the official `server-cuda` image has no
+ggml-rpc-server. It needs the NVIDIA Container Toolkit on the host. The node
+reads its card with nvidia-smi, and argos-node copies the GPU pick into
+`CUDA_VISIBLE_DEVICES`. What goes wrong: CUDA 13 can't build for the P4
+(Pascal), so keep `CUDA_VERSION` at 12.x; a small card (the T400 has 4 GB)
+only takes a few layers, and a split runs at the speed of its slowest card.
+
+## A load that fails
+
+If a profile fails to load on one PC (out of memory, a crash at start), its
+waiting requests try the next PC in its list, or the next best one for Any
+PC, instead of getting the error. That PC is tried last for 5 minutes. When
+every PC fails, the requests get the error. A split model is not retried
+elsewhere.
+
+## Run one profile on several PCs at once
+
+Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos
+starts a copy on each PC that has the file, under the same name. Requests
+fill the first copy up to its `--parallel`, then go to the next one. A chat
+goes back to the copy that has its turns cached. If a node goes offline or
+is switched off, its copy is skipped and the other copies take the requests.
+
+Each copy holds its own VRAM, so use this for small models many apps call,
+like embeddings or a fast chat model. Turning it on or off reloads Argos's
+config; models whose settings did not change keep running. It is skipped
+for a model in multi_model mode, which already makes one copy per card.
+Saved with the other picks in `prefsFile` (`"spread"`).
+
+## What apps see
+
+Apps see the same model names whichever PC runs a model. The model
+list (`/v1/models`) never includes a model's launch command or env, so
+apps don't see file paths or flags. Argos's own pages still show them.
+
 ## Switch a node off
 
-**Servers -> GPU nodes -> Switch off** stops using a node without stopping
+**Cluster -> Switch off** stops using a node without stopping
 it. Models running there unload, and their next request runs on this
 machine (or another node in their list). The node keeps sending heartbeats
 and stays listed as "switched off". The switch is saved in `prefsFile`;
@@ -96,7 +232,7 @@ with `{"enabled": false}`.
   means Argos has none set. Argos's port must be reachable from that PC.
 - **It shows up but nothing runs there:** the model's list does not name
   it (the default is `local` only), or the node has no file with that
-  name. Servers -> GPU nodes shows "File on" for each model.
+  name. Cluster shows "File on" for each model.
 - **A model on the node fails to start:** Argos's log shows the node's
   answer, e.g. "model file x.gguf is not in /models on node pc2", or the
   node's `llama-server` output. `ARGOS_NODE_ADVERTISE` must be an address

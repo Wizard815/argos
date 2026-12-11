@@ -499,6 +499,62 @@ def with_names(models: list[dict], names: dict) -> list[dict]:
     return out
 
 
+def _node_key(path: str) -> str:
+    """How a node's file is matched to a model here: by file name, as the engine's nodes.FindFile does."""
+    return os.path.basename(path or "").lower()
+
+
+def with_node_files(models: list[dict], node_list: list[dict], models_dir: str) -> list[dict]:
+    """Add where each model's file is, from the GPU nodes (argos-node) the engine knows.
+
+    Every model gets ``on``: the machines that have its file, ``"local"`` first when it is here. A model whose file
+    is only on a node is added too, with ``remote`` set: it can get profiles like any other, and runs on a node that
+    has it (the engine leaves this machine out for it). Switched-off and offline nodes are skipped. Projectors and
+    the later shards of a split file are not models of their own, as in ``scan_models``.
+    """
+    out = [{**m, "on": ["local"]} for m in models]
+    here = {_node_key(m["path"]): m for m in out}
+    remote: dict[str, dict] = {}
+    for n in node_list or []:
+        name = str(n.get("name") or "")
+        if not name or not n.get("online") or n.get("disabled"):
+            continue
+        files = [f for f in n.get("files") or [] if isinstance(f, dict) and str(f.get("path") or "").lower().endswith(".gguf")]
+        sizes = {_node_key(f["path"]): int(f.get("bytes") or 0) for f in files}
+        for f in files:
+            rel = str(f["path"]).lstrip("/")
+            key = _node_key(rel)
+            if key in here:
+                if name not in here[key]["on"]:
+                    here[key]["on"].append(name)
+                continue
+            if is_mmproj(rel) or media_kind(rel):
+                continue
+            m = SHARD.search(rel)
+            if m and m.group(1) != "00001":
+                continue
+            if key in remote:
+                if name not in remote[key]["on"]:
+                    remote[key]["on"].append(name)
+                continue
+            size, shards = int(f.get("bytes") or 0), 1
+            if m:
+                total = int(m.group(2))
+                parts = [SHARD.sub(f"-{i:05d}-of-{m.group(2)}.gguf", key) for i in range(1, total + 1)]
+                size, shards = sum(sizes.get(p, 0) for p in parts), total
+                if not all(p in sizes for p in parts):
+                    shards = -total
+            path = os.path.join(models_dir, rel)
+            remote[key] = {
+                "id": swap_model_id(path), "name": display_name(path, re.sub(r"\.gguf$", "", os.path.basename(path), flags=re.IGNORECASE)),
+                "path": path, "dir": os.path.dirname(rel) or ".", "size": size, "shards": shards, "quant": quant_of(path),
+                "mmproj": [], "kind": kind_of(path, False), "decision": "", "mtp_head": [], "helpers_by_hand": [],
+                "helper_matches": {"mmproj": [], "mtp": []}, "helpers": [], "mtime": 0, "total_size": size,
+                "remote": True, "on": [name],
+            }
+    return sorted(out + list(remote.values()), key=lambda m: m["name"].lower())
+
+
 def library_with_profiles(models: list[dict], profiles: list[dict]) -> list[dict]:
     """Attach the saved-profile count to each scanned model (joined on the Argos ID)."""
     counts: dict[str, int] = {}
@@ -516,4 +572,4 @@ def model_id_for_command(command: str) -> str:
 
 
 __all__ = ["scan_models", "scan_media", "forget_scans", "media_kind", "prefab_command", "quant_of", "kind_of",
-           "library_with_profiles", "model_id_for_command"]
+           "library_with_profiles", "with_node_files", "model_id_for_command"]

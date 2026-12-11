@@ -1388,3 +1388,39 @@ func TestFIFO_ConcurrencyQueue_TakesTurnsBetweenApps(t *testing.T) {
 		t.Fatalf("running %v", s.running["a"])
 	}
 }
+
+// retryPlanner is a stubPlanner that has another machine for the model once.
+type retryPlanner struct {
+	stubPlanner
+	left int
+}
+
+func (r *retryPlanner) RetryElsewhere(string) bool {
+	if r.left > 0 {
+		r.left--
+		return true
+	}
+	return false
+}
+
+func TestFIFO_SwapDoneError_RetriesOnAnotherMachine(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateStopped
+	s := newFIFO(&retryPlanner{left: 1}, eff)
+
+	s.OnRequest(req("a"))
+	s.OnRequest(req("a"))
+	s.OnSwapDone(SwapDone{ModelID: "a", Err: errors.New("out of memory")})
+
+	if eff.errored("a") != 0 {
+		t.Fatalf("errored(a)=%d want 0: the planner had another machine", eff.errored("a"))
+	}
+	if eff.startsFor("a") != 2 {
+		t.Fatalf("startsFor(a)=%d want 2: one retry load", eff.startsFor("a"))
+	}
+
+	s.OnSwapDone(SwapDone{ModelID: "a", Err: errors.New("out of memory")})
+	if eff.errored("a") != 2 {
+		t.Errorf("errored(a)=%d want 2: no machine left", eff.errored("a"))
+	}
+}

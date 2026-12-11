@@ -79,6 +79,9 @@ type affinityState struct {
 	tick    uint64
 	// busySlots lists a model's slots the log shows working (router.Prefills)
 	busySlots func(model string) []router.Slot
+	// seen is what each slot of a model that saves slots last got, for
+	// saved contexts (savedctx.go)
+	seen map[string]map[int]slotSeen
 }
 
 func newAffinityState() *affinityState {
@@ -239,7 +242,20 @@ func CreateSlotAffinityMiddleware(s *Server) chain.Middleware {
 			}
 			mc := s.cfg.Models[id]
 			n := parallelFromCmd(mc.Cmd)
-			if n < 2 || !llamaServer(mc.Cmd) {
+			if !llamaServer(mc.Cmd) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if n < 2 {
+				// one slot: nothing to pick, but a model that saves slots
+				// remembers what is in it, for saved contexts
+				if savesSlots(mc.Cmd) {
+					body, err := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					if err == nil {
+						s.affinity.noteSlot(id, 0, conversationKey(body), firstUserText(body))
+					}
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -249,8 +265,12 @@ func CreateSlotAffinityMiddleware(s *Server) chain.Middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
-			slot, release := s.affinity.pickSlot(id, n, conversationKey(body))
+			key := conversationKey(body)
+			slot, release := s.affinity.pickSlot(id, n, key)
 			defer release()
+			if slot >= 0 && savesSlots(mc.Cmd) {
+				s.affinity.noteSlot(id, slot, key, firstUserText(body))
+			}
 			if slot >= 0 {
 				if b, err := sjson.SetBytes(body, "id_slot", slot); err == nil {
 					body = b

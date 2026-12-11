@@ -35,8 +35,13 @@ func (p *poolSwapper) stranded(running []string) []string {
 		if len(cards) == 0 {
 			continue
 		}
-		if n, _ := nodes.SplitCard(cards[0]); n != "" && !usable[n] {
-			out = append(out, id)
+		// any card: a model split across PCs loses its layers on a node
+		// that goes, though its first card is here
+		for _, c := range cards {
+			if n, _ := nodes.SplitCard(c); n != "" && !usable[n] {
+				out = append(out, id)
+				break
+			}
 		}
 	}
 	slices.Sort(out)

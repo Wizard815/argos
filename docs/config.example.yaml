@@ -239,6 +239,11 @@ upstream:
 #   run, a deleted file, or a name that is no longer configured
 # - point it at a writable mount, e.g. /app/config.d/profile-state.json
 profileStateFile: ""
+
+# savedContextsFile: the chat contexts saved by name (POST /api/ctx/save)
+# - optional, default: empty (kept in memory, lost on restart)
+# - the cache files are llama-server's, in each model's --slot-save-path
+savedContextsFile: ""
 profiles:
   "coding":
     description: "Coding-focused model routing"

@@ -255,6 +255,9 @@ func main() {
 		os.Exit(1)
 	}
 
+	// reloadFn is reload, set once it is defined below; a server calls it
+	// for a change that needs a new config (SetReloader)
+	var reloadFn func()
 	initialSrv, err := server.New(cfg, muxLog, proxyLog, upstreamLog, perfMon, initialStore, buildInfo, hardwareSnapshot, referenceDocs)
 	if err != nil {
 		slog.Error("failed to create server", "error", err)
@@ -264,6 +267,11 @@ func main() {
 	// The Odysseus integration guards its generated fragment against duplicate
 	// identity keys, which means it has to see the other config sources.
 	initialSrv.SetConfigPaths(*flagConfig, *flagConfigDir)
+	initialSrv.SetReloader(func() {
+		if reloadFn != nil {
+			reloadFn()
+		}
+	})
 
 	// activeSrv is swapped atomically during hot reload.
 	var activeMu sync.RWMutex
@@ -426,6 +434,11 @@ func main() {
 		}
 
 		newSrv.SetConfigPaths(*flagConfig, *flagConfigDir)
+		newSrv.SetReloader(func() {
+			if reloadFn != nil {
+				reloadFn()
+			}
+		})
 		if currentTailcat != nil {
 			newSrv.SetTailcatAddress(currentTailcat.Address())
 		}
@@ -499,6 +512,7 @@ func main() {
 
 		proxyLog.Info("configuration reloaded")
 	}
+	reloadFn = reload
 
 	watcherCtx, watcherCancel := context.WithCancel(context.Background())
 	defer watcherCancel()

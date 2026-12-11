@@ -223,3 +223,99 @@ func TestNodes_ABackNodeGetsItsModelsBack(t *testing.T) {
 	assert.Equal(t, "pc2", <-local.asked, "a node that comes back is asked about")
 	assert.Equal(t, []string{"small"}, <-local.unloaded)
 }
+
+func TestNodes_FilesListsEachNodesModelFiles(t *testing.T) {
+	useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes/files", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var got struct {
+		Enabled bool        `json:"enabled"`
+		Nodes   []nodeFiles `json:"nodes"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.True(t, got.Enabled)
+	require.Len(t, got.Nodes, 1)
+	assert.Equal(t, "pc2", got.Nodes[0].Name)
+	assert.True(t, got.Nodes[0].Online)
+	assert.Equal(t, []nodes.File{{Path: "small.gguf", Bytes: 4294967296}}, got.Nodes[0].Files)
+}
+
+func TestNodes_DefaultPickIsSetFromTheAPI(t *testing.T) {
+	reg := useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/default", strings.NewReader(`{"machines":["auto"]}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{nodes.Auto}, reg.DefaultPick())
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var got nodesView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, []string{nodes.Auto}, got.DefaultPick)
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/default", strings.NewReader(`{"machines":["bad name!"]}`)))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/default", strings.NewReader(`{"machines":[]}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Nil(t, reg.DefaultPick(), "empty follows the config again")
+}
+
+func TestNodes_AnswerSpeedIsFiledForTheMachine(t *testing.T) {
+	old := router.Speeds
+	router.Speeds = &router.SpeedBook{}
+	t.Cleanup(func() { router.Speeds = old })
+
+	mp := &metricsMonitor{machineOf: func(string) string { return "pc2" }}
+	mp.recordSpeed(ActivityLogEntry{Model: "m", Tokens: TokenMetrics{OutputTokens: 200, TokensPerSecond: 42}})
+	mp.recordSpeed(ActivityLogEntry{Model: "short", Tokens: TokenMetrics{OutputTokens: 3, TokensPerSecond: 9}})
+	v, ok := router.Speeds.Get("m", "pc2")
+	assert.True(t, ok)
+	assert.Equal(t, 42.0, v)
+	_, ok = router.Speeds.Get("short", "pc2")
+	assert.False(t, ok, "a short answer says little about speed")
+}
+
+func TestNodes_LaunchEnvForASplitModel(t *testing.T) {
+	useNodes(t, "secret")
+	local := &nodePlacingRouter{reportingRouter: &reportingRouter{stubRouter: &stubRouter{}},
+		placed: map[string][]string{"huge": {"0", "1", "pc2:0"}}}
+	s := newTestServer(local)
+	require.Equal(t, http.StatusOK, postHeartbeat(s, "secret", heartbeat).Code)
+
+	env := s.placedEnv("huge", nil)
+	assert.Contains(t, env, "HIP_VISIBLE_DEVICES=0,1", "this machine's cards for llama-server here")
+	assert.Contains(t, env, `ARGOS_SPLIT=[{"node":"pc2","url":"http://10.0.0.6:8089","gpus":"0"}]`)
+	assert.Contains(t, env, "ARGOS_NODE_MODEL=huge")
+	for _, e := range env {
+		assert.False(t, strings.HasPrefix(e, process.NodeEnv+"="), "it runs here, not on the node")
+	}
+}
+
+func TestNodes_SplitIsSetFromTheAPI(t *testing.T) {
+	useNodes(t, "secret")
+	s := newTestServer(&stubRouter{})
+	s.cfg.Models = map[string]config.ModelConfig{"huge": {}}
+
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/models/huge", strings.NewReader(`{"machines":["pc2","local"],"split":true}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"local", "pc2"}, nodes.Default.Split("huge"), "this machine runs llama-server, so it comes first")
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/models/huge", strings.NewReader(`{"machines":["pc2"],"split":true}`)))
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a split needs this machine and a node")
+
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/models/huge", strings.NewReader(`{"machines":["local"]}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Nil(t, nodes.Default.Split("huge"), "a plain pick ends the split")
+}

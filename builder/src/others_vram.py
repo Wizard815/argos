@@ -1,4 +1,4 @@
-"""How much GPU memory each runner outside Argos holds (Servers -> Others).
+"""How much GPU memory each runner outside Argos holds (Engines -> Others).
 
 A runner Argos does not run itself still sits on the same GPUs. The engine's pool already plans around memory
 it did not place (see internal/router/outside.go), but only as "something else". This names it:
@@ -132,7 +132,7 @@ class Probes:
             return hit[1]
         res: dict = {"server": server.get("name") or server.get("host"), "processes": [], "error": ""}
         if not self.servers.has_key(sid):
-            res["error"] = "no SSH key for this server yet (Servers -> Remote -> Key)"
+            res["error"] = "no SSH key for this server yet (Engines -> Remote -> Key)"
         else:
             try:
                 proc = self.servers.run(self.servers._argv(server), PROBE, 20)
