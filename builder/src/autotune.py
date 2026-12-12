@@ -471,7 +471,8 @@ PLAN_SYSTEM = ("You plan an automatic tuning of a llama.cpp model for a person. 
 REVIEW_SYSTEM = ("You review the runs of an automatic llama.cpp tuning and suggest up to 3 more configs worth "
                  'trying. Reply with JSON only: {"ideas": [{"change": {setting: value}, "why": "short"}]}. '
                  "Change only the settings listed, to values from their lists. Do not repeat a config already run.")
-NAME_SYSTEM = ("You name saved llama.cpp launch profiles after what the person asked for. Reply with JSON only: "
+NAME_SYSTEM = ("You name saved llama.cpp launch profiles after what the person asked for. When the keys are quants, "
+               "each profile is a different quant of the model and its name must include that quant. Reply with JSON only: "
                '{"names": {key: "name"}, "summary": "three short sentences: what was found, what to use when, '
                'what failed"}. A name is at most 48 characters on one line: model, quant, what it is for, '
                "and what makes this one different (fast, long context, two GPUs).")
@@ -1189,7 +1190,16 @@ class Session:
             if extra is not None and extra in picks[self.req["final_runs"]:]:
                 picks.remove(extra)
                 picks.insert(max(self.req["final_runs"] - 1, 0), extra)
-        picks = picks[:self.req["final_runs"]]
+        count = self.req["final_runs"]
+        if len(self.req["models"]) > 1:  # every quant is its own model with its own profile: its best goes first
+            per = []
+            for mid in self.req["models"]:
+                top = next((r for r in picks if r["config"]["model"] == mid), None)
+                if top is not None:
+                    per.append(top)
+            picks = per + [r for r in picks if r not in per]
+            count = max(count, len(per))
+        picks = picks[:count]
         for src in picks:
             r = self.execute("final", src["config"], f"final test of #{src['n']}: {src['desc']}", final=True)
             r["from"] = src["n"]
@@ -1205,13 +1215,25 @@ class Session:
             self.t.note("no config passed the final tests, so no profile was saved", "warn")
             self.t.summary = self.t.summary or "No config passed the final tests. Open the failed runs for the reasons."
             return
-        roles: list[tuple[str, dict]] = [("best", max(pool, key=lambda r: r["score"] or 0))]
-        fastest = max(pool, key=lambda r: r["metrics"].get("decode") or 0)
-        longest = max(pool, key=lambda r: r["metrics"].get("ctx") or 0)
-        for role, r in (("fastest", fastest), ("context", longest)):
-            if all(self.key(r["config"]) != self.key(x["config"]) for _, x in roles):
-                roles.append((role, r))
-        roles = roles[:self.req["save"]]
+        multi = len(self.req["models"]) > 1
+        roles: list[tuple[str, dict]] = []
+        if multi:  # two quants are two models: the best of each, as its own profile
+            for mid in self.req["models"]:
+                mine = [r for r in finals if r["config"]["model"] == mid]
+                mine = [r for r in mine if r.get("perfect")] or mine
+                q = self.models[mid].get("quant") or mid
+                if mine:
+                    roles.append((q, max(mine, key=lambda r: r["score"] or 0)))
+                else:
+                    self.t.note(f"{q}: no config passed the final tests, so it has no profile", "warn")
+        else:
+            roles.append(("best", max(pool, key=lambda r: r["score"] or 0)))
+            fastest = max(pool, key=lambda r: r["metrics"].get("decode") or 0)
+            longest = max(pool, key=lambda r: r["metrics"].get("ctx") or 0)
+            for role, r in (("fastest", fastest), ("context", longest)):
+                if all(self.key(r["config"]) != self.key(x["config"]) for _, x in roles):
+                    roles.append((role, r))
+            roles = roles[:self.req["save"]]
         names = {role: self.code_name(role, r) for role, r in roles}
         self.step("the assistant names the profiles")
         ans = self.ask(NAME_SYSTEM, "Asked for: " + (self.req["text"] or self.t.title()) + "\nProfiles: " + json.dumps(
@@ -1221,6 +1243,8 @@ class Session:
             for role, n in (ans.get("names") or {}).items() if isinstance(ans.get("names"), dict) else []:
                 n = re.sub(r"\s+", " ", str(n)).strip()
                 if role in names and 3 <= len(n) <= 60 and "\n" not in n:
+                    if multi and role.lower() not in n.lower():
+                        n = f"{n} {role}"[:60]  # the quant stays in the name: it is what tells the two apart
                     names[role] = n
             if isinstance(ans.get("summary"), str):
                 self.t.summary = ans["summary"].strip()[:1200]
@@ -1246,7 +1270,8 @@ class Session:
                      + (f", checklists {m['quality']}%" if m.get("quality") is not None else "") + ".")
             try:
                 p = self.rig.save_profile(name, cmd.to_string(), self.models[r["config"]["model"]], notes)
-                self.t.profiles.append({"role": role, "name": p.get("name") or name, "profile_id": p.get("profile_id"),
+                self.t.profiles.append({"role": "best" if multi else role, "quant": self.models[r["config"]["model"]].get("quant") or "",
+                                        "name": p.get("name") or name, "profile_id": p.get("profile_id"),
                                         "run": r["n"], "metrics": m, "desc": r["desc"], "command": cmd.to_string()})
                 self.t.note(f"saved profile “{name}” ({role})")
             except Exception as exc:  # noqa: BLE001 - shown; the person can save it from the run
@@ -1258,10 +1283,13 @@ class Session:
         quant = m.get("quant") or ""
         frames = [k for k, v in sorted(self.req["frames"].items(), key=lambda kv: -kv[1]) if v][:2]
         what = " ".join(FRAMES[k]["label"].split(" /")[0].split()[0].lower() for k in frames)
-        tag = {"best": "", "fastest": "fast", "context": f"{(r['metrics'].get('ctx') or 0) // 1024}K"}[role]
+        tag = {"fastest": "fast", "context": f"{(r['metrics'].get('ctx') or 0) // 1024}K"}.get(role, "")
         gpus = r["config"].get("gpus")
         bits = [model[:24], quant, what, tag, f"{len(gpus)}GPU" if gpus and len(gpus) > 1 else ""]
-        return (self.req["name"] + (f" {tag}" if tag else "")) if self.req["name"] else " · ".join(b for b in bits if b)[:60]
+        if self.req["name"]:  # your name, with the quant when there are several (each is its own profile)
+            own = self.req["name"] + (f" {quant}" if len(self.req["models"]) > 1 and quant else "")
+            return own + (f" {tag}" if tag else "")
+        return " · ".join(b for b in bits if b)[:60]
 
     def code_summary(self, roles) -> str:
         best = roles[0][1]

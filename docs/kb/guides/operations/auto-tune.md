@@ -4,7 +4,7 @@ summary: Pick a model and say what you want from it; Argos launches it many ways
 category: guides
 tags: [auto-tune, autotune, tune, tuning, benchmark, profile, kv cache, context, ubatch, batch, mtp, vision, gpu, split mode, watcher, loop, ttft, assistant]
 config_keys: []
-updated: 2026-12-07
+updated: 2026-12-12
 ---
 
 # Auto-tune
@@ -41,7 +41,9 @@ is optional.
 
 Then it saves up to three profiles (best, fastest, longest context), named by
 the assistant from what you asked for ("Qwen3-14B Q6_K coding long"), or by
-the rules without it. Any run that worked can be saved by hand from its
+the rules without it. With two or more quants picked, each quant is its own
+model: the final stage tests the best config of each, and each gets its own
+profile with its quant in the name ("Coder Q4_K_M", "Coder Q6_K"). Any run that worked can be saved by hand from its
 details.
 
 ## Tests

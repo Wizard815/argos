@@ -147,7 +147,7 @@ def test_Autotune_library_model_two_quants_with_assistant(client, app, tmp_path,
             return {"weights": {"decode": 3, "ctx": 0}, "order": ["ub", "model"], "notes": "speed first"}
         if "review" in system:
             return {"ideas": [{"change": {"ub": 1024, "ctk": "f16"}, "why": "try both"}, {"change": {"rm -rf": 1}}]}
-        return {"names": {"best": "Tiny for code", "fastest": "x" * 200}, "summary": "Use Tiny for code."}
+        return {"names": {"Q4_K_M": "Tiny for code", "Q8_0": "Tiny for code", "best": "x" * 200}, "summary": "Use Tiny for code."}
     monkeypatch.setattr(app.extensions["pb"].assistant, "ask_json", lambda s, u, n=700: fake_ask(s, u))
     pv = client.post("/api/autotune/preview", json={"models": ids, "cache_gib": 2}).get_json()
     assert pv["ok"], pv
@@ -160,8 +160,10 @@ def test_Autotune_library_model_two_quants_with_assistant(client, app, tmp_path,
     assert t["plan"]["from"] == "assistant" and t["weights"]["decode"] > 1.5
     assert any(x.get("by") == "assistant" for x in t["runs"])
     assert {x["config"]["model"] for x in t["runs"] if x["stage"] == "search"} == set(ids)
-    assert t["profiles"][0]["name"] == "Tiny for code"
-    assert all(len(p["name"]) <= 60 for p in t["profiles"])  # the 200-letter name was refused
+    # two quants are two models: one profile each, the quant in its name (added when the assistant left it out)
+    assert sorted(p["quant"] for p in t["profiles"]) == ["Q4_K_M", "Q8_0"]
+    assert {p["name"] for p in t["profiles"]} == {"Tiny for code Q4_K_M", "Tiny for code Q8_0"}
+    assert all(len(p["name"]) <= 60 for p in t["profiles"])
     assert t["summary"] == "Use Tiny for code."
     kv = [x for x in t["runs"] if x["status"] == "skipped"]
     assert all("KV cache" in x["reason"] or "failed twice" in x["reason"] or "flash" in x["reason"] for x in kv)

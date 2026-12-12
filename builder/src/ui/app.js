@@ -2871,7 +2871,7 @@ function renderAtForm() {
       atField("KV cache at most (GiB)", atNumber("cache_gib", "any"), "Caps the context: the biggest context whose cache fits this is tried first."),
       atField("Context at least (tokens)", atNumber("min_ctx", "any", { step: "1024" }), "Never go below this."),
       atField("Profile name (optional)", h("input", { type: "text", value: f.name, placeholder: "named from what you asked for", "aria-label": "Profile name",
-        oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special).")),
+        oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special). With two or more quants, each quant gets its own profile and its quant is added to the name.")),
     atField("Start from", profSel, "Tune one of your profiles instead of the Prefab command.")));
 }
 function atCkPicker(listKey) {
@@ -3000,7 +3000,7 @@ function renderAt() {
   fill($("#atProfiles"), t.profiles.length ? h("div", { class: "stack", style: "gap:8px" },
     t.summary ? h("p", { style: "margin:0" }, t.summary) : null,
     t.profiles.map((p) => h("div", { class: "launch" },
-      h("span", { class: "pill ok" }, { best: "best", fastest: "fastest", context: "longest context" }[p.role] || p.role),
+      h("span", { class: "pill ok" }, p.quant && t.request.models.length > 1 ? `best ${p.quant}` : ({ best: "best", fastest: "fastest", context: "longest context" }[p.role] || p.role)),
       h("div", { class: "who" }, h("div", { class: "t" }, p.name),
         h("div", { class: "s" }, `${p.desc} · writes ${num(p.metrics.decode)} t/s · reads ${num(p.metrics.prefill, 0)} t/s · first token ${num(p.metrics.ttft_ms, 0)} ms`)),
       btn("Builder", () => openCommand(p.command, { name: p.name, source: "auto-tune" }), "sm ghost"))))
