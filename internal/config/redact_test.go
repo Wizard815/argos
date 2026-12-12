@@ -162,3 +162,49 @@ func TestConfig_ConfigTopLevelKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_RedactedYAML_RedactsURLPassword(t *testing.T) {
+	const yml = `
+models:
+  remote:
+    cmd: "llama-server --port ${PORT}"
+    proxy: "http://admin:hunter2pass@10.0.0.9:8080"
+`
+	cfg, err := LoadConfigFromReader(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("LoadConfigFromReader: %v", err)
+	}
+	out, _, err := cfg.RedactedYAML("")
+	if err != nil {
+		t.Fatalf("RedactedYAML: %v", err)
+	}
+	// Argos has no peers section (upstream's test also covers a peer URL).
+	for _, leak := range []string{"hunter2pass"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("redacted config still contains URL password %q:\n%s", leak, out)
+		}
+	}
+	for _, kept := range []string{
+		"http://admin:" + RedactedPlaceholder + "@10.0.0.9:8080",
+	} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("expected %q in redacted config:\n%s", kept, out)
+		}
+	}
+}
+
+func TestScrubTokens_URLPasswordEdgeCases(t *testing.T) {
+	for in, want := range map[string]string{
+		// net/url takes the last "@" as the host separator.
+		"http://user:first@second@host:8080/v1": "http://user:" + RedactedPlaceholder + "@host:8080/v1",
+		// An "@" in the query is not userinfo.
+		"http://host:8080?x=a@b":  "http://host:8080?x=a@b",
+		"http://host:8080#frag@x": "http://host:8080#frag@x",
+		// Two URLs on one line are redacted separately.
+		"a http://u:p1@h1 b http://v:p2@h2": "a http://u:" + RedactedPlaceholder + "@h1 b http://v:" + RedactedPlaceholder + "@h2",
+	} {
+		if got := scrubTokens(in); got != want {
+			t.Errorf("scrubTokens(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
