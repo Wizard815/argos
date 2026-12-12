@@ -121,6 +121,12 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	config.aliases = make(map[string]string)
 	for modelName, modelConfig := range config.Models {
 		for _, alias := range modelConfig.Aliases {
+			if alias == modelName {
+				return Config{}, fmt.Errorf("model %s alias must not equal its own model ID", modelName)
+			}
+			if _, found := config.Models[alias]; found {
+				return Config{}, fmt.Errorf("model %s alias %q conflicts with an existing model ID", modelName, alias)
+			}
 			if _, found := config.aliases[alias]; found {
 				return Config{}, fmt.Errorf("duplicate alias %s found in model: %s", alias, modelName)
 			}
@@ -262,6 +268,14 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 					return Config{}, fmt.Errorf("duplicate model member %s found in group: %s", member, groupID)
 				}
 				prevSet[member] = true
+
+				// groups are keyed by model ID; an alias member would leave its
+				// model in the default group without an error
+				if _, isModel := config.Models[member]; !isModel {
+					if realName, isAlias := config.RealModelName(member); isAlias {
+						return Config{}, fmt.Errorf("model member %s in group %s is an alias of %s, use the model ID", member, groupID, realName)
+					}
+				}
 
 				if existingGroup, exists := memberUsage[member]; exists {
 					return Config{}, fmt.Errorf("model member %s is used in multiple groups: %s and %s", member, existingGroup, groupID)

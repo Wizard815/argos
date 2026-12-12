@@ -408,7 +408,7 @@ async function* parseMessagesStream(
     if (done) break;
 
     buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split("\n\n");
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || "";
 
     for (const block of blocks) {
@@ -456,7 +456,7 @@ async function* parseResponsesStream(
     if (done) break;
 
     buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split("\n\n");
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || "";
 
     for (const block of blocks) {

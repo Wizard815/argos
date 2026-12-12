@@ -89,3 +89,19 @@ models:
 	assert.NotEmpty(t, buf.String())
 	assert.Contains(t, buf.String(), "config is valid")
 }
+
+func TestListenURL(t *testing.T) {
+	tests := []struct {
+		scheme, addr, want string
+	}{
+		{"http", ":8080", "http://localhost:8080"},
+		{"https", ":8443", "https://localhost:8443"},
+		{"http", "127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"http", "0.0.0.0:9292", "http://0.0.0.0:9292"},
+		{"http", "[::1]:8080", "http://[::1]:8080"},
+		{"http", "example.com", "http://example.com"},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, listenURL(tt.scheme, tt.addr), "addr %q", tt.addr)
+	}
+}

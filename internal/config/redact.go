@@ -24,6 +24,9 @@ var secretKeyHints = []string{
 // secret is caught even when the key holding it looks innocent. Each pattern is
 // specific enough that a model path or ordinary flag will not trip it.
 var secretValuePatterns = []*regexp.Regexp{
+	// First: its body may contain "hf_" or "sk-", which a later pattern would
+	// otherwise replace partway, leaving the start of the token visible.
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), // GitHub fine-grained tokens
 	regexp.MustCompile(`hf_[A-Za-z0-9]{16,}`),          // Hugging Face
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),        // OpenAI and lookalikes
 	regexp.MustCompile(`gh[oprsu]_[A-Za-z0-9]{20,}`),   // GitHub tokens
@@ -38,6 +41,13 @@ var cmdSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(--?[a-z0-9][a-z0-9-]*(?:key|token|secret|password|auth)[a-z0-9-]*[=\s]+)(\S+)`),
 	regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*(?:bearer|basic)\s+)(\S+)`),
 }
+
+// urlUserinfoPassword matches the password in a URL's userinfo, as in
+// http://user:pass@host, keeping the scheme, user name and "@" around it.
+// The password runs to the last "@" before the path, query or fragment, as in
+// net/url, so a raw "@" inside it is hidden too; stopping at "?" and "#" keeps
+// a "host:port?q=a@b" query from being read as userinfo.
+var urlUserinfoPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)[^/\s?#]+@`)
 
 // envSecretName matches the NAME half of a NAME=VALUE env entry whose value
 // should be blanked.
@@ -215,7 +225,7 @@ func scrubTokens(s string) string {
 	for _, re := range secretValuePatterns {
 		s = re.ReplaceAllString(s, RedactedPlaceholder)
 	}
-	return s
+	return urlUserinfoPassword.ReplaceAllString(s, "${1}"+RedactedPlaceholder+"@")
 }
 
 func isSecretKey(key string) bool {
