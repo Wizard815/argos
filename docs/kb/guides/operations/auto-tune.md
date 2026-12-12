@@ -2,7 +2,7 @@
 title: Auto-tune (let Argos find a model's best settings)
 summary: Pick a model and say what you want from it; Argos launches it many ways, tests each, kills runs that crash or loop, and saves the best as named profiles.
 category: guides
-tags: [auto-tune, autotune, tune, tuning, benchmark, profile, kv cache, context, ubatch, batch, mtp, vision, gpu, split mode, watcher, loop, ttft, assistant]
+tags: [auto-tune, autotune, tune, tuning, benchmark, profile, kv cache, context, ubatch, batch, mtp, ngram, n-gram, moe, cpu-moe, n-cpu-moe, tensor split, env, environment variable, flags, vision, gpu, split mode, watcher, loop, ttft, assistant]
 config_keys: []
 updated: 2026-12-12
 ---
@@ -21,8 +21,22 @@ is optional.
   coding and long documents value reading speed and context, creative and
   reasoning value writing speed, chat and agents a quick first token.
 - **Vision, MTP drafting, GPUs.** Vision needs an mmproj file beside the
-  model, MTP an MTP head. GPUs: let it try one card and two, or force one
-  or two.
+  model, MTP an MTP head. MTP is Off, On, or **Try both** (it also tries a
+  run with MTP off, for when MTP makes a model slower). GPUs: let it try one
+  card and two, or force one or two.
+- **Try n-gram drafting.** Tries `--spec-type ngram-simple` and `ngram-mod`
+  as the drafter: no draft model and no VRAM. It helps answers that repeat
+  their input (code edits). The speed prompt repeats a lot, so n-gram can look
+  better there than in real chats; add a checklist to be sure.
+- **Try MoE experts on the CPU.** For MoE models only. Tries 0, 25, 50, 75
+  and 100% of the expert layers in system RAM (`--n-cpu-moe`, `--cpu-moe`).
+  If the model doesn't fit the cards, the search starts with as many experts
+  on the CPU as it needs to fit.
+- **Also try (on and off).** Environment variables (`HSA_ENABLE_SDMA=0`) or
+  flags (`--no-mmap`, `--mlock`). Each one is tried on and off like any other
+  setting. Click a suggested chip or type your own. Anything that isn't a
+  plain `NAME=value` or `--flag [value]` is dropped, and so are `-m`,
+  `--port` and `--host`.
 - **Targets.** Writing speed to aim for (past it, more speed counts only a
   little), reading speed at least, first token within, KV cache at most
   (caps the context), context at least.
@@ -32,8 +46,10 @@ is optional.
 1. **Default**: the model as Settings -> Prefab launches it, once. Every
    later run is compared with it.
 2. **Search** (5-100 runs): each run changes one setting of the best so far
-   (quant, GPUs, split mode, KV cache type, context, ubatch, batch, flash
-   attention, parallel chats, MTP draft length) and keeps it if it helps. Then
+   (quant, GPUs, split mode layer/row/tensor, MoE experts on the CPU, KV
+   cache type, context, ubatch, batch, flash attention, parallel chats,
+   drafting, and your extras) and keeps it if it helps. Tensor split needs a
+   llama.cpp build that has it; on other builds that run just fails. Then
    the assistant suggests up to three configs, then pairs of the best changes.
 3. **Final** (1-10 configs): the best configs again, plus the fastest writer
    and the longest context. Three answers, three speed tests, and a prompt half

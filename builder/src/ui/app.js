@@ -2770,7 +2770,7 @@ setInterval(() => {
 // ── Playground -> Auto-tune: give a model and what you want; Argos tries settings and saves the best ──────────
 const AT = { built: false, opts: null, tunes: [], tune: null, filter: "all", previewing: 0,
   form: { family: "", models: [], base_profile: "", text: "", frames: {}, vision: false, mtp: false, gpus: "any",
-    target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "",
+    target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "", ngram: false, moe: false, extras: [],
     search_runs: 20, final_runs: 3, s_speed: true, s_ck: [], s_adv: false, final_same: true, f_speed: true, f_ck: [], f_adv: false,
     use_assistant: true, unload_engine: true, time_limit_min: "", save: 3 } };
 try { Object.assign(AT.form, JSON.parse(lsGet("argos.autotune.form") || "{}")); } catch (e) { /* defaults */ }
@@ -2850,6 +2850,9 @@ function renderAtForm() {
   }));
   const gpuSeg = h("div", { class: "seg", role: "group", "aria-label": "GPUs" }, [["any", "Let it try"], ["1", "One GPU"], ["2", "Two GPUs"]].map(([v, l]) =>
     h("button", { type: "button", class: f.gpus === v ? "on" : "", "aria-pressed": String(f.gpus === v), onclick: () => { f.gpus = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
+  const mtpVal = f.mtp === true ? "on" : f.mtp || "off";
+  const mtpSeg = h("div", { class: "seg", role: "group", "aria-label": "MTP" }, [["off", "Off"], ["on", "On"], ["both", "Try both"]].map(([v, l]) =>
+    h("button", { type: "button", class: mtpVal === v ? "on" : "", "aria-pressed": String(mtpVal === v), onclick: () => { f.mtp = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
   const profSel = h("select", { "aria-label": "Start from a profile", onchange: (e) => { f.base_profile = e.target.value; atSaveForm(); atPreviewSoon(); } },
     h("option", { value: "" }, "Settings -> Prefab (default)"), o.profiles.map((p) => h("option", { value: p.profile_id, selected: p.profile_id === f.base_profile }, p.name)));
   const cards = o.gpus.length ? `${o.gpus.length} GPU${o.gpus.length > 1 ? "s" : ""}: ${o.gpus.map((g) => `${g.gpu} (${num(g.gib, 0)} GiB)`).join(", ")}` : "no GPUs seen: sizes are not checked";
@@ -2861,8 +2864,14 @@ function renderAtForm() {
       "Plain words. The assistant reads it to plan the tune; with no bubbles picked, the words pick them (\"coding\", \"story\", \"long documents\", \"fast\")."),
     atField("What it is for", bubbles, "Click once for yes, twice for more. Coding and long documents value reading speed and context; creative and reasoning value writing speed; chat and agents value a quick first token."),
     h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
-      atToggle("vision", "Vision", fam && !fam.vision, "no mmproj file"), atToggle("mtp", "MTP drafting", fam && !fam.mtp, "no MTP head"),
+      atToggle("vision", "Vision", fam && !fam.vision, "no mmproj file"),
       h("span", { class: "row nowrap", style: "gap:6px" }, h("span", { class: "muted" }, "GPUs"), gpuSeg)),
+    h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
+      h("span", { class: "row nowrap", style: "gap:6px" }, h("span", { class: "muted" }, "MTP"), fam && !fam.mtp ? h("span", { class: "muted" }, "no MTP head") : mtpSeg),
+      atToggle("ngram", "Try n-gram drafting", false, ""),
+      atToggle("moe", "Try MoE experts on the CPU", fam && !fam.moe, "not a MoE model")),
+    h("p", { class: "hint", "data-info": "" }, "MTP Try both runs it with and without the MTP head, so a head that slows it down is found. N-gram drafting needs no draft model and helps answers that repeat what they read (code edits); it is tried instead of MTP, not with it. MoE experts on the CPU tries 0, 25, 50, 75 and 100% of the expert layers in system RAM: less VRAM, slower writing; a model too big for the cards starts with as few as fit."),
+    atField("Also try (on and off)", atExtras(), "Each one is a setting the search turns on to see if it helps. Your own: an environment variable (NAME=value) or a llama-server flag (--flag or --flag value)."),
     h("p", { class: "hint", "data-info": "" }, cards),
     h("div", { class: "at-grid3" },
       atField("Writing speed to aim for (t/s)", atNumber("target_decode", "any"), "Past this, more speed counts only a little: context and reading speed win instead."),
@@ -2873,6 +2882,21 @@ function renderAtForm() {
       atField("Profile name (optional)", h("input", { type: "text", value: f.name, placeholder: "named from what you asked for", "aria-label": "Profile name",
         oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special). With two or more quants, each quant gets its own profile and its quant is added to the name.")),
     atField("Start from", profSel, "Tune one of your profiles instead of the Prefab command.")));
+}
+function atExtras() {
+  const f = AT.form, sugg = AT.opts.extras || [];
+  const toggle = (v) => { f.extras = f.extras.includes(v) ? f.extras.filter((x) => x !== v) : [...f.extras, v]; atSaveForm(); renderAtForm(); atPreviewSoon(); };
+  const own = f.extras.filter((v) => !sugg.some((x) => x.value === v));
+  const input = h("input", { type: "text", placeholder: "NAME=value or --flag value", "aria-label": "Add a setting to try", style: "flex:1",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
+  const add = () => { const v = input.value.trim(); if (v && !f.extras.includes(v)) toggle(v); };
+  return h("div", { class: "stack", style: "gap:6px" },
+    h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, [...sugg.map((x) => ({ v: x.value, about: x.about })), ...own.map((v) => ({ v, about: "your own" }))].map(({ v, about }) => {
+      const on = f.extras.includes(v);
+      return h("button", { type: "button", class: `chip${on ? " on" : ""}`, "aria-pressed": String(on), title: about, style: "padding:4px 9px", onclick: () => toggle(v) },
+        on ? "✓ " : "", v);
+    })),
+    h("div", { class: "row nowrap", style: "gap:6px" }, input, btn("Add", add, "sm")));
 }
 function atCkPicker(listKey) {
   const f = AT.form;
@@ -2924,7 +2948,8 @@ function renderAtTests() {
 function atRequest() {
   const f = AT.form;
   const tests = (p) => ({ speed: f[`${p}_speed`], checklists: f[`${p}_adv`] ? f[`${p}_ck`] : [] });
-  return { models: f.models, base_profile: f.base_profile, text: f.text, frames: f.frames, vision: f.vision, mtp: f.mtp, gpus: f.gpus,
+  return { models: f.models, base_profile: f.base_profile, text: f.text, frames: f.frames, vision: f.vision, mtp: f.mtp === true ? "on" : f.mtp || "off", gpus: f.gpus,
+    ngram: f.ngram, moe: f.moe, extras: f.extras,
     target_decode: f.target_decode, min_prefill: f.min_prefill, max_ttft_ms: f.max_ttft_ms, cache_gib: f.cache_gib, min_ctx: f.min_ctx,
     name: f.name, search_runs: f.search_runs, final_runs: f.final_runs, use_assistant: f.use_assistant && AT.opts.assistant,
     unload_engine: f.unload_engine, time_limit_min: f.time_limit_min, save: f.save,
@@ -2945,7 +2970,7 @@ async function atPreview() {
   fill($("#atPreview"), h("div", { class: "stack", style: "gap:6px" },
     h("div", {}, h("b", {}, "Starts from: "), s.desc, s.gib ? h("span", { class: "muted" }, ` · about ${num(s.gib, 1)} GiB`) : null,
       s.fits ? null : h("span", { class: "pill warn", style: "margin-left:6px" }, "may not fit"), s.why ? h("span", { class: "muted" }, ` ${s.why}`) : null),
-    h("div", {}, h("b", {}, "Tries: "), r.dims.map((d) => `${({ model: "quant", gpus: "GPUs", split: "split", ctk: "KV cache", ctx: "context", ub: "ubatch", b: "batch", fa: "flash attention", np: "parallel chats", draft: "MTP draft" })[d.setting] || d.setting} (${d.values.length})`).join(", ")),
+    h("div", {}, h("b", {}, "Tries: "), r.dims.map((d) => `${d.label || d.setting} (${d.values.length})`).join(", ")),
     h("div", {}, h("b", {}, "Counts most: "), Object.entries(r.weights).filter(([k]) => k !== "quality" || r.request.tests.search.checklists.length || r.request.tests.final.checklists.length)
       .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${AT_W[k]} ${num(v, 1)}`).join(" · ")),
     h("p", { class: "hint" }, `About ${1 + r.request.search_runs + r.request.final_runs} launches. Each one loads the model, so a big model takes a while.`)));

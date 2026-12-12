@@ -197,3 +197,37 @@ def test_Autotune_assistant_can_propose_a_tune(app, tmp_path):
         "I can tune it for you.\nACTION tune Tiny-7B-Q4_K_M a fast coding helper\nACTION tune made-up-model x")
     assert text == "I can tune it for you."
     assert actions == [{"verb": "tune", "model": "tiny-7b-q4_k_m", "value": "a fast coding helper"}]
+
+
+def test_Autotune_more_things_to_try():
+    from types import SimpleNamespace
+
+    from src.command import parse_command
+    r = normalize({"models": ["a"], "mtp": "both", "ngram": True, "moe": True,
+                   "extras": ["HSA_ENABLE_SDMA=0", "--no-mmap", "rm -rf /", "BAD=$(x)", "--port 9", "--mlock"]})
+    assert r["mtp"] == "both" and normalize({"models": ["a"], "mtp": True})["mtp"] == "on"
+    assert [e["text"] for e in r["extras"]] == ["HSA_ENABLE_SDMA=0", "--no-mmap", "--mlock"]  # the rest is dropped
+    base = parse_command("LLAMA_ENABLE_MTP_OPT=1 llama-server -m /m/a.gguf --spec-type draft-mtp --spec-draft-n-max 3 --port 1")
+    moe = {"moe_layers": list(range(40))}
+    model = {"path": "/m/a.gguf", "_moe": moe}
+    cfg = {"draft": "ngram-simple", "cpu_moe": 50, "x0": True, "x1": False, "x2": True}
+    s = autotune.apply(base, cfg, model, r["extras"]).to_string()
+    assert "--spec-type ngram-simple" in s and "LLAMA_ENABLE_MTP_OPT" not in s and "--spec-draft-n-max 64" in s
+    assert "HSA_ENABLE_SDMA=0" in s and "--mlock" in s and "--no-mmap" not in s
+    from src.moe import layers_for
+    n, _ = layers_for(moe, 50)
+    assert f"--n-cpu-moe {n}" in s
+    off = autotune.apply(base, {"draft": "off", "cpu_moe": 0}, model).to_string()
+    assert "spec-type" not in off and "LLAMA_ENABLE_MTP_OPT" not in off and "cpu-moe" not in off
+    assert "--cpu-moe" in autotune.apply(base, {"cpu_moe": 100}, model).to_string()
+    two = autotune.apply(base, {"gpus": [0, 1], "split": "tensor"}, model).to_string()
+    assert "--split-mode tensor" in two
+
+    fake = SimpleNamespace(req=r | {"models": ["a"], "gpus": "2"}, models={"a": model}, extras=r["extras"],
+                           keys=autotune.keys_for(r["extras"]), cards=lambda: [],
+                           has_mtp=lambda mid: True, ctx_options=lambda mid, cfg: [8192],
+                           t=SimpleNamespace(weights={}, plan={}))
+    dims = dict(autotune.Session.dims(fake, {"model": "a", "gpus": [0, 1]}))
+    assert dims["split"] == ["layer", "row", "tensor"] and dims["cpu_moe"] == [0, 25, 50, 75, 100]
+    assert dims["draft"] == [2, 3, 4, "off", "ngram-simple", "ngram-mod"]
+    assert dims["x0"] == [False, True] and "x2" in dims

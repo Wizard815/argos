@@ -145,10 +145,13 @@ def normalize(d: dict) -> dict:
     if not final_tests["speed"] and not final_tests["checklists"]:
         final_tests["speed"] = True
     name = re.sub(r"\s+", " ", str(d.get("name") or "")).strip()[:60]
+    mtp = d.get("mtp")
+    mtp = "both" if mtp == "both" else "on" if mtp in (True, "on", "1", 1) else "off"
     return {
         "models": list(dict.fromkeys(models))[:6], "text": text, "frames": frames,
         "base_command": str(d.get("base_command") or "").strip(), "base_profile": str(d.get("base_profile") or ""),
-        "vision": bool(d.get("vision")), "mtp": bool(d.get("mtp")), "gpus": gpus,
+        "vision": bool(d.get("vision")), "mtp": mtp, "gpus": gpus,
+        "ngram": bool(d.get("ngram")), "moe": bool(d.get("moe")), "extras": parse_extras(d.get("extras")),
         "cache_gib": _num(d.get("cache_gib"), 0.1, 512), "min_ctx": int(_num(d.get("min_ctx"), 512, 4_194_304) or 0),
         "target_decode": _num(d.get("target_decode"), 0.1, 100000), "min_prefill": _num(d.get("min_prefill"), 0.1, 1e6),
         "max_ttft_ms": _num(d.get("max_ttft_ms"), 10, 3_600_000),
@@ -163,13 +166,53 @@ def normalize(d: dict) -> dict:
     }
 
 
+# Extra settings to try on and off, one per entry: an environment variable ("HSA_ENABLE_SDMA=0") or a flag
+# ("--no-mmap", "--mlock", "-nkvo"). Checked strictly: they end up in a command line.
+EXTRA_ENV = re.compile(r"^([A-Z][A-Z0-9_]{1,63})=([\w.,:/+-]{0,120})$")
+EXTRA_FLAG = re.compile(r"^(--?[a-z][a-z0-9-]{0,47})(?:[ =]([\w.,:/+=-]{1,120}))?$")
+SUGGESTED_EXTRAS = [
+    {"value": "HSA_ENABLE_SDMA=0", "about": "AMD: copies with shader kernels instead of the SDMA engines (often helps MI50s)"},
+    {"value": "HIP_FORCE_DEV_KERNARG=1", "about": "AMD: kernel arguments in device memory, quicker kernel launches (writing speed)"},
+    {"value": "HSA_FORCE_FINE_GRAIN_PCIE=1", "about": "AMD, two cards: direct card-to-card access over PCIe"},
+    {"value": "GGML_SCHED_N_COPIES=1", "about": "Two cards: no pipelining copies, saves VRAM, may read slower"},
+    {"value": "GGML_CUDA_DISABLE_GRAPHS=1", "about": "NVIDIA: CUDA graphs off (for odd slowdowns)"},
+    {"value": "--no-mmap", "about": "Read the whole model into memory instead of mapping it"},
+    {"value": "--mlock", "about": "Pin the model in system RAM (MoE experts on the CPU)"},
+    {"value": "--kv-unified", "about": "Parallel chats share one KV cache"},
+]
+
+
+def parse_extras(items) -> list[dict]:
+    """[{"kind": "env"|"flag", "name", "value", "text"}] from the form's list; anything else is dropped."""
+    out, seen = [], set()
+    for raw in (items or [])[:12]:
+        t = re.sub(r"\s+", " ", str(raw or "")).strip()
+        m = EXTRA_ENV.match(t)
+        if m:
+            e = {"kind": "env", "name": m.group(1), "value": m.group(2), "text": t}
+        else:
+            m = EXTRA_FLAG.match(t)
+            if not m:
+                continue
+            e = {"kind": "flag", "name": m.group(1), "value": m.group(2) or "", "text": t}
+        if e["name"] not in seen and e["name"].lstrip("-") not in ("model", "m", "port", "host"):
+            seen.add(e["name"])
+            out.append(e)
+    return out
+
+
 # ----- one way to launch the model ----------------------------------------------------------------------------
 KEYS = ("model", "gpus", "split", "ctx", "ctk", "fa", "b", "ub", "np", "draft", "cpu_moe")
 LABELS = {"model": "quant", "gpus": "GPUs", "split": "split", "ctx": "context", "ctk": "KV cache", "fa": "flash attention",
-          "b": "batch", "ub": "ubatch", "np": "parallel chats", "draft": "MTP draft", "cpu_moe": "experts on CPU"}
+          "b": "batch", "ub": "ubatch", "np": "parallel chats", "draft": "drafting", "cpu_moe": "MoE experts on CPU %"}
 
 
-def describe(cfg: dict, models: dict) -> str:
+def keys_for(extras: list) -> tuple:
+    """The config's keys: the fixed ones and one per extra setting ("x0", "x1", ...)."""
+    return KEYS + tuple(f"x{i}" for i in range(len(extras or [])))
+
+
+def describe(cfg: dict, models: dict, extras: Optional[list] = None) -> str:
     """One line a person can read: "Q4_K_M · 2 GPUs layer · 64K q8_0 · ub 1024"."""
     m = models.get(cfg.get("model")) or {}
     parts = [m.get("quant") or m.get("name") or "model"]
@@ -183,17 +226,25 @@ def describe(cfg: dict, models: dict) -> str:
         parts.append(f"b {cfg.get('b')} / ub {cfg['ub']}")
     if (cfg.get("np") or 1) > 1:
         parts.append(f"{cfg['np']} chats")
-    if cfg.get("draft"):
-        parts.append(f"MTP {cfg['draft']}")
+    d = cfg.get("draft")
+    if isinstance(d, int) and d:
+        parts.append(f"MTP {d}")
+    elif d == "off":
+        parts.append("no MTP")
+    elif isinstance(d, str) and d.startswith("ngram"):
+        parts.append(d)
     if cfg.get("cpu_moe"):
-        parts.append(f"{cfg['cpu_moe']} expert layers on CPU")
+        parts.append(f"{cfg['cpu_moe']}% experts on CPU")
+    for i, e in enumerate(extras or []):
+        if cfg.get(f"x{i}"):
+            parts.append(e["text"])
     return " · ".join(parts)
 
 
-def change_label(cfg: dict, base: Optional[dict], models: dict) -> str:
+def change_label(cfg: dict, base: Optional[dict], models: dict, extras: Optional[list] = None) -> str:
     if base is None:
         return "starting point"
-    diff = [k for k in KEYS if cfg.get(k) != base.get(k)]
+    diff = [k for k in keys_for(extras) if cfg.get(k) != base.get(k)]
     if not diff:
         return "same as best"
     out = []
@@ -205,11 +256,14 @@ def change_label(cfg: dict, base: Optional[dict], models: dict) -> str:
             v = ",".join(str(g) for g in v) if v else "default"
         elif k == "ctx":
             v = f"{int(v) // 1024}K"
+        elif k.startswith("x"):
+            out.append(f"{(extras or [])[int(k[1:])]['text']} {'on' if v else 'off'}")
+            continue
         out.append(f"{LABELS[k]} {v}")
     return ", ".join(out)
 
 
-def apply(base: LaunchCommand, cfg: dict, model: dict) -> LaunchCommand:
+def apply(base: LaunchCommand, cfg: dict, model: dict, extras: Optional[list] = None) -> LaunchCommand:
     """The launch command for a config: the model's starting command with the config's settings on it."""
     cmd = base.copy()
     if model.get("path"):
@@ -226,12 +280,38 @@ def apply(base: LaunchCommand, cfg: dict, model: dict) -> LaunchCommand:
         cmd.set("batch-size", max(int(cfg.get("b") or 2048), int(cfg["ub"])))
     if cfg.get("np"):
         cmd.set("parallel", cfg["np"])
-    if cfg.get("draft"):
-        cmd.set("spec-draft-n-max", cfg["draft"])
-    if cfg.get("cpu_moe"):
-        cmd.set("n-cpu-moe", cfg["cpu_moe"])
-    else:
+    d = cfg.get("draft")
+    if isinstance(d, int) and d:
+        cmd.set("spec-draft-n-max", d)
+    elif isinstance(d, str) and d:  # "off", or an n-gram drafter instead of the MTP head (no draft model needed)
+        for f in ("model-draft", "spec-type", "spec-draft-n-max", "spec-draft-device"):
+            cmd.remove(f)
+        cmd.env.pop("LLAMA_ENABLE_MTP_OPT", None)
+        if d.startswith("ngram"):
+            cmd.set("spec-type", d)
+            if d == "ngram-simple":
+                cmd.set("spec-draft-n-max", 64)
+    pct = int(cfg.get("cpu_moe") or 0)
+    moe = model.get("_moe")
+    if pct and moe:
+        from .moe import layers_for
+        n, everything = layers_for(moe, pct)
         cmd.remove("n-cpu-moe")
+        cmd.remove("cpu-moe")
+        if everything:
+            cmd.set("cpu-moe", True)
+        elif n:
+            cmd.set("n-cpu-moe", n)
+    elif "cpu_moe" in cfg and cfg.get("cpu_moe") == 0 and moe:
+        cmd.remove("n-cpu-moe")
+        cmd.remove("cpu-moe")
+    for i, e in enumerate(extras or []):
+        if not cfg.get(f"x{i}"):
+            continue
+        if e["kind"] == "env":
+            cmd.env[e["name"]] = e["value"]
+        else:
+            cmd.set(e["name"], e["value"] or True)
     if cfg.get("gpus"):
         from .gpu_pick import PICK_VAR, SELECTORS
         for var in SELECTORS:
@@ -610,6 +690,8 @@ class Session:
         self.bad: dict[tuple, int] = {}
         self.fail_streak = 0
         self.deadline = time.time() + self.req["time_limit_min"] * 60 if self.req["time_limit_min"] else None
+        self.extras = self.req.get("extras") or []
+        self.keys = keys_for(self.extras)
 
     # ----- small helpers ---------------------------------------------------------------------------------
     def step(self, text: str) -> None:
@@ -638,7 +720,7 @@ class Session:
             return None
 
     def key(self, cfg: dict) -> str:
-        return json.dumps({k: cfg.get(k) for k in KEYS}, sort_keys=True)
+        return json.dumps({k: cfg.get(k) for k in self.keys}, sort_keys=True)
 
     # ----- setup -----------------------------------------------------------------------------------------
     def load_models(self) -> None:
@@ -650,12 +732,17 @@ class Session:
             self.t.model_names[mid] = m.get("name") or mid
             if self.req["vision"] and not m.get("mmproj"):
                 self.t.note(f"{m.get('name') or mid} has no vision file (mmproj): it runs without vision", "warn")
-            if self.req["mtp"] and not (m.get("mtp_head") or m.get("kind") == "mtp"):
+            if self.req["mtp"] != "off" and not (m.get("mtp_head") or m.get("kind") == "mtp"):
                 self.t.note(f"{m.get('name') or mid} has no MTP head: it runs without MTP", "warn")
             if self.req["base_command"]:
                 cmd = self.req["base_command"]
             else:
-                cmd = self.rig.base_command(m, {"vision": self.req["vision"], "mtp": self.req["mtp"]})
+                cmd = self.rig.base_command(m, {"vision": self.req["vision"], "mtp": self.req["mtp"] != "off"})
+            if self.req["moe"]:
+                from .gguf import read_moe
+                m["_moe"] = read_moe(m["path"]) if m.get("path") else None
+                if not m["_moe"]:
+                    self.t.note(f"{m.get('name') or mid} is not a MoE model: experts on the CPU are not tried", "warn")
             self.bases[mid] = parse_command(cmd)
         if not self.models:  # a command only (a profile): its model file stands in for the library model
             cmd = parse_command(self.req["base_command"])
@@ -680,7 +767,9 @@ class Session:
         cfg = {"model": mid, "gpus": sorted(gpus) if gpus else None, "split": "layer" if gpus and len(gpus) > 1 else None,
                "ctx": s.get("ctx_size") or 8192, "ctk": s.get("cache_type_k") or "q8_0", "fa": "on",
                "b": s.get("batch_size") or 2048, "ub": s.get("ubatch_size") or 512, "np": s.get("parallel") or 1,
-               "draft": (s.get("spec_draft_n_max") or 3) if self.req["mtp"] and self.has_mtp(mid) else 0, "cpu_moe": 0}
+               "draft": (s.get("spec_draft_n_max") or 3) if self.req["mtp"] != "off" and self.has_mtp(mid) else 0,
+               "cpu_moe": 0 if (self.models.get(mid) or {}).get("_moe") else None}
+        cfg.update({f"x{i}": False for i in range(len(self.extras))})
         options = self.ctx_options(mid, cfg)
         if options:
             cfg["ctx"] = options[0]
@@ -699,7 +788,7 @@ class Session:
         return self._cards
 
     def command(self, cfg: dict) -> LaunchCommand:
-        return apply(self.bases[cfg["model"]], cfg, self.models[cfg["model"]])
+        return apply(self.bases[cfg["model"]], cfg, self.models[cfg["model"]], self.extras)
 
     def ctx_options(self, mid: str, cfg: dict) -> list[int]:
         """Context lengths to try, biggest first: what the KV cache limit allows, down to the minimum asked for."""
@@ -735,7 +824,10 @@ class Session:
             big = [c["gpu"] for c in sorted(cards, key=lambda c: -c["gib"])]
             out.append(("gpus", [sorted(big[:1]), sorted(big[:2])]))
         if cfg.get("gpus") and len(cfg["gpus"]) > 1 or self.req["gpus"] == "2":
-            out.append(("split", ["layer", "row"]))
+            # tensor: builds with tensor-parallel splitting only; a build without it fails the run, and that is all
+            out.append(("split", ["layer", "row", "tensor"]))
+        if (self.models.get(mid) or {}).get("_moe"):
+            out.append(("cpu_moe", [0, 25, 50, 75, 100]))
         out.append(("ctk", ["q8_0", "f16", "q4_0"]))
         out.append(("ctx", self.ctx_options(mid, cfg)))
         out.append(("ub", [256, 512, 1024, 2048]))
@@ -743,9 +835,16 @@ class Session:
         out.append(("fa", ["on", "off"]))
         if self.t.weights.get("ttft", 0) >= 0.7 or self.req["frames"].get("agent"):
             out.append(("np", [1, 2]))
-        if self.req["mtp"] and self.has_mtp(mid):
-            out.append(("draft", [2, 3, 4]))
-        order = [o for o in (self.t.plan.get("order") or []) if o in KEYS]
+        drafts: list = []
+        if self.req["mtp"] != "off" and self.has_mtp(mid):
+            drafts += [2, 3, 4] + (["off"] if self.req["mtp"] == "both" else [])
+        if self.req["ngram"]:  # n-gram drafting: no draft model, helps answers that repeat their input (code edits)
+            drafts += ["ngram-simple", "ngram-mod"]
+        if drafts:
+            out.append(("draft", drafts))
+        for i in range(len(self.extras)):
+            out.append((f"x{i}", [False, True]))
+        order = [o for o in (self.t.plan.get("order") or []) if o in self.keys]
         if order:
             out.sort(key=lambda d: order.index(d[0]) if d[0] in order else len(order))
         return [(k, v) for k, v in out if len(v) > 1 or k == "ctx"]
@@ -781,7 +880,7 @@ class Session:
         except Exception:  # noqa: BLE001
             pass
         r = {"n": len(self.t.runs) + 1, "stage": stage, "label": label, "config": dict(cfg),
-             "desc": describe(cfg, self.models), "command": shown.to_string(), "status": "running", "reason": "",
+             "desc": describe(cfg, self.models, self.extras), "command": shown.to_string(), "status": "running", "reason": "",
              "metrics": {}, "tests": [], "score": None, "misses": [], "started_at": time.time(), "ended_at": None,
              "launch_id": "", "bench_ids": [], "checklist_runs": [], "log_tail": ""}
         self.t.runs.append(r)
@@ -842,7 +941,7 @@ class Session:
             except OSError:
                 pass
         if r["status"] == "failed" and stage == "search":
-            for k in KEYS:  # remember which change it was: the same value failing twice is not tried again
+            for k in self.keys:  # remember which change it was: the same value failing twice is not tried again
                 if self.best and cfg.get(k) != self.best["config"].get(k):
                     bk = (k, json.dumps(cfg.get(k)))
                     self.bad[bk] = self.bad.get(bk, 0) + 1
@@ -1055,7 +1154,7 @@ class Session:
                 v = _num(w.get(k), 0, 3) if w.get(k) not in (0, "0") else 0.0
                 if v is not None:  # blend: the bubbles stay half of it, so one odd answer cannot undo them
                     self.t.weights[k] = round((self.t.weights[k] + v) / 2, 2)
-            order = [str(o) for o in (p.get("order") or []) if str(o) in KEYS]
+            order = [str(o) for o in (p.get("order") or []) if str(o) in self.keys]
             self.t.plan = {"order": order, "notes": str(p.get("notes") or "")[:400], "from": "assistant"}
             self.t.note("assistant's plan: " + (self.t.plan["notes"] or "weights " + json.dumps(self.t.weights)))
         else:
@@ -1066,7 +1165,7 @@ class Session:
         mid = self.req["models"][0]
         s = self.bases[mid].summary()
         cfg = {"model": mid, "gpus": None, "split": None, "ctx": s.get("ctx_size") or None, "ctk": s.get("cache_type_k"),
-               "fa": None, "b": s.get("batch_size"), "ub": None, "np": s.get("parallel"), "draft": 0, "cpu_moe": 0}
+               "fa": None, "b": s.get("batch_size"), "ub": None, "np": s.get("parallel"), "draft": 0, "cpu_moe": None}
         r = self.execute("default", cfg, "default launch (Settings -> Prefab, nothing changed)")
         if r["status"] == "ok":
             self.ref = dict(r["metrics"])
@@ -1077,9 +1176,10 @@ class Session:
     def try_config(self, cfg: dict, label: str) -> Optional[dict]:
         if self.key(cfg) in self.tried:
             return None
-        for k in KEYS:
+        for k in self.keys:
             if self.best and cfg.get(k) != self.best["config"].get(k) and self.bad.get((k, json.dumps(cfg.get(k))), 0) >= 2:
-                self.skip("search", cfg, label, f"{LABELS[k]} {cfg.get(k)} failed twice already")
+                what = self.extras[int(k[1:])]["text"] if k.startswith("x") else f"{LABELS[k]} {cfg.get(k)}"
+                self.skip("search", cfg, label, f"{what} failed twice already")
                 return None
         ok, why, _ = self.fits(cfg)
         if not ok:
@@ -1105,7 +1205,13 @@ class Session:
         done = lambda: sum(1 for r in self.t.runs if r["stage"] == "search" and r["status"] == "ok")  # noqa: E731
         tries = lambda: sum(1 for r in self.t.runs if r["stage"] == "search" and r["status"] in ("ok", "failed"))  # noqa: E731
         start = self.start_config(self.req["models"][0])
-        self.try_config(start, "starting point: " + describe(start, self.models))
+        if (self.models[start["model"]].get("_moe")) and not self.fits(start)[0]:
+            for pct in (25, 50, 75, 100):  # too big for the cards: move experts to the CPU until it fits
+                if self.fits({**start, "cpu_moe": pct})[0]:
+                    start = {**start, "cpu_moe": pct}
+                    self.t.note(f"it does not fit the cards as it is: starting with {pct}% of the experts on the CPU")
+                    break
+        self.try_config(start, "starting point: " + describe(start, self.models, self.extras))
         if self.best is None:  # make the start fit: smaller context first
             for c in self.ctx_options(start["model"], start)[1:] + [8192, 4096]:
                 if done() or tries() >= attempts:
@@ -1124,7 +1230,7 @@ class Session:
                     cfg = {**base["config"], name: v}
                     if name == "gpus":
                         cfg["split"] = "layer" if len(v) > 1 else None
-                    r = self.try_config(cfg, change_label(cfg, base["config"], self.models))
+                    r = self.try_config(cfg, change_label(cfg, base["config"], self.models, self.extras))
                     improved = improved or (r is not None and r is self.best)
             if not improved:
                 break
@@ -1138,9 +1244,9 @@ class Session:
         good = sorted((r for r in self.t.runs if r["status"] == "ok"), key=lambda r: -(r["score"] or 0))[:8]
         failed = [r for r in self.t.runs if r["status"] == "failed"][-5:]
         dims = {k: v for k, v in self.dims(self.best["config"])}
-        user = ("Runs (best first): " + json.dumps([{"config": {k: r["config"].get(k) for k in KEYS}, "score": r["score"],
+        user = ("Runs (best first): " + json.dumps([{"config": {k: r["config"].get(k) for k in self.keys}, "score": r["score"],
                                                      "metrics": r["metrics"]} for r in good])
-                + "\nFailed: " + json.dumps([{"config": {k: r["config"].get(k) for k in KEYS}, "why": r["reason"]} for r in failed])
+                + "\nFailed: " + json.dumps([{"config": {k: r["config"].get(k) for k in self.keys}, "why": r["reason"]} for r in failed])
                 + "\nSettings and values: " + json.dumps(dims) + f"\nWeights: {json.dumps(self.t.weights)}")
         self.step("the assistant reads the runs")
         ans = self.ask(REVIEW_SYSTEM, user)
@@ -1156,7 +1262,7 @@ class Session:
             if self.key(cfg) in self.tried:
                 continue
             why = str(idea.get("why") or "")[:120]
-            r = self.try_config(cfg, "assistant: " + change_label(cfg, self.best["config"], self.models) + (f" ({why})" if why else ""))
+            r = self.try_config(cfg, "assistant: " + change_label(cfg, self.best["config"], self.models, self.extras) + (f" ({why})" if why else ""))
             if r:
                 r["by"] = "assistant"
 
@@ -1164,7 +1270,7 @@ class Session:
         """Pairs of the changes that came closest to the best, for the runs that are left."""
         base = self.best["config"]
         near = sorted((r for r in self.t.runs if r["status"] == "ok" and r is not self.best), key=lambda r: -(r["score"] or 0))[:5]
-        changes = [{k: r["config"][k] for k in KEYS if r["config"].get(k) != base.get(k)} for r in near]
+        changes = [{k: r["config"][k] for k in self.keys if r["config"].get(k) != base.get(k)} for r in near]
         for i in range(len(changes)):
             for j in range(i + 1, len(changes)):
                 if done() >= budget or tries() >= attempts:
@@ -1172,7 +1278,7 @@ class Session:
                 if set(changes[i]) & set(changes[j]):
                     continue
                 cfg = {**base, **changes[i], **changes[j]}
-                self.try_config(cfg, "together: " + change_label(cfg, base, self.models))
+                self.try_config(cfg, "together: " + change_label(cfg, base, self.models, self.extras))
 
     def final_stage(self) -> None:
         self.t.stage = "final"
