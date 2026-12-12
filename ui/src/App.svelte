@@ -37,6 +37,7 @@
     "/": wrap({ asyncComponent: () => import("./routes/Activity.svelte"), loadingComponent: RouteLoading }),
     "/playground": AlwaysMountedStub,
     "/help": AlwaysMountedStub,
+    "/images": wrap({ asyncComponent: () => import("./routes/Images.svelte"), loadingComponent: RouteLoading }),
     "/models": wrap({ asyncComponent: () => import("./routes/ModelsDash.svelte"), loadingComponent: RouteLoading }),
     "/models/:id": wrap({ asyncComponent: () => import("./routes/ModelDetail.svelte"), loadingComponent: RouteLoading }),
     "/logs": wrap({ asyncComponent: () => import("./routes/LogViewer.svelte"), loadingComponent: RouteLoading }),
@@ -51,6 +52,7 @@
   const routeTitles: Record<string, string> = {
     "/": "Activity",
     "/playground": "Playground",
+    "/images": "Images",
     "/help": "Help",
     "/models": "Models",
     "/activity": "Activity",

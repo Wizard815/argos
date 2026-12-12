@@ -439,3 +439,23 @@ func TestComfy_ShippedTemplatesLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestComfy_ChoicesFromObjectInfo(t *testing.T) {
+	tp, err := ParseTemplate([]byte(`{"defaults":{"checkpoint":"a.safetensors","size":"512"},"workflow":{
+	 "4":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"{{checkpoint}}"}},
+	 "5":{"class_type":"Paint","inputs":{"view_resolution":"{{size}}","note":"x {{prompt}}"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info ObjectInfo
+	json.Unmarshal([]byte(`{
+	 "CheckpointLoaderSimple":{"input":{"required":{"ckpt_name":[["a.safetensors","b.safetensors"]]}}},
+	 "Paint":{"input":{"optional":{"view_resolution":["COMBO",{"options":["512","768"]}]}}}}`), &info)
+	ch := tp.Choices(info)
+	if strings.Join(ch["checkpoint"], ",") != "a.safetensors,b.safetensors" || strings.Join(ch["size"], ",") != "512,768" {
+		t.Fatalf("choices = %v", ch)
+	}
+	if _, ok := ch["prompt"]; ok {
+		t.Fatal("a placeholder inside text is not a combo")
+	}
+}

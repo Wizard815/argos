@@ -252,6 +252,11 @@ savedContextsFile: ""
 #   docker-llama mounts /app/models read-only, so add a writable volume with
 #   ARGOS_DOCKER_VOLUMES, e.g. "/mnt/nvme/slot-cache:/slot-cache"
 slotSavePath: ""
+
+# imageGalleryDir: where the Images page keeps what it makes
+# - optional, default: an "images" folder next to ARGOS_DB (/data/images in the image)
+# - one file per picture or GLB, plus a JSON file with its prompt, seed and stars
+imageGalleryDir: ""
 profiles:
   "coding":
     description: "Coding-focused model routing"

@@ -2,8 +2,8 @@
 title: Images and 3D models from ComfyUI
 summary: Serve ComfyUI workflows (pixel art, SDXL, text or picture to a textured GLB) as Argos models with argos-comfy, on the MI50s, and give the VRAM back when idle.
 category: guides
-tags: [comfyui, images, image-generation, pixel-art, 3d, glb, mesh, triposg, hunyuan3d, gfx906, mi50]
-config_keys: [models.*.cmd, models.*.aliases, models.*.vram, models.*.ttl, includeAliasesInList]
+tags: [comfyui, images, gallery, images-page, stars, image-generation, pixel-art, 3d, glb, mesh, triposg, hunyuan3d, gfx906, mi50]
+config_keys: [models.*.cmd, models.*.aliases, models.*.vram, models.*.ttl, includeAliasesInList, imageGalleryDir]
 updated: 2026-12-12
 ---
 
@@ -70,6 +70,30 @@ Every value a template has a default for can be changed per request under
 
 `n` runs the workflow up to 16 times with seeds counting up from `seed`, so
 a set of candidates can be compared and one remade from its seed later.
+
+## The Images page
+
+**Images** in the sidebar is the everyday way in. It lists every workflow
+Argos can route (a model whose `cmd` runs `argos-comfy`, by its aliases),
+and shows only that workflow's settings. Checkpoints, LoRAs, samplers and
+other lists come from ComfyUI itself, so a new model file shows up without
+editing anything.
+
+- **Make** runs up to 16 at once; each result keeps its seed.
+- Open a result and press **1 to 5** to rate it and go to the next one, **0**
+  to clear, arrows to move. Notes save when you leave the box.
+- **Make again** repeats one result from its seed; **More like it** keeps the
+  settings with new seeds; **Use settings** loads them into the form.
+- **Turn into 3D** sends a picture to a mesh workflow that takes one;
+  **Use as input picture** feeds it to a photo workflow such as
+  `img-pixel-photo`. 3D results open in a viewer (drag to turn).
+- Everything is kept in `imageGalleryDir` (default: an `images` folder next
+  to `ARGOS_DB`, `/data/images` in the container): one PNG or GLB per result
+  and a JSON file with the workflow, prompt, seed, changed settings and stars.
+  The stars are there to train on later.
+
+The page calls `/api/images/*`, which runs the request through Argos's own
+`/v1` routes with your key, so it shows in Activity like any app.
 
 ## Your own workflows
 
