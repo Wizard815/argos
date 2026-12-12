@@ -203,7 +203,11 @@ type Config struct {
 	// that does not set its own, so each model can save and load chat
 	// contexts. The folder must exist and be writable inside the llama.cpp
 	// container. Empty leaves commands as written.
-	SlotSavePath       string            `yaml:"slotSavePath"`
+	SlotSavePath string `yaml:"slotSavePath"`
+	// ImageGalleryDir keeps what the Images page makes (one file per result
+	// and a JSON file with its prompt, seed, settings and stars). Empty uses
+	// an "images" folder next to ARGOS_DB (/data/images in the image).
+	ImageGalleryDir    string            `yaml:"imageGalleryDir"`
 	LogRequests        bool              `yaml:"logRequests"`
 	LogLevel           string            `yaml:"logLevel"`
 	LogTimeFormat      string            `yaml:"logTimeFormat"`

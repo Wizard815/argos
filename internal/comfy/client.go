@@ -359,3 +359,80 @@ func IsJobError(err error) bool {
 	var je *JobError
 	return errors.As(err, &je)
 }
+
+// ObjectInfo is ComfyUI's /object_info: every node class and its inputs.
+type ObjectInfo map[string]struct {
+	Input struct {
+		Required map[string][]json.RawMessage `json:"required"`
+		Optional map[string][]json.RawMessage `json:"optional"`
+	} `json:"input"`
+}
+
+// ObjectInfo reads every node class and its inputs.
+func (c *Client) ObjectInfo(ctx context.Context) (ObjectInfo, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/object_info", nil, "")
+	if err != nil {
+		return nil, fmt.Errorf("ComfyUI at %s isn't answering: %w", c.Base, err)
+	}
+	defer resp.Body.Close()
+	var info ObjectInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&info); err != nil {
+		return nil, fmt.Errorf("reading /object_info: %w", err)
+	}
+	return info, nil
+}
+
+// comboOptions reads a combo input's choices: the old form is a list as the
+// first element, the newer one is "COMBO" with {"options": [...]}.
+func comboOptions(spec []json.RawMessage) []string {
+	if len(spec) == 0 {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(spec[0], &list) == nil {
+		return list
+	}
+	var typ string
+	if json.Unmarshal(spec[0], &typ) == nil && typ == "COMBO" && len(spec) > 1 {
+		var o struct {
+			Options []string `json:"options"`
+		}
+		if json.Unmarshal(spec[1], &o) == nil {
+			return o.Options
+		}
+	}
+	return nil
+}
+
+// Choices returns, for each placeholder that fills a combo input (checkpoint,
+// LoRA, sampler, texture size ...), the values this ComfyUI offers, so a form
+// can show a list instead of a text box.
+func (t *Template) Choices(info ObjectInfo) map[string][]string {
+	out := map[string][]string{}
+	for _, node := range t.Workflow {
+		ct, _ := node["class_type"].(string)
+		ni, ok := info[ct]
+		if !ok {
+			continue
+		}
+		inputs, _ := node["inputs"].(map[string]any)
+		for k, v := range inputs {
+			s, ok := v.(string)
+			if !ok {
+				continue
+			}
+			m := placeholder.FindStringSubmatch(s)
+			if m == nil || m[0] != s {
+				continue
+			}
+			spec := ni.Input.Required[k]
+			if spec == nil {
+				spec = ni.Input.Optional[k]
+			}
+			if opts := comboOptions(spec); len(opts) > 0 {
+				out[m[1]] = opts
+			}
+		}
+	}
+	return out
+}

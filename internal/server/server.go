@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wizard815/Argos/internal/gallery"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,6 +39,10 @@ type Server struct {
 	reload func()
 
 	cfg config.Config
+
+	// the Images page's gallery (imageGalleryDir)
+	galleryMu sync.Mutex
+	gallery   *gallery.Store
 
 	// handedOver: running models given to a replacement server (hot reload)
 	handedMu   sync.Mutex
@@ -541,6 +546,12 @@ func (s *Server) routes() {
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))
+	mux.Handle("GET /api/images/workflows", apiChain.ThenFunc(s.handleImageWorkflows))
+	mux.Handle("POST /api/images/generate", apiChain.ThenFunc(s.handleImageGenerate))
+	mux.Handle("GET /api/images", apiChain.ThenFunc(s.handleImageList))
+	mux.Handle("GET /api/images/{id}/{which}", apiChain.ThenFunc(s.handleImageFile))
+	mux.Handle("POST /api/images/{id}", apiChain.ThenFunc(s.handleImageRate))
+	mux.Handle("DELETE /api/images/{id}", apiChain.ThenFunc(s.handleImageDelete))
 	mux.Handle("GET /api/ctx", apiChain.ThenFunc(s.handleAPICtx))
 	mux.Handle("POST /api/ctx/{action}", apiChain.ThenFunc(s.handleAPICtx))
 	mux.Handle("DELETE /api/ctx/{name}", apiChain.ThenFunc(s.handleAPICtx))
