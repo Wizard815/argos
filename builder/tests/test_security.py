@@ -173,3 +173,45 @@ def test_Security_a_gpu_node_reaches_the_engine_past_the_login(app, client, outs
     assert outside.get("/api/nodes").status_code == 401, "the Nodes page's data still needs the login"
     beat = outside.post("/api/nodes/heartbeat", json={"name": "pc2"}, headers={"Authorization": "Bearer node-token"})
     assert beat.status_code != 401 or "login" not in (beat.get_json() or {}), "past the gate (the engine is not running here)"
+
+
+def _control_key(client, name="titan"):
+    k = client.post("/api/security/keys", json={"name": name}).get_json()["key"]
+    assert client.put(f"/api/security/keys/{k['id']}", json={"rules": {"scheduler": "control"}}).status_code == 200
+    return {"Authorization": f"Bearer {k['key']}"}
+
+
+def test_Security_a_control_key_never_runs_commands(app, client, outside):
+    h = _control_key(client)
+    client.put("/api/security/password", json={"new": "hunter22!"})
+    for path in ("/api/launches", "/api/command/build", "/api/runners/custom", "/api/servers", "/api/mcp/servers"):
+        r = outside.post(path, json={}, headers=h)
+        assert r.status_code == 403 and "log in" in r.get_json()["error"], path
+    assert outside.get("/api/settings", headers=h).status_code == 200, "reading still works"
+
+
+def test_Security_cross_site_requests_are_refused(app, client, outside):
+    # no password: every request is open, so a page on another site is the only thing in the way
+    evil = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Origin": "https://evil.example"}
+    r = outside.post("/api/launches/abc/stop", headers=evil)
+    assert r.status_code == 403 and "another web site" in r.get_json()["error"]
+    assert outside.post("/api/launches/abc/stop", headers={**evil, "Sec-Fetch-Site": "same-site"}).status_code == 403, \
+        "another app on another port of the same server"
+    assert outside.get("/unload", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}).status_code == 403, \
+        "an <img> to the engine's GET /unload"
+    assert outside.get("/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}).status_code == 200, \
+        "a link from another site opens the page"
+    assert outside.get("/api/settings", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200, "the page itself"
+    # old browsers without Fetch Metadata: Origin against Host
+    assert outside.post("/api/launches/abc/stop", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert outside.post("/api/launches/abc/stop", headers={"Origin": "http://localhost"}).status_code != 403, "same host"
+    assert outside.post("/api/launches/abc/stop", headers={"Origin": "https://argos.lan",
+                                                            "X-Forwarded-Host": "argos.lan"}).status_code != 403, \
+        "behind a reverse proxy that names the host"
+    # apps are not browsers and send neither header; a Bearer key cannot be added by another site
+    assert outside.post("/api/launches/abc/stop").status_code != 403
+    assert outside.post("/v1/chat/completions", json={"model": "m"}, headers=evil).status_code != 403, \
+        "the model API stays as its key rules say"
+    basic = {**evil, "Authorization": "Basic " + __import__("base64").b64encode(b"u:argos-x").decode()}
+    assert outside.post("/v1/chat/completions", json={"model": "m"}, headers=basic).status_code == 403, \
+        "browser-kept Basic credentials (GHSA-g4gp-qf3f-4x4w)"
