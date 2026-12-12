@@ -505,7 +505,7 @@ def create_app(config: dict | None = None) -> Flask:
         threading.Thread(target=_power, name="gpu-power", daemon=True).start()
 
     # who may use Argos: the web page password and API keys (Settings -> Security), checked before anything else
-    from .security import MODEL_API_PREFIXES, OPEN_PATHS, SESSION_DAYS, Security, key_from
+    from .security import MODEL_API_PREFIXES, OPEN_PATHS, SESSION_DAYS, Security, cross_site_refusal, key_from, login_only_write
     from datetime import timedelta
     security = Security(store)
     app.extensions["security"] = security
@@ -544,6 +544,10 @@ def create_app(config: dict | None = None) -> Flask:
             request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP") or request.headers.get("Forwarded"))
         if path in OPEN_PATHS or path.startswith("/static/") or inside:
             return None
+        # a page on another web site must not drive this browser's Argos (cross-site request forgery)
+        why = cross_site_refusal(request.method, path, request.headers, request.host, _is_model_api(path))
+        if why:
+            return app.response_class(json.dumps({"ok": False, "error": why}), status=403, mimetype="application/json")
         need_login, need_key = security.password_set(), security.require_key()
         if not need_login and not need_key:
             return None
@@ -563,6 +567,10 @@ def create_app(config: dict | None = None) -> Flask:
         key = key_from(request.headers)
         row = (g.api_key if sent else security.check_key(key)) if key else None
         if row:
+            if login_only_write(path, request.method):
+                return app.response_class(json.dumps({"ok": False, "error": "an API key may not change launches, runners, "
+                                                      "servers, MCP servers, providers or security; log in to Argos"}),
+                                          status=403, mimetype="application/json")
             if not model_api:
                 # outside the model API a key reads (or, with control, changes) Argos's live state: gateway.py
                 from .gateway import scheduler_refusal
