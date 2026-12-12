@@ -1,0 +1,49 @@
+# ComfyUI on the MI50s (gfx906), for Argos's image and 3D models.
+#
+# One container. Argos reaches it as http://comfyui:8188 on ai_net and serves
+# its workflows as models (img-pixel, mesh-dnd, ...) through argos-comfy; see
+# docs/kb/guides/model-runtime/comfyui-images-and-3d.md.
+#
+#   docker compose -f docker/comfyui/docker-compose.yml up -d
+#   docker logs -f comfyui          # first start installs the 3D nodes (a few minutes)
+#
+# Everything ComfyUI keeps (models, custom nodes, its venv, outputs) lives in
+# COMFY_DATA, so a new image keeps them.
+services:
+  comfyui:
+    image: docker.io/mixa3607/comfyui-gfx906:v0.48.0-rocm-10.1
+    container_name: comfyui
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/argos/argos-setup.sh"]
+    # --disable-dynamic-vram: ComfyUI 0.34+ needs it on gfx906 with ROCm 7.14+
+    command: ["--listen", "0.0.0.0", "--port", "8188", "--disable-dynamic-vram"]
+    environment:
+      PERSISTENCE_PATH: /data
+      VENV_NAME: venv
+      # 1 = also fetch birefnet (background removal) and the pixel-art-xl LoRA on first start.
+      # The SDXL checkpoint is yours to pick: put it in ${COMFY_DATA}/models/checkpoints.
+      COMFY_FETCH_MODELS: "1"
+      # pick the MI50(s) ComfyUI may use, in rocm-smi numbering
+      HIP_VISIBLE_DEVICES: "${COMFY_GPUS:-0}"
+      MIOPEN_FIND_MODE: FAST
+      HF_HOME: /data/hf-cache
+    volumes:
+      - ${COMFY_DATA:-/mnt/user/appdata/comfyui}:/data
+      - ./argos-setup.sh:/argos/argos-setup.sh:ro
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      # the render group id differs per host: `stat -c %g /dev/dri/renderD128`
+      - "${RENDER_GID:-render}"
+    security_opt:
+      - seccomp=unconfined
+    shm_size: 8g
+    ports:
+      - "8188:8188"
+    networks: [ai_net]
+
+networks:
+  ai_net:
+    external: true

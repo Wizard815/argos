@@ -21,6 +21,8 @@ COPY . .
 RUN make linux-amd64
 # argos-node: runs a model on another PC when the pool places it there (see docker/node)
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o build/argos-node ./cmd/argos-node
+# argos-comfy: serves ComfyUI workflows as image and 3D models (docker/comfyui)
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o build/argos-comfy ./cmd/argos-comfy
 
 # ---- runtime: your llama.cpp image plus Argos ----
 FROM ${BASE_IMAGE}:${BASE_TAG}
@@ -62,6 +64,9 @@ ENV PATH="/opt/venv/bin:/app/bin:$PATH"
 
 COPY --from=engine /src/build/argos-linux-amd64 /app/argos
 COPY --from=engine /src/build/argos-node /app/bin/argos-node
+COPY --from=engine /src/build/argos-comfy /app/bin/argos-comfy
+# the shipped ComfyUI workflow templates; copy them to /data/comfy/workflows to change them
+COPY docker/comfyui/workflows /app/comfy-workflows
 # The remote-llama wrapper ships in the image so /app/bin/remote-llama always
 # exists and is executable. A host mount can still shadow it -- that is how it
 # stays editable without a rebuild -- and the entrypoint re-asserts the mode on

@@ -339,6 +339,28 @@ func TestServer_AudioAPIRewritesUpstreamPath(t *testing.T) {
 	}
 }
 
+func TestServer_MeshGenerationsRouteByModel(t *testing.T) {
+	var gotPath string
+	local := newStubRouter([]string{"mesh-dnd"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+	}
+	s := newTestServer(local)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/meshes/generations", strings.NewReader(`{"model":"mesh-dnd","prompt":"a dwarf"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK || gotPath != "/v1/meshes/generations" {
+		t.Fatalf("status=%d path=%q body=%q", w.Code, gotPath, w.Body.String())
+	}
+	if got := captureFieldsFor("/v1/meshes/generations"); got != captureReqAll|captureRespHeaders {
+		t.Errorf("a GLB answer should not be captured: %v", got)
+	}
+}
+
 func TestServer_UnknownPathReturns404(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""))
 

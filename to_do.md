@@ -67,8 +67,9 @@ Open items from building and testing Argos on Windows (RTX 3060) and Unraid
 - [ ] Image models made of several files (diffusion model + VAE + text
       encoder): group the parts automatically instead of typing them into
       the model's extra arguments.
-- [ ] ComfyUI as a runner (served under `/comfyui/`), using the gfx906
-      PyTorch builds on the MI50s.
+- [x] ComfyUI as a runner: `argos-comfy` serves saved workflows as image
+      and 3D models (`docker/comfyui/`, 2026-12-12). Not yet run on a real
+      MI50.
 - [ ] "Served by" choice on the Models page, not only in Servers -> Local.
 - [ ] The engine's own GPU readings should use the rocm-smi / nvidia-smi set
       in Settings -> GPU tools (today only the builder does).

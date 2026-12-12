@@ -188,6 +188,8 @@ var modelPostJSONRoutes = []string{
 	"/v1/audio/speech",
 	"/v1/audio/voices",
 	"/v1/images/generations",
+	// 3D models (GLB) from ComfyUI workflows through cmd/argos-comfy
+	"/v1/meshes/generations",
 	"/sdapi/v1/txt2img",
 
 	// llama.cpp decision models (Julia-1, Laya, Kev, lev, OpenJev, Clef):

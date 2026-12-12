@@ -1,0 +1,163 @@
+{
+  "kind": "mesh",
+  "description": "Text -> DnD-style character picture (SDXL) -> untextured GLB, faster; for blockouts and 3D printing.",
+  "defaults": {
+    "checkpoint": "sd_xl_base_1.0.safetensors",
+    "steps": 25,
+    "cfg": 6.5,
+    "sampler": "dpmpp_2m",
+    "scheduler": "karras",
+    "negative": "multiple characters, cropped, cut off feet, busy background, scenery, floor, shadow, text, watermark, blurry",
+    "style": "single fantasy tabletop miniature character, full body, standing pose, front view, centered, whole figure in frame, plain white background, soft even lighting, detailed sculpt",
+    "bg_model": "birefnet.safetensors",
+    "mesh_steps": 25,
+    "guidance": 7.0,
+    "octree_depth": 8
+  },
+  "output_node": "36",
+  "preview_node": "20",
+  "workflow": {
+    "4": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "{{checkpoint}}"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": "{{width}}",
+        "height": "{{height}}",
+        "batch_size": 1
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{prompt}}, {{style}}",
+        "clip": [
+          "4",
+          1
+        ]
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{negative}}",
+        "clip": [
+          "4",
+          1
+        ]
+      }
+    },
+    "3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "4",
+          0
+        ],
+        "seed": "{{seed}}",
+        "steps": "{{steps}}",
+        "cfg": "{{cfg}}",
+        "sampler_name": "{{sampler}}",
+        "scheduler": "{{scheduler}}",
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "latent_image": [
+          "5",
+          0
+        ],
+        "denoise": 1.0
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "3",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    },
+    "20": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "8",
+          0
+        ],
+        "filename_prefix": "argos/mesh-ref"
+      }
+    },
+    "30": {
+      "class_type": "LoadBackgroundRemovalModel",
+      "inputs": {
+        "bg_removal_name": "{{bg_model}}"
+      }
+    },
+    "31": {
+      "class_type": "RemoveBackground",
+      "inputs": {
+        "bg_removal_model": [
+          "30",
+          0
+        ],
+        "image": [
+          "8",
+          0
+        ]
+      }
+    },
+    "32": {
+      "class_type": "TripoSGLoaderROCm",
+      "inputs": {
+        "precision": "fp16"
+      }
+    },
+    "33": {
+      "class_type": "TripoSGImageToMeshROCm",
+      "inputs": {
+        "model": [
+          "32",
+          0
+        ],
+        "image": [
+          "8",
+          0
+        ],
+        "mask": [
+          "31",
+          0
+        ],
+        "steps": "{{mesh_steps}}",
+        "guidance": "{{guidance}}",
+        "seed": "{{seed}}",
+        "octree_depth": "{{octree_depth}}",
+        "attention": "auto",
+        "keep_loaded": false
+      }
+    },
+    "36": {
+      "class_type": "SaveGLB",
+      "inputs": {
+        "mesh": [
+          "33",
+          0
+        ],
+        "filename_prefix": "3d/argos/gray"
+      }
+    }
+  }
+}

@@ -47,6 +47,7 @@ var captureFieldsByPath = map[string]captureFields{
 	"/v1/audio/transcriptions": captureReqHeaders | captureRespHeaders | captureRespBody,
 	"/v1/images/generations":   captureReqAll | captureRespHeaders,
 	"/v1/images/edits":         captureReqHeaders | captureRespHeaders,
+	"/v1/meshes/generations":   captureReqAll | captureRespHeaders,
 	"/sdapi/v1/txt2img":        captureReqAll | captureRespHeaders,
 	"/sdapi/v1/img2img":        captureReqHeaders | captureRespHeaders,
 	// Embedding answers are just vectors: ~130 KB a call, 99.5% of the capture
