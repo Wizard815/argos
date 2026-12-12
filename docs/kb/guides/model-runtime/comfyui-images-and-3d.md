@@ -51,14 +51,17 @@ models:
 
 ## Shipped workflows
 
-| Name | Makes |
-|---|---|
-| `img-sdxl` | a picture from any SDXL checkpoint |
-| `img-pixel` | pixel art: SDXL + the pixel-art-xl LoRA, snapped to a 1/8 grid |
-| `img-pixel-photo` | pixel art of a photo (send it to `/v1/images/edits`) |
-| `mesh-image` | a picture of one object -> textured GLB (TripoSG + Hunyuan3D-2.1 Paint) |
-| `mesh-dnd` | text -> DnD-style character picture -> textured GLB |
-| `mesh-dnd-gray` | the same without paint: faster, for blockouts and 3D printing |
+| Name | On the page | Makes |
+|---|---|---|
+| `img-sdxl` | Picture | a picture from any SDXL checkpoint |
+| `img-pixel` | Pixel art | pixel art: SDXL + the pixel-art-xl LoRA, snapped to a 1/8 grid |
+| `img-pixel-photo` | Pixel art from a photo | pixel art of a photo (send it to `/v1/images/edits`) |
+| `mesh-image` | 3D from a picture | a picture of one object -> textured GLB (TripoSG + Hunyuan3D-2.1 Paint) |
+| `mesh-dnd` | 3D figure | text -> DnD-style character picture -> textured GLB |
+| `mesh-dnd-gray` | 3D figure (no paint) | the same without paint: faster, for blockouts and 3D printing |
+
+The 3D models have no rig (no bones). Open the GLB in Blender to rig, sculpt
+or repaint it.
 
 Every value a template has a default for can be changed per request under
 `vars`, for example a different checkpoint, chunkier pixels or a smaller mesh:
@@ -79,14 +82,34 @@ and shows only that workflow's settings. Checkpoints, LoRAs, samplers and
 other lists come from ComfyUI itself, so a new model file shows up without
 editing anything.
 
-- **Make** runs up to 16 at once; each result keeps its seed.
+- **Kind** shows each template's `"label"` ("Pixel art"); the id is only a
+  fallback.
+- **Presets** are one-tap add-ons for the prompt ("One figure, white
+  background", "Tabletop mini"). **Save this prompt as a preset** keeps your
+  own in the browser.
+- **Ask the assistant**: pick any chat model, write what should change ("make
+  him older, blue cloak") and it rewrites the prompt. In the viewer, **Use my
+  note to make a new one** does the same with the note and makes a new batch.
+- **Your pictures** holds inputs for workflows that take a picture. Add
+  several at once, or **Add to my pictures** from the gallery. They are kept
+  in the gallery (kind "Your pictures") and stay in the tray, even after a
+  reload, until a **Make** uses them; Make runs each in turn.
+- **Make** runs up to 16 at once; each result keeps its seed and gets a name
+  from the prompt ("Dwarf cleric"), which you can change in the viewer.
 - Open a result and press **1 to 5** to rate it and go to the next one, **0**
   to clear, arrows to move. Notes save when you leave the box.
 - **Make again** repeats one result from its seed; **More like it** keeps the
   settings with new seeds; **Use settings** loads them into the form.
 - **Turn into 3D** sends a picture to a mesh workflow that takes one;
-  **Use as input picture** feeds it to a photo workflow such as
-  `img-pixel-photo`. 3D results open in a viewer (drag to turn).
+  **Redo as pixel art** puts it in Your pictures with `img-pixel-photo`.
+  3D results open in a viewer (drag to turn).
+- **Select** picks several results (or all shown) to rate, download as one
+  zip, add to Your pictures, or delete.
+- **Clean-up** deletes the files of results rated 1 (or 1-2, up to 1-4) stars
+  after N days. The JSON stays, marked `pruned`, as a "not this" example for
+  training; unrated results are never touched. It runs at most once an hour
+  while the page is used, or now with **Clean up N now**. Settings live in
+  `settings.json` in the gallery folder.
 - Everything is kept in `imageGalleryDir` (default: an `images` folder next
   to `ARGOS_DB`, `/data/images` in the container): one PNG or GLB per result
   and a JSON file with the workflow, prompt, seed, changed settings and stars.
@@ -103,7 +126,7 @@ The page calls `/api/images/*`, which runs the request through Argos's own
    `"{{seed}}"`, `"{{width}}"`, `"{{height}}"`, `"{{steps}}"`, `"{{cfg}}"`,
    `"{{image}}"` (the uploaded picture's name for a LoadImage node), or any
    name you give a default.
-3. Set `"kind"` (`image` or `mesh`) and `"output_node"` (the Save node whose
+3. Set `"kind"` (`image` or `mesh`), `"label"` (the name on the page) and `"output_node"` (the Save node whose
    files go back).
 4. Copy the shipped folder to `/data/comfy/workflows`, add the file, point
    `--workflows` there and add the name to `aliases`.

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -33,6 +34,13 @@ import (
 //	GET    /api/images/{id}/preview     the picture a mesh was made from
 //	POST   /api/images/{id}             {stars, note}
 //	DELETE /api/images/{id}
+//	POST   /api/images/upload           {image, title} -> a gallery entry to use as input
+//	POST   /api/images/bulk             {ids, action: rate|delete, stars}
+//	GET    /api/images/zip?ids=a,b      the files of several entries as one zip
+//	GET    /api/images/settings         clean-up settings
+//	POST   /api/images/settings         {cleanup_stars, cleanup_days}
+//	POST   /api/images/cleanup          {dry_run} -> how many it pruned (or would)
+//	POST   /api/images/refine           {model, prompt, negative_prompt, note} -> a new prompt
 //
 // generate runs the request through Argos's own /v1 routes with the caller's
 // headers, so keys, the activity log and model loading work as for any app.
@@ -42,6 +50,7 @@ type imageWorkflow struct {
 	ID          string              `json:"id"`
 	ArgosModel  string              `json:"argos_model"`
 	Kind        comfy.Kind          `json:"kind"`
+	Label       string              `json:"label"`
 	Description string              `json:"description,omitempty"`
 	Defaults    map[string]any      `json:"defaults"`
 	Vars        []string            `json:"vars"`
@@ -167,7 +176,11 @@ func (s *Server) imageWorkflows(ctx context.Context) ([]imageWorkflow, []string)
 				continue
 			}
 			t := cm.templates[n]
-			w := imageWorkflow{ID: n, ArgosModel: cm.model, Kind: t.Kind, Description: t.Description,
+			label := t.Label
+			if label == "" {
+				label = n
+			}
+			w := imageWorkflow{ID: n, ArgosModel: cm.model, Kind: t.Kind, Label: label, Description: t.Description,
 				Defaults: t.Defaults, Vars: t.Vars(), NeedsImage: t.Uses("image"), UsesPrompt: t.Uses("prompt")}
 			if info != nil {
 				w.Choices = t.Choices(info)
@@ -239,6 +252,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 	store := s.galleryStore()
 
 	var input []byte
+	title := ""
 	switch {
 	case req.Source != "":
 		if !gallery.ValidID(req.Source) {
@@ -256,6 +270,10 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input = data
+		title = e.Title
+		if title == "" {
+			title = gallery.TitleFrom(e.Prompt)
+		}
 	case req.Image != "":
 		raw := req.Image
 		if _, rest, ok := strings.Cut(raw, ","); ok && strings.HasPrefix(raw, "data:") {
@@ -278,20 +296,14 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 		imgError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	inner, err := http.NewRequestWithContext(r.Context(), http.MethodPost, path, body)
+	start := time.Now()
+	rec, err := s.innerCall(r, path, body, ctype)
 	if err != nil {
 		imgError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	inner.Header = r.Header.Clone()
-	inner.Header.Set("Content-Type", ctype)
-	inner.Header.Del("Content-Length")
-	inner.Header.Del("Accept-Encoding")
-	inner.RemoteAddr = r.RemoteAddr
-	start := time.Now()
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, inner)
 	took := time.Since(start)
+	go store.AutoPrune(time.Now())
 	if rec.Code != http.StatusOK {
 		imgError(w, rec.Code, upstreamMessage(rec.Body.Bytes()))
 		return
@@ -325,7 +337,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 		if d.Preview != "" {
 			preview, _ = base64.StdEncoding.DecodeString(d.Preview)
 		}
-		e := &gallery.Entry{Kind: string(wf.Kind), Model: wf.ID, Prompt: req.Prompt, Negative: req.NegativePrompt,
+		e := &gallery.Entry{Kind: string(wf.Kind), Model: wf.ID, Title: title, Prompt: req.Prompt, Negative: req.NegativePrompt,
 			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, Batch: batch, Mime: mime,
 			Duration: took.Milliseconds() / int64(max(1, len(resp.Data)))}
 		if err := store.Save(e, data, preview); err != nil {
@@ -338,6 +350,23 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 		entries = []gallery.Entry{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"batch": batch, "entries": entries, "warning": saveErr, "took_ms": took.Milliseconds()})
+}
+
+// innerCall runs a request through Argos's own routes with the caller's
+// headers (key, priority), so it is logged and scheduled like any app's.
+func (s *Server) innerCall(r *http.Request, path string, body io.Reader, ctype string) (*httptest.ResponseRecorder, error) {
+	inner, err := http.NewRequestWithContext(r.Context(), http.MethodPost, path, body)
+	if err != nil {
+		return nil, err
+	}
+	inner.Header = r.Header.Clone()
+	inner.Header.Set("Content-Type", ctype)
+	inner.Header.Del("Content-Length")
+	inner.Header.Del("Accept-Encoding")
+	inner.RemoteAddr = r.RemoteAddr
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, inner)
+	return rec, nil
 }
 
 // buildImageCall turns the page's request into the /v1 call for the workflow.
@@ -435,6 +464,7 @@ func (s *Server) handleImageList(w http.ResponseWriter, r *http.Request) {
 			"warning": "no gallery folder: set imageGalleryDir in the config"})
 		return
 	}
+	store.AutoPrune(time.Now())
 	list, total, err := store.List(f)
 	if err != nil {
 		imgError(w, http.StatusInternalServerError, err.Error())
@@ -495,12 +525,13 @@ func (s *Server) handleImageRate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Stars *int    `json:"stars"`
 		Note  *string `json:"note"`
+		Title *string `json:"title"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
 		imgError(w, http.StatusBadRequest, "send {\"stars\": 0-5, \"note\": \"...\"}")
 		return
 	}
-	updated, err := store.Rate(e.ID, body.Stars, body.Note)
+	updated, err := store.Rate(e.ID, body.Stars, body.Note, body.Title)
 	if err != nil {
 		imgError(w, http.StatusBadRequest, err.Error())
 		return
@@ -518,4 +549,290 @@ func (s *Server) handleImageDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": e.ID})
+}
+
+// maxBulk caps how many entries one bulk call or zip may touch.
+const maxBulk = 500
+
+func (s *Server) handleImageBulk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
+		Stars  int      `json:"stars"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		imgError(w, http.StatusBadRequest, "send {\"ids\": [...], \"action\": \"rate\" or \"delete\"}")
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > maxBulk {
+		imgError(w, http.StatusBadRequest, fmt.Sprintf("pick 1 to %d entries", maxBulk))
+		return
+	}
+	for _, id := range body.IDs {
+		if !gallery.ValidID(id) {
+			imgError(w, http.StatusBadRequest, "not a gallery id: "+id)
+			return
+		}
+	}
+	store := s.galleryStore()
+	done := 0
+	var failed []string
+	for _, id := range body.IDs {
+		var err error
+		switch body.Action {
+		case "rate":
+			stars := body.Stars
+			_, err = store.Rate(id, &stars, nil, nil)
+		case "delete":
+			err = store.Delete(id)
+		default:
+			imgError(w, http.StatusBadRequest, "action is rate or delete")
+			return
+		}
+		if err != nil {
+			failed = append(failed, id)
+			continue
+		}
+		done++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"done": done, "failed": failed})
+}
+
+func (s *Server) handleImageZip(w http.ResponseWriter, r *http.Request) {
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	if len(ids) == 0 || ids[0] == "" || len(ids) > maxBulk {
+		imgError(w, http.StatusBadRequest, fmt.Sprintf("pick 1 to %d entries", maxBulk))
+		return
+	}
+	store := s.galleryStore()
+	var entries []gallery.Entry
+	for _, id := range ids {
+		if !gallery.ValidID(id) {
+			imgError(w, http.StatusBadRequest, "not a gallery id: "+id)
+			return
+		}
+		if e, ok := store.Get(id); ok && e.File != "" && !e.Pruned {
+			entries = append(entries, e)
+		}
+	}
+	if len(entries) == 0 {
+		imgError(w, http.StatusNotFound, "none of those are in the gallery")
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="argos-images.zip"`)
+	zw := zip.NewWriter(w)
+	for _, e := range entries {
+		base := e.ID
+		if t := fileSafe(e.Title); t != "" {
+			base = t + "-" + e.ID
+		}
+		add := func(name, file string) {
+			f, err := os.Open(store.Path(file))
+			if err != nil {
+				return
+			}
+			defer f.Close()
+			if out, err := zw.Create(name); err == nil {
+				io.Copy(out, f)
+			}
+		}
+		add(base+filepath.Ext(e.File), e.File)
+		if e.Preview != "" {
+			add(base+"-preview.png", e.Preview)
+		}
+		if meta, err := json.MarshalIndent(e, "", "  "); err == nil {
+			if out, err := zw.Create(base + ".json"); err == nil {
+				out.Write(meta)
+			}
+		}
+	}
+	zw.Close()
+}
+
+// fileSafe keeps letters, digits and dashes of a name for a zip entry.
+func fileSafe(t string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(t) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteRune(c)
+		case c == ' ' || c == '-' || c == '_':
+			if b.Len() > 0 && !strings.HasSuffix(b.String(), "-") {
+				b.WriteByte('-')
+			}
+		}
+		if b.Len() >= 40 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func (s *Server) handleImageSettings(w http.ResponseWriter, r *http.Request) {
+	store := s.galleryStore()
+	if r.Method == http.MethodPost {
+		var st gallery.Settings
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&st); err != nil {
+			imgError(w, http.StatusBadRequest, "send {\"cleanup_stars\": 0-4, \"cleanup_days\": 0-3650}")
+			return
+		}
+		if err := store.SaveSettings(st); err != nil {
+			imgError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	st := store.LoadSettings()
+	n, _ := store.Prune(st.CleanupStars, time.Duration(st.CleanupDays)*24*time.Hour, time.Now(), true)
+	writeJSON(w, http.StatusOK, map[string]any{"settings": st, "would_prune": n})
+}
+
+func (s *Server) handleImageCleanup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DryRun bool `json:"dry_run"`
+	}
+	json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&body)
+	store := s.galleryStore()
+	st := store.LoadSettings()
+	if st.CleanupStars == 0 {
+		imgError(w, http.StatusBadRequest, "clean-up is off: pick which stars to clean up first")
+		return
+	}
+	n, err := store.Prune(st.CleanupStars, time.Duration(st.CleanupDays)*24*time.Hour, time.Now(), body.DryRun)
+	if err != nil {
+		imgError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pruned": n, "dry_run": body.DryRun})
+}
+
+// refineSystem tells the chat model how to fold a note into a prompt.
+const refineSystem = `You rewrite prompts for an image generator (Stable Diffusion XL).
+You get the current prompt, the current negative prompt and a note from the person about what to change.
+Keep what the note doesn't mention. Apply every change the note asks for.
+Write prompts as short comma-separated phrases, most important first.
+Answer with JSON only: {"prompt": "...", "negative_prompt": "..."}`
+
+func (s *Server) handleImageRefine(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model    string `json:"model"`
+		Prompt   string `json:"prompt"`
+		Negative string `json:"negative_prompt"`
+		Note     string `json:"note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		imgError(w, http.StatusBadRequest, "send {\"model\", \"prompt\", \"note\"}")
+		return
+	}
+	if strings.TrimSpace(body.Note) == "" {
+		imgError(w, http.StatusBadRequest, "write a note first: what should change?")
+		return
+	}
+	if body.Model == "" {
+		imgError(w, http.StatusBadRequest, "pick a chat model to rewrite the prompt")
+		return
+	}
+	user := fmt.Sprintf("Prompt: %s\nNegative prompt: %s\nNote: %s", body.Prompt, body.Negative, body.Note)
+	req, _ := json.Marshal(map[string]any{
+		"model": body.Model, "temperature": 0.4, "max_tokens": 600, "stream": false,
+		"messages": []map[string]string{{"role": "system", "content": refineSystem}, {"role": "user", "content": user}},
+	})
+	rec, err := s.innerCall(r, "/v1/chat/completions", bytes.NewReader(req), "application/json")
+	if err != nil {
+		imgError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if rec.Code != http.StatusOK {
+		imgError(w, rec.Code, "the chat model failed: "+upstreamMessage(rec.Body.Bytes()))
+		return
+	}
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || len(resp.Choices) == 0 {
+		imgError(w, http.StatusBadGateway, "the chat model answered something that isn't a chat reply")
+		return
+	}
+	out, ok := parseRefine(resp.Choices[0].Message.Content)
+	if !ok {
+		imgError(w, http.StatusBadGateway, "the chat model didn't give back a prompt; try again or pick another model")
+		return
+	}
+	if out.Negative == "" {
+		out.Negative = body.Negative
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompt": out.Prompt, "negative_prompt": out.Negative})
+}
+
+type refineOut struct {
+	Prompt   string `json:"prompt"`
+	Negative string `json:"negative_prompt"`
+}
+
+// parseRefine finds the JSON object in a model reply (models like to wrap it
+// in code fences or thinking).
+func parseRefine(text string) (refineOut, bool) {
+	if i := strings.LastIndex(text, "</think>"); i >= 0 {
+		text = text[i+len("</think>"):]
+	}
+	start, end := strings.Index(text, "{"), strings.LastIndex(text, "}")
+	if start < 0 || end <= start {
+		return refineOut{}, false
+	}
+	var out refineOut
+	if err := json.Unmarshal([]byte(text[start:end+1]), &out); err != nil {
+		return refineOut{}, false
+	}
+	out.Prompt = strings.TrimSpace(out.Prompt)
+	out.Negative = strings.TrimSpace(out.Negative)
+	return out, out.Prompt != ""
+}
+
+// handleImageUpload keeps a picture of the person's own in the gallery
+// (model "upload"), so it can be an input for any number of runs.
+func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Image string `json:"image"`
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 48<<20)).Decode(&body); err != nil {
+		imgError(w, http.StatusBadRequest, "send {\"image\": base64 or data URL}")
+		return
+	}
+	raw := body.Image
+	if _, rest, ok := strings.Cut(raw, ","); ok && strings.HasPrefix(raw, "data:") {
+		raw = rest
+	}
+	data, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(data) == 0 {
+		imgError(w, http.StatusBadRequest, "image must be base64 or a data: URL")
+		return
+	}
+	mime := http.DetectContentType(data)
+	if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
+		imgError(w, http.StatusBadRequest, "use a PNG, JPEG or WebP picture")
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if i := strings.LastIndex(title, "."); i > 0 {
+		title = title[:i]
+	}
+	if len(title) > 80 || strings.ContainsAny(title, "\r\n") {
+		title = ""
+	}
+	store := s.galleryStore()
+	if store.Dir() == "" {
+		imgError(w, http.StatusBadRequest, "no gallery folder: set imageGalleryDir in the config")
+		return
+	}
+	e := &gallery.Entry{Kind: "image", Model: "upload", Title: title, Mime: mime, Batch: gallery.NewID(time.Now())}
+	if err := store.Save(e, data, nil); err != nil {
+		imgError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
 }

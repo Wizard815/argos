@@ -1,5 +1,6 @@
 {
   "kind": "image",
+  "label": "Pixel art from a photo",
   "description": "Photo of a person (or anything) -> pixel art of it: SDXL img2img with the pixel-art-xl LoRA, then snapped to a pixel grid. Send the photo to /v1/images/edits; prompt describes them (\"a woman with red hair, smiling\"). vars.strength 0.4 keeps more of the photo, 0.8 more of the style.",
   "defaults": {
     "checkpoint": "sd_xl_base_1.0.safetensors",

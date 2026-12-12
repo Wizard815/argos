@@ -21,10 +21,13 @@ import (
 
 // Entry is one saved result.
 type Entry struct {
-	ID       string         `json:"id"`
-	Created  time.Time      `json:"created"`
-	Kind     string         `json:"kind"` // image or mesh
-	Model    string         `json:"model"`
+	ID      string    `json:"id"`
+	Created time.Time `json:"created"`
+	Kind    string    `json:"kind"` // image or mesh
+	Model   string    `json:"model"`
+	// Title is the short name shown on the card ("Dwarf cleric"): made from
+	// the prompt, renamed by hand.
+	Title    string         `json:"title,omitempty"`
 	Prompt   string         `json:"prompt"`
 	Negative string         `json:"negative,omitempty"`
 	Seed     int64          `json:"seed"`
@@ -34,22 +37,68 @@ type Entry struct {
 	// used as the photo for pixel art).
 	Source string `json:"source,omitempty"`
 	// Batch groups the results of one request.
-	Batch    string `json:"batch"`
-	File     string `json:"file"`
-	Mime     string `json:"mime"`
-	Preview  string `json:"preview,omitempty"`
-	Stars    int    `json:"stars"`
-	Note     string `json:"note,omitempty"`
-	Duration int64  `json:"duration_ms,omitempty"`
+	Batch   string `json:"batch"`
+	File    string `json:"file"`
+	Mime    string `json:"mime"`
+	Preview string `json:"preview,omitempty"`
+	Stars   int    `json:"stars"`
+	Note    string `json:"note,omitempty"`
+	// Pruned: the clean-up deleted the file of a low-rated result. The record
+	// stays (prompt, settings, stars) as a "not this" example for training,
+	// but it no longer shows in the gallery.
+	Pruned   bool  `json:"pruned,omitempty"`
+	Duration int64 `json:"duration_ms,omitempty"`
+}
+
+// TitleFrom makes a short name from a prompt: its first phrase, without a
+// leading article, capitalised, at most about 40 characters.
+func TitleFrom(prompt string) string {
+	t := strings.TrimSpace(strings.SplitN(strings.SplitN(prompt, "\n", 2)[0], ",", 2)[0])
+	low := strings.ToLower(t)
+	for _, a := range []string{"a ", "an ", "the "} {
+		if strings.HasPrefix(low, a) {
+			t = strings.TrimSpace(t[len(a):])
+			break
+		}
+	}
+	if len(t) > 40 {
+		cut := strings.LastIndex(t[:40], " ")
+		if cut < 15 {
+			cut = 40
+		}
+		t = strings.TrimSpace(t[:cut])
+	}
+	if t == "" {
+		return ""
+	}
+	return strings.ToUpper(t[:1]) + t[1:]
+}
+
+func withTitle(e Entry) Entry {
+	if e.Title == "" {
+		e.Title = TitleFrom(e.Prompt)
+	}
+	return e
 }
 
 // Store is a folder of entries.
 type Store struct {
-	dir     string
-	mu      sync.Mutex
-	entries map[string]*Entry
-	loaded  bool
+	dir       string
+	mu        sync.Mutex
+	entries   map[string]*Entry
+	loaded    bool
+	lastPrune time.Time
 }
+
+// Settings are the gallery's own choices, kept in settings.json in its folder.
+type Settings struct {
+	// CleanupStars: results rated 1 to this many stars lose their file after
+	// CleanupDays. 0 = off. Unrated results are never touched.
+	CleanupStars int `json:"cleanup_stars"`
+	CleanupDays  int `json:"cleanup_days"`
+}
+
+const settingsFile = "settings.json"
 
 // New returns a store in dir (created on first save).
 func New(dir string) *Store { return &Store{dir: dir, entries: map[string]*Entry{}} }
@@ -125,6 +174,9 @@ func (s *Store) Save(e *Entry, data, preview []byte) error {
 		e.Created = time.Now()
 	}
 	e.ID = NewID(e.Created)
+	if e.Title == "" {
+		e.Title = TitleFrom(e.Prompt)
+	}
 	e.File = e.ID + extFor(e.Mime)
 	if err := os.WriteFile(filepath.Join(s.dir, e.File), data, 0o644); err != nil {
 		return err
@@ -173,12 +225,15 @@ func (s *Store) List(f Filter) ([]Entry, int, error) {
 	}
 	var all []Entry
 	for _, e := range s.entries {
+		if e.Pruned {
+			continue
+		}
 		if (f.Kind != "" && e.Kind != f.Kind) || (f.Model != "" && e.Model != f.Model) ||
 			e.Stars < f.MinStars || (f.Batch != "" && e.Batch != f.Batch) ||
 			(f.Before != "" && e.ID >= f.Before) {
 			continue
 		}
-		all = append(all, *e)
+		all = append(all, withTitle(*e))
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
 	total := len(all)
@@ -197,14 +252,14 @@ func (s *Store) Get(id string) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	return *e, true
+	return withTitle(*e), true
 }
 
 // Path is the full path of a file of the entry (its File or Preview).
 func (s *Store) Path(name string) string { return filepath.Join(s.dir, filepath.Base(name)) }
 
-// Rate sets stars (0 to 5) and the note.
-func (s *Store) Rate(id string, stars *int, note *string) (Entry, error) {
+// Rate sets stars (0 to 5), the note and the title.
+func (s *Store) Rate(id string, stars *int, note, title *string) (Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.load()
@@ -224,10 +279,17 @@ func (s *Store) Rate(id string, stars *int, note *string) (Entry, error) {
 		}
 		e.Note = *note
 	}
+	if title != nil {
+		t := strings.TrimSpace(*title)
+		if len(t) > 80 || strings.ContainsAny(t, "\r\n") {
+			return Entry{}, errors.New("the name is one line, at most 80 characters")
+		}
+		e.Title = t
+	}
 	if err := s.writeEntry(e); err != nil {
 		return Entry{}, err
 	}
-	return *e, nil
+	return withTitle(*e), nil
 }
 
 // Delete removes an entry and its files.
@@ -246,4 +308,80 @@ func (s *Store) Delete(id string) error {
 	}
 	delete(s.entries, id)
 	return nil
+}
+
+// LoadSettings reads settings.json (zero values when missing).
+func (s *Store) LoadSettings() Settings {
+	var st Settings
+	if data, err := os.ReadFile(filepath.Join(s.dir, settingsFile)); err == nil {
+		json.Unmarshal(data, &st)
+	}
+	return st
+}
+
+// SaveSettings checks and writes settings.json.
+func (s *Store) SaveSettings(st Settings) error {
+	if st.CleanupStars < 0 || st.CleanupStars > 4 {
+		return errors.New("clean-up stars are 0 (off) to 4")
+	}
+	if st.CleanupDays < 0 || st.CleanupDays > 3650 {
+		return errors.New("clean-up days are 0 to 3650")
+	}
+	if s.dir == "" {
+		return errors.New("no gallery folder set")
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(st, "", "  ")
+	return os.WriteFile(filepath.Join(s.dir, settingsFile), data, 0o644)
+}
+
+// Prune deletes the files of results rated 1..maxStars that are older than
+// age, keeping their records. It returns how many it pruned (or would, with
+// dryRun).
+func (s *Store) Prune(maxStars int, age time.Duration, now time.Time, dryRun bool) (int, error) {
+	if maxStars <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range s.entries {
+		if e.Pruned || e.Stars < 1 || e.Stars > maxStars || now.Sub(e.Created) < age {
+			continue
+		}
+		n++
+		if dryRun {
+			continue
+		}
+		for _, f := range []string{e.File, e.Preview} {
+			if f != "" {
+				os.Remove(filepath.Join(s.dir, filepath.Base(f)))
+			}
+		}
+		e.Pruned = true
+		if err := s.writeEntry(e); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// AutoPrune runs the clean-up from settings.json at most once an hour.
+func (s *Store) AutoPrune(now time.Time) (int, error) {
+	s.mu.Lock()
+	due := now.Sub(s.lastPrune) >= time.Hour
+	if due {
+		s.lastPrune = now
+	}
+	s.mu.Unlock()
+	if !due || s.dir == "" {
+		return 0, nil
+	}
+	st := s.LoadSettings()
+	return s.Prune(st.CleanupStars, time.Duration(st.CleanupDays)*24*time.Hour, now, false)
 }

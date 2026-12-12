@@ -1,5 +1,6 @@
 {
   "kind": "mesh",
+  "label": "3D figure (no paint)",
   "description": "Text -> DnD-style character picture (SDXL) -> untextured GLB, faster; for blockouts and 3D printing.",
   "defaults": {
     "checkpoint": "sd_xl_base_1.0.safetensors",

@@ -1,8 +1,22 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    addPreset,
+    BUILTIN_PRESETS,
+    bulk,
+    cleanupNow,
+    fetchCleanup,
+    refinePrompt,
+    saveCleanup,
+    uploadInput,
+    UPLOAD_MODEL,
+    workflowLabel,
+    zipURL,
+    type CleanupSettings,
+    type PromptPreset,
     changedVars,
     deleteEntry,
+    entryName,
     extraVars,
     fetchGallery,
     fetchWorkflows,
@@ -25,7 +39,8 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import Stars from "../components/images/Stars.svelte";
   import MeshViewer from "../components/images/MeshViewer.svelte";
-  import { Box, ChevronLeft, ChevronRight, Download, ImageUp, Repeat, Sparkles, Trash2, Wand2, X } from "@lucide/svelte";
+  import ModelSelector from "../components/playground/ModelSelector.svelte";
+  import { Bot, Box, Check, ChevronLeft, ChevronRight, Download, ImagePlus, ImageUp, Plus, Repeat, Sparkles, Trash2, Wand2, X } from "@lucide/svelte";
 
   type Vals = Record<string, string | number | boolean>;
 
@@ -43,7 +58,27 @@
 
   let seedText = $state("");
   let showMore = $state(false);
-  let input = $state<{ source?: string; dataURL?: string; thumb: string } | null>(null);
+  // the input tray: the person's pictures (kept in the gallery as uploads, or
+  // picked from it), remembered until a Make uses them
+  type TrayItem = { source: string; thumb: string; name: string };
+  const trayStore = persistentStore<TrayItem[]>("images-inputs", []);
+  let uploading = $state(false);
+
+  const presetStore = persistentStore<PromptPreset[]>("images-presets", []);
+  const assistantStore = persistentStore<string>("images-assistant-model", "");
+  let askText = $state("");
+  let asking = $state(false);
+  let assistError = $state("");
+
+  let selecting = $state(false);
+  let selected = $state<Set<string>>(new Set());
+  let confirmBulkDelete = $state(false);
+  let bulkStatus = $state("");
+
+  let showCleanup = $state(false);
+  let cleanup = $state<CleanupSettings>({ cleanup_stars: 0, cleanup_days: 7 });
+  let wouldPrune = $state(0);
+  let cleanupStatus = $state("");
 
   let running = $state(false);
   let runError = $state("");
@@ -63,6 +98,7 @@
   let viewing = $state<GalleryEntry | null>(null);
   let viewList = $state<GalleryEntry[]>([]);
   let noteDraft = $state("");
+  let titleDraft = $state("");
 
   let wf = $derived(workflows.find((w) => w.id === $workflowStore) ?? workflows[0]);
   let vals = $derived<Vals>(wf ? { ...wf.defaults, ...($varsStore[wf.id] ?? {}) } : {});
@@ -99,7 +135,16 @@
       loaded = true;
     }
     await refreshGallery();
+    try {
+      const c = await fetchCleanup();
+      cleanup = { cleanup_stars: c.settings.cleanup_stars, cleanup_days: c.settings.cleanup_days || 7 };
+      wouldPrune = c.would_prune;
+    } catch {
+      // no gallery folder: the gallery warning says so
+    }
   }
+
+  const label = (id: string) => workflowLabel(workflows, id);
 
   async function refreshGallery(more = false) {
     try {
@@ -138,9 +183,10 @@
       runError = "Write what you want first.";
       return;
     }
-    const source = opts.source ?? input?.source;
-    if (wf.needs_image && !source && !input?.dataURL) {
-      runError = "This one needs a picture: upload one, or open a picture below and press Use as input.";
+    const fromTray = opts.source === undefined && wf.needs_image;
+    const sources = opts.source !== undefined ? [opts.source] : wf.needs_image ? $trayStore.map((t) => t.source) : [undefined];
+    if (wf.needs_image && sources.length === 0) {
+      runError = "This one needs a picture: add one under Your pictures, or open a picture below and press Add to my pictures.";
       return;
     }
     const seed = opts.seed ?? (seedText.trim() === "" ? undefined : Number(seedText));
@@ -153,24 +199,27 @@
     runWarning = "";
     started = Date.now();
     controller = new AbortController();
+    lastRun = [];
     try {
-      const r = await generate(
-        {
-          model: wf.id,
-          prompt: $promptStore.trim(),
-          negative_prompt: $negativeStore.trim() || undefined,
-          n: opts.n ?? $countStore,
-          size: usesSize(wf) ? $sizeStore : undefined,
-          seed,
-          vars: changedVars(wf, vals),
-          source,
-          image: source ? undefined : input?.dataURL,
-        },
-        controller.signal
-      );
-      lastRun = r.entries;
-      runWarning = r.warning ?? "";
-      await refreshGallery();
+      for (const source of sources) {
+        const r = await generate(
+          {
+            model: wf.id,
+            prompt: $promptStore.trim(),
+            negative_prompt: $negativeStore.trim() || undefined,
+            n: opts.n ?? $countStore,
+            size: usesSize(wf) ? $sizeStore : undefined,
+            seed,
+            vars: changedVars(wf, vals),
+            source,
+          },
+          controller.signal
+        );
+        lastRun = [...lastRun, ...r.entries];
+        runWarning = r.warning ?? "";
+        if (fromTray) trayStore.update((t) => t.filter((x) => x.source !== source));
+        await refreshGallery();
+      }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
         runError = err instanceof Error ? err.message : String(err);
@@ -186,23 +235,134 @@
   }
 
   async function onUpload(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
-    if (!file) return;
-    if (file.size > 30 * 1024 * 1024) {
-      runError = "That picture is over 30 MB. Use a smaller one.";
-      return;
+    const el = e.currentTarget as HTMLInputElement;
+    const files = [...(el.files ?? [])];
+    el.value = "";
+    uploading = true;
+    runError = "";
+    try {
+      for (const file of files) {
+        if (file.size > 30 * 1024 * 1024) {
+          runError = `${file.name} is over 30 MB. Use a smaller picture.`;
+          continue;
+        }
+        const entry = await uploadInput(await readFileAsDataURL(file), file.name);
+        addToTray(entry);
+      }
+    } catch (err) {
+      runError = err instanceof Error ? err.message : String(err);
+    } finally {
+      uploading = false;
     }
-    const dataURL = await readFileAsDataURL(file);
-    input = { dataURL, thumb: dataURL };
+  }
+
+  function addToTray(e: GalleryEntry) {
+    const thumb = thumbURL(e);
+    if (e.kind !== "image" || !thumb) return;
+    trayStore.update((t) => (t.some((x) => x.source === e.id) ? t : [...t, { source: e.id, thumb, name: entryName(e) }]));
   }
 
   function useAsInput(e: GalleryEntry) {
-    const thumb = thumbURL(e);
-    if (e.kind !== "image" || !thumb) return;
-    input = { source: e.id, thumb };
+    addToTray(e);
     const photo = photoWorkflows.find((w) => w.kind === "image");
     if (!wf?.needs_image && photo) workflowStore.set(photo.id);
     viewing = null;
+  }
+
+  function savePreset() {
+    const text = $promptStore.trim();
+    if (!text) return;
+    const name = text.length > 32 ? text.slice(0, 30).trimEnd() + "..." : text;
+    presetStore.update((p) => (p.some((x) => x.text === text) ? p : [...p, { name, text }]));
+  }
+
+  async function askAssistant(note: string): Promise<boolean> {
+    assistError = "";
+    if (!$assistantStore) {
+      assistError = "Pick a chat model for the assistant first (under the prompt).";
+      return false;
+    }
+    if (!note.trim()) {
+      assistError = "Write what should change first.";
+      return false;
+    }
+    asking = true;
+    try {
+      const r = await refinePrompt({ model: $assistantStore, prompt: $promptStore, negative_prompt: $negativeStore, note });
+      promptStore.set(r.prompt);
+      if (r.negative_prompt) negativeStore.set(r.negative_prompt);
+      return true;
+    } catch (err) {
+      assistError = err instanceof Error ? err.message : String(err);
+      return false;
+    } finally {
+      asking = false;
+    }
+  }
+
+  async function useNote(e: GalleryEntry) {
+    await saveNote();
+    loadSettings(e);
+    seedText = "";
+    if (await askAssistant(noteDraft)) {
+      viewing = null;
+      await run({ source: e.source });
+    }
+  }
+
+  function toggleSelect(id: string) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    selected = next;
+    confirmBulkDelete = false;
+  }
+
+  async function bulkRate(stars: number) {
+    const ids = [...selected];
+    const r = await bulk(ids, "rate", stars);
+    bulkStatus = `Rated ${r.done} ${stars ? `${stars} stars` : "no stars"}.`;
+    await refreshGallery();
+  }
+
+  async function bulkDelete() {
+    if (!confirmBulkDelete) {
+      confirmBulkDelete = true;
+      return;
+    }
+    confirmBulkDelete = false;
+    const ids = [...selected];
+    const r = await bulk(ids, "delete");
+    bulkStatus = `Deleted ${r.done}.`;
+    selected = new Set();
+    lastRun = lastRun.filter((x) => !ids.includes(x.id));
+    await refreshGallery();
+  }
+
+  function bulkToTray() {
+    for (const e of gallery) if (selected.has(e.id)) addToTray(e);
+    bulkStatus = "Added to Your pictures.";
+  }
+
+  async function saveCleanupSettings() {
+    try {
+      const r = await saveCleanup(cleanup);
+      wouldPrune = r.would_prune;
+      cleanupStatus = cleanup.cleanup_stars ? `Saved. ${r.would_prune} would go now.` : "Saved. Clean-up is off.";
+    } catch (err) {
+      cleanupStatus = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function runCleanup() {
+    try {
+      const r = await cleanupNow();
+      cleanupStatus = `Cleaned up ${r.pruned}.`;
+      wouldPrune = 0;
+      await refreshGallery();
+    } catch (err) {
+      cleanupStatus = err instanceof Error ? err.message : String(err);
+    }
   }
 
   function loadSettings(e: GalleryEntry) {
@@ -229,7 +389,6 @@
 
   async function sendTo3D(e: GalleryEntry, meshId: string) {
     workflowStore.set(meshId);
-    input = { source: e.id, thumb: fileURL(e) };
     viewing = null;
     await run({ source: e.id, n: 1 });
   }
@@ -254,6 +413,21 @@
     gallery = gallery.map((x) => (x.id === updated.id ? updated : x));
   }
 
+  async function saveTitle() {
+    if (!viewing || titleDraft.trim() === (viewing.title ?? "")) return;
+    try {
+      const updated = await rateEntry(viewing.id, { title: titleDraft.trim() });
+      viewing = updated;
+      titleDraft = updated.title ?? "";
+      const patch = (list: GalleryEntry[]) => list.map((x) => (x.id === updated.id ? updated : x));
+      gallery = patch(gallery);
+      lastRun = patch(lastRun);
+      viewList = patch(viewList);
+    } catch (err) {
+      runError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   async function remove(e: GalleryEntry) {
     if (!confirmDelete) {
       confirmDelete = true;
@@ -274,6 +448,7 @@
     viewList = list;
     viewing = e;
     noteDraft = e.note ?? "";
+    titleDraft = e.title ?? "";
     confirmDelete = false;
   }
 
@@ -307,11 +482,13 @@
 {#snippet card(e: GalleryEntry, list: GalleryEntry[])}
   {@const thumb = thumbURL(e)}
   <div class="group relative overflow-hidden rounded-md border border-border bg-muted/30">
+    <div class="truncate border-b border-border bg-background/90 px-2 py-1 text-xs font-medium" title={e.prompt}>{entryName(e)}</div>
     <button
       type="button"
-      class="block aspect-square w-full focus-visible:outline-2 focus-visible:outline-ring"
-      aria-label="Open {e.kind === 'mesh' ? '3D model' : 'picture'}: {e.prompt || e.model}, seed {e.seed}"
-      onclick={() => open(e, list)}
+      class="block aspect-square w-full focus-visible:outline-2 focus-visible:outline-ring {selecting && selected.has(e.id) ? 'ring-4 ring-inset ring-primary' : ''}"
+      aria-label="{selecting ? (selected.has(e.id) ? 'Unselect' : 'Select') : 'Open'} {e.kind === 'mesh' ? '3D model' : 'picture'}: {entryName(e)}, seed {e.seed}"
+      aria-pressed={selecting ? selected.has(e.id) : undefined}
+      onclick={() => (selecting ? toggleSelect(e.id) : open(e, list))}
     >
       {#if thumb}
         <img src={thumb} alt="" loading="lazy" class="h-full w-full object-contain [image-rendering:auto] group-hover:opacity-90" />
@@ -319,12 +496,17 @@
         <span class="flex h-full w-full items-center justify-center text-muted-foreground"><Box class="size-10" /></span>
       {/if}
     </button>
+    {#if selecting}
+      <span class="absolute right-1.5 top-8 flex size-6 items-center justify-center rounded border border-border {selected.has(e.id) ? 'bg-primary text-primary-foreground' : 'bg-background/85'}" aria-hidden="true">
+        {#if selected.has(e.id)}<Check class="size-4" />{/if}
+      </span>
+    {/if}
     {#if e.kind === "mesh"}
-      <span class="absolute left-1.5 top-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[11px] font-medium">3D</span>
+      <span class="absolute left-1.5 top-8 rounded bg-background/85 px-1.5 py-0.5 text-[11px] font-medium">3D</span>
     {/if}
     <div class="flex items-center justify-between gap-1 border-t border-border bg-background/90 px-1.5 py-1">
       <Stars value={e.stars} onrate={(n) => rate(e, n)} size="size-3.5" />
-      <span class="truncate text-[11px] text-muted-foreground" title="seed {e.seed}">{e.seed}</span>
+      <span class="truncate text-[11px] text-muted-foreground" title={e.model === UPLOAD_MODEL ? "your picture" : `seed ${e.seed}`}>{e.model === UPLOAD_MODEL ? "yours" : label(e.model)}</span>
     </div>
   </div>
 {/snippet}
@@ -351,21 +533,21 @@
 
     {#if wf}
       <label class="flex flex-col gap-1">
-        <span class="text-xs font-medium text-muted-foreground">Workflow</span>
+        <span class="text-xs font-medium text-muted-foreground">Kind</span>
         <Select.Root type="single" value={wf.id} onValueChange={(v) => v && workflowStore.set(v)} disabled={running}>
-          <Select.Trigger class="w-full" aria-label="Workflow">{wf.id}</Select.Trigger>
+          <Select.Trigger class="w-full" aria-label="Kind">{label(wf.id)}</Select.Trigger>
           <Select.Content>
             {#if pictureWorkflows.length}
               <Select.Group>
                 <Select.Label>Pictures</Select.Label>
-                {#each pictureWorkflows as w (w.id)}<Select.Item value={w.id}>{w.id}</Select.Item>{/each}
+                {#each pictureWorkflows as w (w.id)}<Select.Item value={w.id}>{label(w.id)}</Select.Item>{/each}
               </Select.Group>
             {/if}
             {#if meshWorkflows.length}
               <Select.Separator />
               <Select.Group>
                 <Select.Label>3D models</Select.Label>
-                {#each meshWorkflows as w (w.id)}<Select.Item value={w.id}>{w.id}</Select.Item>{/each}
+                {#each meshWorkflows as w (w.id)}<Select.Item value={w.id}>{label(w.id)}</Select.Item>{/each}
               </Select.Group>
             {/if}
           </Select.Content>
@@ -386,6 +568,35 @@
             placeholder="a dwarf cleric with a lantern"
           />
         </label>
+        <div class="flex flex-col gap-1">
+          <span class="text-xs font-medium text-muted-foreground">Presets (tap to add)</span>
+          <div class="flex flex-wrap gap-1">
+            {#each BUILTIN_PRESETS as p (p.name)}
+              <Button variant="outline" size="sm" class="h-auto min-h-8 py-1 text-xs" title={p.text} onclick={() => promptStore.set(addPreset($promptStore, p.text))}>
+                <Plus class="size-3" /> {p.name}
+              </Button>
+            {/each}
+            {#each $presetStore as p, i (p.text)}
+              <span class="inline-flex items-center rounded-md border border-primary/40">
+                <Button variant="ghost" size="sm" class="h-auto min-h-8 py-1 text-xs" title={p.text} onclick={() => promptStore.set(addPreset($promptStore, p.text))}>
+                  <Plus class="size-3" /> {p.name}
+                </Button>
+                <Button variant="ghost" size="sm" class="h-8 px-1.5" aria-label="Remove preset {p.name}" onclick={() => presetStore.update((all) => all.filter((_, j) => j !== i))}><X class="size-3" /></Button>
+              </span>
+            {/each}
+            <Button variant="ghost" size="sm" class="h-auto min-h-8 py-1 text-xs" onclick={savePreset} disabled={!$promptStore.trim()}>Save this prompt as a preset</Button>
+          </div>
+        </div>
+        <div class="flex flex-col gap-2 rounded-md border border-border p-2">
+          <span class="flex items-center gap-1 text-xs font-medium text-muted-foreground"><Bot class="size-3.5" /> Ask the assistant to fix the prompt</span>
+          <div class="flex"><ModelSelector bind:value={$assistantStore} placeholder="Pick a chat model for the assistant..." /></div>
+          <div class="flex gap-2">
+            <Input bind:value={askText} placeholder="e.g. make him older, blue cloak, no helmet" aria-label="What should change" onkeydown={(ev) => { if (ev.key === "Enter") askAssistant(askText).then((ok) => ok && (askText = "")); }} />
+            <Button variant="outline" disabled={asking} onclick={() => askAssistant(askText).then((ok) => ok && (askText = ""))}>{asking ? "Asking..." : "Ask"}</Button>
+          </div>
+          {#if assistError}<p class="text-xs text-destructive" role="alert">{assistError}</p>{/if}
+          <p class="sr-only" role="status" aria-live="polite">{asking ? "Asking the assistant" : ""}</p>
+        </div>
         {#if wf.vars.includes("negative")}
           <label class="flex flex-col gap-1">
             <span class="text-xs font-medium text-muted-foreground">Leave out (optional)</span>
@@ -394,22 +605,27 @@
         {/if}
       {/if}
 
-      {#if wf.needs_image || input}
-        <div class="flex flex-col gap-1">
-          <span class="text-xs font-medium text-muted-foreground">Input picture{wf.needs_image ? "" : " (not used by this workflow)"}</span>
-          {#if input}
-            <div class="flex items-center gap-2">
-              <img src={input.thumb} alt="Input" class="size-20 rounded border border-border object-contain" />
-              <Button variant="ghost" size="sm" onclick={() => (input = null)} aria-label="Remove the input picture"><X class="size-4" /> Remove</Button>
-            </div>
-          {:else}
-            <label class="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-dashed border-border px-3 py-2 text-sm hover:bg-muted/50 focus-within:outline-2 focus-within:outline-ring">
-              <ImageUp class="size-4" /> Upload a picture, or pick one in the gallery
-              <input type="file" accept="image/*" class="sr-only" onchange={onUpload} />
-            </label>
-          {/if}
-        </div>
-      {/if}
+      <div class="flex flex-col gap-1">
+        <span class="text-xs font-medium text-muted-foreground">
+          Your pictures {$trayStore.length ? `(${$trayStore.length})` : ""}
+          {#if !wf.needs_image && $trayStore.length}<span class="font-normal">: not used by {label(wf.id)}, pick "Pixel art from a photo" or "3D from a picture"</span>{/if}
+        </span>
+        {#if $trayStore.length}
+          <div class="flex flex-wrap gap-2">
+            {#each $trayStore as t (t.source)}
+              <div class="relative">
+                <img src={t.thumb} alt={t.name} title={t.name} class="size-20 rounded border border-border object-contain" />
+                <Button variant="secondary" size="icon" class="absolute -right-2 -top-2 size-7 rounded-full" aria-label="Take {t.name} out" onclick={() => trayStore.update((all) => all.filter((x) => x.source !== t.source))}><X class="size-3.5" /></Button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        <label class="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-dashed border-border px-3 py-2 text-sm hover:bg-muted/50 focus-within:outline-2 focus-within:outline-ring">
+          <ImageUp class="size-4" /> {uploading ? "Adding..." : "Add pictures (several at once is fine), or pick them in the gallery"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" multiple class="sr-only" onchange={onUpload} />
+        </label>
+        {#if wf.needs_image && $trayStore.length > 1}<span class="text-xs text-muted-foreground">Make runs each picture in turn. They stay here until they've been used.</span>{/if}
+      </div>
 
       <div class="grid grid-cols-2 gap-2">
         {#if usesSize(wf)}
@@ -476,7 +692,7 @@
           <Button class="min-h-11 flex-1" disabled><Sparkles class="size-4 animate-pulse" /> Making... {elapsed}s</Button>
           <Button variant="outline" class="min-h-11" onclick={cancel}>Stop</Button>
         {:else}
-          <Button class="min-h-11 flex-1" onclick={() => run()}><Wand2 class="size-4" /> Make {$countStore > 1 ? $countStore : ""}</Button>
+          <Button class="min-h-11 flex-1" onclick={() => run()}><Wand2 class="size-4" /> Make {$countStore > 1 ? $countStore : ""}{wf.needs_image && $trayStore.length > 1 ? ` for each of ${$trayStore.length} pictures` : ""}</Button>
         {/if}
       </div>
       <p class="sr-only" role="status" aria-live="polite">{running ? "Making" : lastRun.length ? `${lastRun.length} made` : ""}</p>
@@ -514,13 +730,54 @@
           </Select.Content>
         </Select.Root>
         <Select.Root type="single" value={filterModel || "*"} onValueChange={(v) => { filterModel = v === "*" ? "" : v; refreshGallery(); }}>
-          <Select.Trigger class="h-8 w-40" aria-label="Workflow filter">{filterModel || "Every workflow"}</Select.Trigger>
+          <Select.Trigger class="h-8 w-44" aria-label="Kind filter">{filterModel ? label(filterModel) : "Every kind"}</Select.Trigger>
           <Select.Content>
-            <Select.Item value="*">Every workflow</Select.Item>
-            {#each workflows as w (w.id)}<Select.Item value={w.id}>{w.id}</Select.Item>{/each}
+            <Select.Item value="*">Every kind</Select.Item>
+            {#each workflows as w (w.id)}<Select.Item value={w.id}>{label(w.id)}</Select.Item>{/each}
+            <Select.Item value={UPLOAD_MODEL}>Your pictures</Select.Item>
           </Select.Content>
         </Select.Root>
+        <Button size="sm" variant={selecting ? "secondary" : "ghost"} aria-pressed={selecting} onclick={() => { selecting = !selecting; selected = new Set(); bulkStatus = ""; confirmBulkDelete = false; }}>{selecting ? "Done selecting" : "Select"}</Button>
+        <Button size="sm" variant="ghost" aria-expanded={showCleanup} onclick={() => (showCleanup = !showCleanup)}>Clean-up{cleanup.cleanup_stars ? `: ${cleanup.cleanup_stars === 1 ? "1 star" : `1-${cleanup.cleanup_stars} stars`}` : ""}</Button>
       </div>
+      {#if selecting}
+        <div class="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm" role="toolbar" aria-label="Selected entries">
+          <span class="font-medium">{selected.size} selected</span>
+          <Button size="sm" variant="outline" onclick={() => (selected = new Set(gallery.map((e) => e.id)))}>Select all shown ({gallery.length})</Button>
+          <Button size="sm" variant="ghost" onclick={() => (selected = new Set())} disabled={!selected.size}>Clear</Button>
+          {#if selected.size}
+            <span class="text-xs text-muted-foreground">Rate all:</span>
+            <Stars value={0} onrate={(n) => bulkRate(n)} size="size-5" />
+            <Button size="sm" variant="outline" href={zipURL([...selected])} download><Download class="size-4" /> Download zip</Button>
+            <Button size="sm" variant="outline" onclick={bulkToTray}><ImagePlus class="size-4" /> Add to my pictures</Button>
+            <Button size="sm" variant={confirmBulkDelete ? "destructive" : "ghost"} onclick={bulkDelete}><Trash2 class="size-4" /> {confirmBulkDelete ? `Press again to delete ${selected.size}` : "Delete"}</Button>
+          {/if}
+          <span class="text-xs text-muted-foreground" role="status" aria-live="polite">{bulkStatus}</span>
+        </div>
+      {/if}
+      {#if showCleanup}
+        <div class="mb-2 flex flex-col gap-2 rounded-md border border-border p-3 text-sm">
+          <p class="text-xs text-muted-foreground">Deletes the files of low-rated results after a while. Their prompt, settings and stars stay, as "not this" examples for training later. Unrated results are never touched.</p>
+          <div class="flex flex-wrap items-end gap-2">
+            <label class="flex flex-col gap-1">
+              <span class="text-xs text-muted-foreground">Clean up</span>
+              <Select.Root type="single" value={String(cleanup.cleanup_stars)} onValueChange={(v) => (cleanup = { ...cleanup, cleanup_stars: Number(v) })}>
+                <Select.Trigger class="h-9 w-40" aria-label="Which stars to clean up">{["Off", "1 star", "1 and 2 stars", "1 to 3 stars", "1 to 4 stars"][cleanup.cleanup_stars]}</Select.Trigger>
+                <Select.Content>
+                  {#each ["Off", "1 star", "1 and 2 stars", "1 to 3 stars", "1 to 4 stars"] as t, i (i)}<Select.Item value={String(i)}>{t}</Select.Item>{/each}
+                </Select.Content>
+              </Select.Root>
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-xs text-muted-foreground">after (days)</span>
+              <Input type="number" min="0" max="3650" class="h-9 w-24" value={cleanup.cleanup_days} oninput={(e) => (cleanup = { ...cleanup, cleanup_days: Math.max(0, Math.min(3650, Number((e.currentTarget as HTMLInputElement).value) || 0)) })} />
+            </label>
+            <Button size="sm" onclick={saveCleanupSettings}>Save</Button>
+            {#if cleanup.cleanup_stars && wouldPrune}<Button size="sm" variant="outline" onclick={runCleanup}>Clean up {wouldPrune} now</Button>{/if}
+          </div>
+          <span class="text-xs text-muted-foreground" role="status" aria-live="polite">{cleanupStatus}</span>
+        </div>
+      {/if}
       {#if galleryWarning}<p class="mb-2 text-xs text-muted-foreground" role="status">{galleryWarning}</p>{/if}
       {#if gallery.length === 0}
         <p class="text-sm text-muted-foreground">Nothing here yet. What you make is kept here with its prompt and seed.</p>
@@ -541,7 +798,7 @@
     {#if viewing}
       {@const v = viewing}
       <Dialog.Header class="border-b border-border px-4 py-3">
-        <Dialog.Title class="text-base">{v.model} <span class="font-normal text-muted-foreground">seed {v.seed}</span></Dialog.Title>
+        <Dialog.Title class="text-base">{entryName(v)} <span class="font-normal text-muted-foreground">{label(v.model)}{v.model === UPLOAD_MODEL ? "" : `, seed ${v.seed}`}</span></Dialog.Title>
       </Dialog.Header>
       <div class="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row">
         <div class="relative flex min-h-72 flex-1 items-center justify-center bg-muted/30 md:min-h-[60vh]">
@@ -554,9 +811,13 @@
           <Button variant="ghost" size="icon" class="absolute right-1 top-1/2 size-11 -translate-y-1/2" aria-label="Next" disabled={!neighbour(1)} onclick={() => go(1)}><ChevronRight /></Button>
         </div>
         <div class="flex w-full flex-col gap-3 border-t border-border p-4 text-sm md:w-80 md:border-l md:border-t-0">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs text-muted-foreground">Name</span>
+            <Input bind:value={titleDraft} onblur={saveTitle} onkeydown={(ev) => { if (ev.key === "Enter") (ev.currentTarget as HTMLInputElement).blur(); }} placeholder="e.g. Red soldier" maxlength={80} />
+          </label>
           <Stars value={v.stars} onrate={(n) => rate(v, n)} size="size-6" />
           <p class="text-xs text-muted-foreground">Keys: 1 to 5 rate and go on, 0 clears, arrows move.</p>
-          {#if v.prompt}<p class="whitespace-pre-wrap">{v.prompt}</p>{/if}
+          {#if v.prompt}<p class="whitespace-pre-wrap text-muted-foreground">{v.prompt}</p>{/if}
           <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
             {#if v.size}<dt class="text-muted-foreground">Size</dt><dd>{v.size}</dd>{/if}
             {#if v.negative}<dt class="text-muted-foreground">Left out</dt><dd>{v.negative}</dd>{/if}
@@ -568,6 +829,12 @@
             <span class="text-xs text-muted-foreground">Note</span>
             <Textarea rows={2} bind:value={noteDraft} onblur={saveNote} placeholder="what's good or wrong about it" />
           </label>
+          {#if v.model !== UPLOAD_MODEL}
+            <Button variant="outline" size="sm" disabled={asking || running || !noteDraft.trim()} onclick={() => useNote(v)} title="The assistant rewrites the prompt from your note, then makes a new one">
+              <Bot class="size-4" /> {asking ? "Asking the assistant..." : "Use my note to make a new one"}
+            </Button>
+            {#if assistError}<p class="text-xs text-destructive" role="alert">{assistError}</p>{/if}
+          {/if}
           <div class="grid grid-cols-2 gap-2">
             <Button variant="outline" size="sm" onclick={() => remake(v)}><Repeat class="size-4" /> Make again</Button>
             <Button variant="outline" size="sm" onclick={() => moreLikeThis(v)}><Sparkles class="size-4" /> More like it</Button>
@@ -577,15 +844,18 @@
           {#if v.kind === "image"}
             {#if meshWorkflows.some((w) => w.needs_image)}
               <div class="flex flex-col gap-1">
-                <span class="text-xs text-muted-foreground">Turn into 3D</span>
+                <span class="text-xs text-muted-foreground">Turn into 3D (works best with one figure on a plain background)</span>
                 {#each meshWorkflows.filter((w) => w.needs_image) as m (m.id)}
-                  <Button size="sm" onclick={() => sendTo3D(v, m.id)} disabled={running}><Box class="size-4" /> {m.id}</Button>
+                  <Button size="sm" onclick={() => sendTo3D(v, m.id)} disabled={running}><Box class="size-4" /> {label(m.id)}</Button>
                 {/each}
               </div>
             {/if}
             {#if photoWorkflows.some((w) => w.kind === "image")}
-              <Button variant="outline" size="sm" onclick={() => useAsInput(v)}>Use as input picture</Button>
+              <Button variant="outline" size="sm" onclick={() => useAsInput(v)} title="Puts this picture under Your pictures with Pixel art from a photo; press Make to redraw it">Redo as pixel art</Button>
             {/if}
+            <Button variant="ghost" size="sm" onclick={() => { addToTray(v); bulkStatus = ""; }} disabled={$trayStore.some((t) => t.source === v.id)}>
+              <ImagePlus class="size-4" /> {$trayStore.some((t) => t.source === v.id) ? "In your pictures" : "Add to my pictures"}
+            </Button>
           {/if}
           {#if v.source}
             <p class="text-xs text-muted-foreground">Made from picture {v.source}</p>

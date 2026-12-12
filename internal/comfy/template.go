@@ -28,8 +28,11 @@ const (
 // Template is one saved workflow.
 type Template struct {
 	// Name is the model name callers use (the file name without .json).
-	Name        string         `json:"-"`
-	Kind        Kind           `json:"kind"`
+	Name string `json:"-"`
+	Kind Kind   `json:"kind"`
+	// Label is the plain name people see ("Pixel art"); the page falls back
+	// to Name.
+	Label       string         `json:"label"`
 	Description string         `json:"description"`
 	Defaults    map[string]any `json:"defaults"`
 	// OutputNode limits the result to one node's files (for workflows that

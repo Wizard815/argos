@@ -1,5 +1,6 @@
 {
   "kind": "mesh",
+  "label": "3D from a picture",
   "description": "Picture of one object or character -> textured GLB (TripoSG mesh, Hunyuan3D-2.1 Paint PBR texture). Send the picture as image.",
   "defaults": {
     "bg_model": "birefnet.safetensors",

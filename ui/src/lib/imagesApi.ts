@@ -7,6 +7,8 @@ export interface ImageWorkflow {
   id: string;
   argos_model: string;
   kind: WorkflowKind;
+  /** the plain name ("Pixel art"); falls back to the id on the server */
+  label?: string;
   description?: string;
   defaults: Record<string, string | number | boolean>;
   vars: string[];
@@ -20,6 +22,7 @@ export interface GalleryEntry {
   created: string;
   kind: WorkflowKind;
   model: string;
+  title?: string;
   prompt: string;
   negative?: string;
   seed: number;
@@ -32,6 +35,7 @@ export interface GalleryEntry {
   preview?: string;
   stars: number;
   note?: string;
+  pruned?: boolean;
   duration_ms?: number;
 }
 
@@ -95,7 +99,7 @@ export async function fetchGallery(f: GalleryFilter): Promise<{ entries: Gallery
   return asJSON(await fetch(`/api/images?${q}`));
 }
 
-export async function rateEntry(id: string, change: { stars?: number; note?: string }): Promise<GalleryEntry> {
+export async function rateEntry(id: string, change: { stars?: number; note?: string; title?: string }): Promise<GalleryEntry> {
   return asJSON(
     await fetch(`/api/images/${encodeURIComponent(id)}`, {
       method: "POST",
@@ -118,6 +122,11 @@ export function thumbURL(e: GalleryEntry): string | null {
   if (e.kind === "image") return fileURL(e);
   if (e.preview) return `/api/images/${encodeURIComponent(e.id)}/preview`;
   return null;
+}
+
+/** The name on a card: its title, else the workflow. */
+export function entryName(e: GalleryEntry): string {
+  return e.title || (e.kind === "mesh" ? "3D model" : "Picture");
 }
 
 /** "checkpoint" -> "Checkpoint", "mesh_steps" -> "Mesh steps". */
@@ -168,4 +177,104 @@ export function readFileAsDataURL(file: File): Promise<string> {
     r.onerror = () => reject(r.error ?? new Error("could not read the file"));
     r.readAsDataURL(file);
   });
+}
+
+/** The plain name of a workflow id, for menus and cards. */
+export function workflowLabel(workflows: ImageWorkflow[], id: string): string {
+  if (id === UPLOAD_MODEL) return "Your picture";
+  return workflows.find((w) => w.id === id)?.label || id;
+}
+
+/** Gallery entries of the person's own pictures (inputs) use this model. */
+export const UPLOAD_MODEL = "upload";
+
+export async function uploadInput(image: string, title?: string): Promise<GalleryEntry> {
+  return asJSON(
+    await fetch("/api/images/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image, title }),
+    })
+  );
+}
+
+export async function bulk(ids: string[], action: "rate" | "delete", stars = 0): Promise<{ done: number; failed: string[] | null }> {
+  return asJSON(
+    await fetch("/api/images/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, action, stars }),
+    })
+  );
+}
+
+export function zipURL(ids: string[]): string {
+  return `/api/images/zip?ids=${ids.map(encodeURIComponent).join(",")}`;
+}
+
+export interface CleanupSettings {
+  cleanup_stars: number;
+  cleanup_days: number;
+}
+
+export async function fetchCleanup(): Promise<{ settings: CleanupSettings; would_prune: number }> {
+  return asJSON(await fetch("/api/images/settings"));
+}
+
+export async function saveCleanup(st: CleanupSettings): Promise<{ settings: CleanupSettings; would_prune: number }> {
+  return asJSON(
+    await fetch("/api/images/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(st),
+    })
+  );
+}
+
+export async function cleanupNow(): Promise<{ pruned: number }> {
+  return asJSON(
+    await fetch("/api/images/cleanup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    })
+  );
+}
+
+/** Ask a chat model on Argos to fold a note into the prompt. */
+export async function refinePrompt(req: {
+  model: string;
+  prompt: string;
+  negative_prompt?: string;
+  note: string;
+}): Promise<{ prompt: string; negative_prompt: string }> {
+  return asJSON(
+    await fetch("/api/images/refine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    })
+  );
+}
+
+export interface PromptPreset {
+  name: string;
+  text: string;
+}
+
+/** Built-in prompt add-ons; the person can save their own next to them. */
+export const BUILTIN_PRESETS: PromptPreset[] = [
+  { name: "One figure, white background", text: "one character, full body, standing, centered, plain white background" },
+  { name: "Tabletop mini", text: "tabletop miniature figure, heroic pose, full body, painted, on a round base" },
+  { name: "Pixel sprite", text: "pixel art sprite, 16-bit, game asset, simple shading" },
+  { name: "Character sheet", text: "character turnaround sheet, front view and side view, full body, plain background" },
+  { name: "Portrait", text: "head and shoulders portrait, detailed face, soft light" },
+  { name: "Item / prop", text: "single object, game item icon, centered, plain background" },
+];
+
+/** Adds a preset's text to a prompt once, joined with a comma. */
+export function addPreset(prompt: string, text: string): string {
+  const p = prompt.trim().replace(/,\s*$/, "");
+  if (p.toLowerCase().includes(text.toLowerCase())) return p;
+  return p ? `${p}, ${text}` : text;
 }
