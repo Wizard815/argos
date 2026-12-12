@@ -98,6 +98,13 @@ def test_Autotune_whole_tune_kills_bad_runs_and_saves_profiles(client, app, monk
     assert listed["tunes"][0]["tune_id"] == t["tune_id"] and listed["current"] is None
     saved = client.post(f"/api/autotune/{t['tune_id']}/save", json={"run": best["n"], "name": "by hand"}).get_json()
     assert saved["ok"] and saved["profile"]["name"] == "by hand"
+    # the live board: the last run as it ended, and a trimmed view it can poll every second
+    live = t["live"]
+    assert live["n"] == runs[-1]["n"] and live["status"] == "ok" and live["text"] and live["speeds"]
+    board = client.get(f"/api/autotune/{t['tune_id']}?view=board").get_json()["tune"]
+    assert "command" not in board["runs"][0] and "tests" not in board["runs"][0] and len(board["log"]) <= 12
+    page = client.get("/autotune/board")
+    assert page.status_code == 200 and b"Auto-tune" in page.data
 
 
 def test_Autotune_hung_answer_is_killed(client, monkeypatch):

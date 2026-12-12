@@ -62,6 +62,16 @@ model: the final stage tests the best config of each, and each gets its own
 profile with its quant in the name ("Coder Q4_K_M", "Coder Q6_K"). Any run that worked can be saved by hand from its
 details.
 
+## Live board
+
+**Live board ↗** beside the tune's title opens `/autotune/board` in a new
+tab: a full-screen view in the benchboard style. It shows the GPUs (VRAM,
+temperature, power, busy), the stages with a square per run, what the run
+is doing now (the model's log while it loads, the answer as it streams with
+its speed, each speed test and checklist), a killed run and why for 30 s,
+and the best run so far against the default. The GPU band uses the same readings as the
+Usage view; with no readings it is left out.
+
 ## Tests
 
 - **Simple**: speed. Prompt reading and writing speed (the Playground's

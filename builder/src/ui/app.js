@@ -3013,6 +3013,7 @@ function renderAt() {
   $("#atState").textContent = t && t.running ? "a tune is running" : "";
   if (!t) return;
   $("#atTitle").textContent = t.title;
+  $("#atBoard").href = `/autotune/board?id=${encodeURIComponent(t.tune_id)}`;
   fill($("#atPill"), h("span", { class: `pill ${t.running ? "warn" : t.state === "done" ? "ok" : "bad"}` }, t.running ? "running" : t.state));
   const c = t.counts, req = t.request;
   const best = t.runs.find((r) => r.n === t.best);

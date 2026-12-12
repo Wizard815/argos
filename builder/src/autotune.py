@@ -353,7 +353,8 @@ def red_png(size: int = 32) -> str:
 
 
 def stream_chat(base_url: str, messages: list, max_tokens: int, first_s: float, total_s: float,
-                alive: Callable[[], bool] = lambda: True, stop: Optional[threading.Event] = None) -> dict:
+                alive: Callable[[], bool] = lambda: True, stop: Optional[threading.Event] = None,
+                on_text: Optional[Callable[[str, float, int], None]] = None) -> dict:
     """One streamed chat request, timed: {"ttft_ms", "text", "seconds", "error"}.
 
     The request runs in its own thread, so the watcher can give up on it: no first token within ``first_s``,
@@ -389,7 +390,7 @@ def stream_chat(base_url: str, messages: list, max_tokens: int, first_s: float, 
 
     t0 = time.time()
     threading.Thread(target=work, daemon=True, name="tune-chat").start()
-    text, first = "", None
+    text, first, pieces = "", None, 0
     while True:
         now = time.time()
         if stop is not None and stop.is_set():
@@ -410,6 +411,9 @@ def stream_chat(base_url: str, messages: list, max_tokens: int, first_s: float, 
             if first is None:
                 first = time.time()
             text += val
+            pieces += 1  # one streamed piece is about one token
+            if on_text is not None:
+                on_text(text, first, pieces)
             if len(text) > 400 and repeats_itself(text):  # a loop: no need to wait for the rest of it
                 return {"ttft_ms": round((first - t0) * 1000), "text": text, "seconds": time.time() - t0, "error": ""}
         elif kind == "err":
@@ -479,6 +483,8 @@ class Tune:
     summary: str = ""
     plan: dict = field(default_factory=dict)
     model_names: dict = field(default_factory=dict)
+    # what the current run is doing, for the live board: phase, the answer as it streams, speeds so far
+    live: dict = field(default_factory=dict)
     stop_event: Any = field(default_factory=threading.Event)
 
     def note(self, text: str, level: str = "info") -> None:
@@ -494,7 +500,7 @@ class Tune:
                             "failed": sum(1 for r in self.runs if r["stage"] == s and r["status"] == "failed"),
                             "skipped": sum(1 for r in self.runs if r["stage"] == s and r["status"] == "skipped")}
                         for s in ("default", "search", "final")},
-             "best": self.best_run(good),
+             "best": self.best_run(good), "live": self.live,
              "title": self.title()}
         if full:
             d["runs"], d["log"] = self.runs, self.log
@@ -696,6 +702,8 @@ class Session:
     # ----- small helpers ---------------------------------------------------------------------------------
     def step(self, text: str) -> None:
         self.t.step = text
+        if self.t.live.get("status") == "running":
+            self.t.live["what"] = re.sub(r"^#\d+: ", "", text)
         self.checkpoint()
 
     def checkpoint(self) -> None:
@@ -895,6 +903,9 @@ class Session:
         """Launch one config, test it, stop it: the run, ok or failed with the reason."""
         self.tried.add(self.key(cfg))
         r = self.add_run(stage, cfg, label)
+        self.t.live = {"n": r["n"], "stage": stage, "label": label, "desc": r["desc"], "phase": "starting",
+                       "started": time.time(), "what": "", "text": "", "tok_s": None, "ttft_ms": None, "speeds": [],
+                       "checks": [], "lines": [], "status": "running", "reason": ""}
         run = None
         try:
             if self.req["unload_engine"]:
@@ -904,6 +915,7 @@ class Session:
                 except Exception as exc:  # noqa: BLE001 - the launch may still fit
                     self.t.note(f"could not unload the engine's models: {exc}", "warn")
             self.step(f"#{r['n']}: launching {r['desc']}")
+            self.t.live["phase"] = "loading"
             run = self.rig.launch(r["command"], self.t.title())
             r["launch_id"] = getattr(run, "launch_id", "")
             r["metrics"]["load_s"] = self.watch_load(run, r)
@@ -936,6 +948,8 @@ class Session:
             r["ended_at"] = time.time()
             if r["status"] == "ok":
                 r["score"], r["misses"] = score(r["metrics"], self.ref or r["metrics"], self.t.weights, self.req)
+            self.t.live.update(status=r["status"], reason=r["reason"], phase="ended", ended=r["ended_at"],
+                               score=r["score"], metrics=dict(r["metrics"]))
             try:
                 self._save()
             except OSError:
@@ -960,6 +974,7 @@ class Session:
             if self.rig.health(run):
                 return round(time.time() - t0, 1)
             log = self.rig.read_log(run, 20000) or ""
+            self.t.live["lines"] = [ln[:160] for ln in log.strip().splitlines() if ln.strip()][-8:]
             bad = ERROR_LINES.search(log)
             if bad:
                 raise RunFailed(f"it failed to load: {_line_of(log, bad)}")
@@ -1002,8 +1017,15 @@ class Session:
         ttfts = []
         for i in range(3 if final else 1):
             self.step(f"#{r['n']}: first answer" + (f" ({i + 1}/3)" if final else ""))
+            t_ask = time.time()
+            self.t.live.update(phase="answer", prompt=prompt, text="", tok_s=None, ttft_ms=None)
+
+            def on_text(text, first, n, t_ask=t_ask):
+                el = time.time() - first
+                self.t.live.update(text=text[-1500:], ttft_ms=round((first - t_ask) * 1000),
+                                   tok_s=round(n / el, 1) if el > 0.3 else None)
             a = stream_chat(url + "/v1", [{"role": "user", "content": prompt}], 256, ttft_limit, ttft_limit + 180,
-                            self.alive(run), self.t.stop_event)
+                            self.alive(run), self.t.stop_event, on_text)
             if a["error"] == "stopped":
                 raise InterruptedError
             test = {"test": "first answer", "ttft_ms": a["ttft_ms"], "seconds": round(a["seconds"], 2),
@@ -1046,11 +1068,13 @@ class Session:
             decodes, prefills = [], []
             for i, (w, n) in enumerate(sizes):
                 self.step(f"#{r['n']}: speed test {i + 1}/{len(sizes)} ({w} words in, {n} out)")
+                self.t.live.update(phase="speed", speed_of=[i + 1, len(sizes)])
                 timings = self.timed(lambda: self.rig.bench(url + "/completion", w, n, 900), 900 + 30, run, "speed test")
                 d, p = float(timings.get("tokens_per_second") or 0), float(timings.get("prompt_per_second") or 0)
                 test = {"test": f"speed {w} words", "decode": round(d, 2), "prefill": round(p, 1),
                         "input_tokens": timings.get("input_tokens"), "passed": bool(d > 0 and p > 0), "why": ""}
                 r["tests"].append(test)
+                self.t.live["speeds"].append({"test": test["test"], "decode": test["decode"], "prefill": test["prefill"]})
                 if not test["passed"]:
                     test["why"] = "no speed came back"
                     raise RunFailed("speed test: the server gave no timings")
@@ -1077,6 +1101,7 @@ class Session:
             passed = total = 0
             for cid in tests["checklists"]:
                 self.step(f"#{r['n']}: checklist {cid}")
+                self.t.live.update(phase="checklist", checklist=cid)
                 res = self.timed(lambda cid=cid: self.rig.checklist(cid, {"model": "tune", "base_url": url + "/v1", "label": f"auto-tune #{r['n']}",
                                                                          "profile_name": self.t.title(), "command": r["command"], "judge_url": url + "/v1"},
                                                                 self.t.stop_event, 1800), 1830, run, f"checklist {cid}")
@@ -1084,6 +1109,8 @@ class Session:
                 r["checklist_runs"].append(res.get("run_id"))
                 r["tests"].append({"test": f"checklist {res.get('name') or cid}", "passed": res.get("state") == "done",
                                    "score": sc, "run_id": res.get("run_id"), "why": res.get("error") or ""})
+                self.t.live["checks"].append({"name": res.get("name") or cid, "passed": int(sc.get("passed") or 0),
+                                              "total": int(sc.get("total") or 0), "ok": res.get("state") == "done"})
                 if res.get("state") not in ("done",):
                     raise RunFailed(f"checklist {cid}: {res.get('error') or res.get('state')}")
                 passed += int(sc.get("passed") or 0)
