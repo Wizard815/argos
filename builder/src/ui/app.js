@@ -769,7 +769,8 @@ const SETTINGS = [
   { name: "load-mode", label: "Load mode", flag: "-lm", ph: "dio", combo: () => seenOpts("load_mode", ["", "dio", "mmap"]) },
   { name: "split-mode", label: "Split mode", flag: "-sm", combo: () => seenOpts("split_mode", ["", "none", "layer", "row", "tensor"]) },
   { name: "flash-attn", label: "Flash attention", flag: "-fa", seg: [["", "default"], ["on", "on"], ["off", "off"], ["auto", "auto"]] },
-  { name: "mmap", label: "Memory map", flag: "--[no-]mmap", seg: [["", "default"], ["mmap", "on"], ["no-mmap", "off"]] },
+  { name: "mmap", label: "Memory map", flag: "--[no-]mmap", seg: [["", "default"], ["mmap", "on"], ["no-mmap", "off"]],
+    info: "On (the default) reads the weights from disk as they are used and keeps them in the page cache, which the OS can drop and read again. Off reads the whole file into the server's own RAM. To run a small embedder or reranker from NVMe with little RAM, use System RAM -> Run from disk." },
   { name: "fit", label: "Auto-fit", flag: "--fit", seg: [["", "default"], ["on", "on"], ["off", "off"]] },
 ];
 // their own card under Settings: the sliders and help would crowd the main fields
@@ -1447,7 +1448,7 @@ function renderBuilder() {
 
 // ── Builder: system RAM (MoE offload, MoE expert cache, prompt cache, mlock) ──
 // The same share-of-MoE-layers slider as Profiles -> MoE offload, but written into this command as --n-cpu-moe.
-const BM = { cmd: null, timer: 0, data: null, prevMode: null };
+const BM = { cmd: null, timer: 0, data: null, prevMode: null, prevDisk: null };
 const MOE_CACHE_MAX_MIB = 16384;
 function scheduleMemory() {
   if (!B.cmd || B.cmd === BM.cmd) return;
@@ -1480,12 +1481,50 @@ function setMlock(on) {
     edit({ "load-mode": back || null, mlock: null });
   }
 }
+// Run from disk (low RAM): memory map on, nothing locked, no prompt cache. The weights then live only in the page
+// cache and are read again from disk (NVMe) whenever the OS needs the RAM. Off puts back what was there before.
+function setFromDisk(on) {
+  const mode = String(argValue("load-mode") ?? "");
+  if (on) {
+    BM.prevDisk = { "load-mode": argValue("load-mode") ?? null, "no-mmap": argValue("no-mmap") != null ? true : null,
+      mlock: argValue("mlock") != null ? true : null, "cache-ram": argValue("cache-ram") ?? null };
+    // keep a mapped read mode; dio, none and mlock read into buffers, so they go back to the default map
+    const keep = ["", "auto", "mmap"].includes(mode) ? (mode || null) : (mode === "mmap+mlock" ? "mmap" : null);
+    edit({ "load-mode": keep, "no-mmap": null, mmap: null, mlock: null, "cache-ram": "0" });
+  } else {
+    const back = BM.prevDisk || {};
+    BM.prevDisk = null;
+    edit({ "cache-ram": back["cache-ram"] && back["cache-ram"] !== "0" ? back["cache-ram"] : null,
+      ...(back["load-mode"] != null ? { "load-mode": back["load-mode"] } : {}),
+      ...(back["no-mmap"] ? { "no-mmap": true } : {}), ...(back.mlock ? { mlock: true } : {}) });
+  }
+}
 function renderMemory() {
   const D = BM.data, el = $("#bMem");
   if (!el || !D) return;
   if (D.error) { fill(el, h("p", { class: "hint" }, D.error)); return; }
   const ram = D.ram || {}, total = ram.total || 0, free = ram.available || 0, used = Math.max(0, total - free);
   const rows = [];
+
+  // Run from disk (low RAM): for small embedders and rerankers on NVMe, batch jobs
+  const diskBox = h("input", { type: "checkbox", checked: !!D.from_disk, "aria-label": "Run from disk (low RAM)" });
+  diskBox.addEventListener("change", () => setFromDisk(diskBox.checked));
+  rows.push(h("div", { class: "field", style: "gap:4px" },
+    h("span", {}, "Run from disk (low RAM)", h("code", {}, "--mmap · no --mlock · --cache-ram 0")),
+    h("label", { class: "check" }, diskBox, D.from_disk
+      ? `On: the ${gib(D.file_gib)} file is read from disk as it is used`
+      : "Off · on keeps the model on disk and lets the OS take its RAM back"),
+    D.from_disk && D.role === "chat"
+      ? h("span", { class: "warn-text" }, "This looks like a chat model (no --embedding or --reranking). Read from disk, a chat model drops to 1-2 tokens a second. Use it for embedders and rerankers.")
+      : null,
+    !D.from_disk && D.load_mode === "dio"
+      ? h("span", { class: "hint", style: "margin:0" }, "Turning it on drops -lm dio for the default memory map. Some ROCm builds hang on mmap; if this one does, turn it off again.")
+      : null,
+    h("span", { class: "hint", style: "margin:0" },
+      "The memory map stays on and nothing is locked, so the weights sit in the page cache instead of the server's own RAM. When anything else needs RAM the OS drops them and reads them again from disk. "
+      + "In a test, a 0.6B embedder or reranker on NVMe kept 30-73% of its RAM speed; a chat model fell to 1-2 tokens a second. Best for batch jobs like a nightly embed."),
+    h("span", { class: "hint", style: "margin:0" },
+      "To force a hard limit, cap the process's memory outside the command: docker run --memory=600m for a model in its own container, or systemd-run --scope -p MemoryMax=600M on a host with systemd. Argos itself sets no cap.")));
 
   // MoE offload: the share of MoE layers whose experts stay in RAM
   const moe = D.moe;

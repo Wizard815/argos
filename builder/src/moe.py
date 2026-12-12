@@ -365,7 +365,13 @@ def builder_memory(command: str) -> dict:
     except ValueError:
         mcache = 0
 
-    out = {"model": path, "file_gib": file_gib, "mapped": mapped, "load_mode": load_mode or "auto",
+    # Run from disk (low RAM): the file stays memory-mapped and unlocked and no prompt cache is kept, so the
+    # weights live only in the page cache, which the kernel drops whenever something else needs the RAM.
+    from_disk = mapped and not locked and cram == 0
+    pooling = str(cmd.get("pooling") or "").strip().lower()
+    role = "rerank" if cmd.has("reranking") or pooling == "rank" else ("embed" if cmd.has("embedding") else "chat")
+
+    out = {"model": path, "file_gib": file_gib, "mapped": mapped, "from_disk": from_disk, "role": role, "load_mode": load_mode or "auto",
            "cpu_weights_gib": round(cpu_weights, 2), "mlock": locked, "mlock_flag": cmd.has("mlock"), "mlock_gib": round(mlock_gib, 2),
            "cache_ram_mib": cram, "cache_ram_default": cram_raw in (None, ""), "moe_cache_mib": mcache,
            "ram": memory(), "moe": None}

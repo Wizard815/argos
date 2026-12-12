@@ -209,3 +209,25 @@ def test_MoE_an_engine_that_does_not_say_what_runs_lets_nothing_go():
     assert "p" in h.pending and h.take_released() == {}
     assert h.pick(old, new, lambda: {"x--fast"}, lambda n: 60.0)[0] == new[0], "known again, and quiet: goes"
     assert h.take_released() == {"p": True}
+
+
+def test_MoE_builder_memory_knows_run_from_disk_and_the_model_kind(tmp_path):
+    """Run from disk (low RAM) = memory map on, nothing locked, --cache-ram 0; the page warns for chat models."""
+    path = fake_moe(tmp_path / "m.gguf")
+    d = moe.builder_memory(f"llama-server -m {path} --embedding --pooling mean --cache-ram 0")
+    assert d["from_disk"] and d["role"] == "embed"
+    assert moe.builder_memory(f"llama-server -m {path} --reranking -cram 0")["role"] == "rerank"
+    assert moe.builder_memory(f"llama-server -m {path} --pooling rank -cram 0")["role"] == "rerank"
+    chat = moe.builder_memory(f"llama-server -m {path} -cram 0")
+    assert chat["from_disk"] and chat["role"] == "chat", "the page warns on this one"
+    assert not moe.builder_memory(f"llama-server -m {path} --embedding")["from_disk"], "the default prompt cache holds RAM"
+    assert not moe.builder_memory(f"llama-server -m {path} -cram 0 --no-mmap")["from_disk"], "read into RAM"
+    assert not moe.builder_memory(f"llama-server -m {path} -cram 0 --mlock")["from_disk"], "locked"
+    assert not moe.builder_memory(f"llama-server -m {path} -cram 0 -lm dio")["from_disk"], "dio reads into buffers"
+
+
+def test_MoE_the_flag_list_explains_mmap_and_mlock_for_running_from_disk():
+    from src.flaglib import FLAG_LIBRARY
+    rows = {f["flag"]: f for f in FLAG_LIBRARY}
+    for name in ("mmap", "no-mmap", "mlock"):
+        assert "run from disk" in (rows[name]["description"] + rows[name]["notes"]).lower(), name
