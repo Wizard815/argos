@@ -773,6 +773,25 @@
             "default": [],
             "description": "Require an API key when making requests to inference endpoints. When empty, authorization will not be checked. Each key is a non-empty string."
         },
+        "omiAudio": {
+            "type": "object",
+            "description": "Serve the Omi backend's self-hosted audio protocol (WS /v3/stream, /v1 and /v2/transcribe, /v2/embedding, /v1/tts, /health) on a second listener. Model calls go back through Argos's API.",
+            "properties": {
+                "listen": { "type": "string", "default": "", "description": "Listener address, e.g. ':8082'. Empty turns the service off. Changing it requires restarting Argos." },
+                "url": { "type": "string", "default": "http://127.0.0.1:8080", "description": "Where model calls go: Argos's public port, so they are scheduled and logged." },
+                "apiKey": { "type": "string", "default": "", "description": "Bearer key for model calls. Use ${env.NAME} to keep it out of the file." },
+                "app": { "type": "string", "default": "omi", "description": "X-Argos-App sent with model calls." },
+                "sttModel": { "type": "string", "default": "whisper-1", "description": "Speech-to-text model (POST /v1/audio/transcriptions)." },
+                "ttsModel": { "type": "string", "default": "tts-1", "description": "Text-to-speech model (POST /v1/audio/speech)." },
+                "ttsVoice": { "type": "string", "default": "af_heart", "description": "Voice for ttsModel." },
+                "embedModel": { "type": "string", "default": "", "description": "Speaker-embedding model, called at /upstream/<model>/embed. Empty: one speaker, /v2/embedding answers 503." },
+                "language": { "type": "string", "default": "en", "description": "Language sent with every transcription; 'auto' lets the model detect it." },
+                "speakerMatch": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.75, "description": "Cosine similarity at which a voice counts as a speaker already heard." },
+                "minSilenceMs": { "type": "integer", "minimum": 0, "default": 1000, "description": "Quiet that ends an utterance." },
+                "maxUtteranceSeconds": { "type": "number", "minimum": 0, "default": 12, "description": "Continuous speech is cut at its quietest recent moment after this long." }
+            },
+            "additionalProperties": false
+        },
         "tailcat": {
             "type": "object",
             "properties": {
