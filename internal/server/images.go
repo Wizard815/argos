@@ -23,6 +23,7 @@ import (
 
 	"github.com/Wizard815/Argos/internal/comfy"
 	"github.com/Wizard815/Argos/internal/gallery"
+	"github.com/Wizard815/Argos/internal/objmesh"
 )
 
 // The Images page: pick a ComfyUI workflow (a model served by argos-comfy),
@@ -100,6 +101,104 @@ func (s *Server) sdcppWorkflows() []imageWorkflow {
 			Defaults:    defaults, Vars: []string{"prompt", "negative", "seed", "width", "height", "steps", "cfg"}, UsesPrompt: true})
 	}
 	return out
+}
+
+// llamaMeshWorkflows lists chat models that write OBJ text (LLaMA-Mesh, found
+// by "llama-mesh" in the id, name or cmd) as a text-to-3D kind. Argos asks the
+// model through its own /v1/chat/completions and turns the answer into a GLB.
+func (s *Server) llamaMeshWorkflows() []imageWorkflow {
+	ids := make([]string, 0, len(s.cfg.Models))
+	for id := range s.cfg.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []imageWorkflow
+	for _, id := range ids {
+		mc := s.cfg.Models[id]
+		hay := strings.ToLower(id + " " + mc.Name + " " + mc.Cmd)
+		if mc.Unlisted || !(strings.Contains(hay, "llama-mesh") || strings.Contains(hay, "llama_mesh") || strings.Contains(hay, "llamamesh")) {
+			continue
+		}
+		label := mc.Name
+		if label == "" {
+			label = "3D from words (LLaMA-Mesh)"
+		}
+		out = append(out, imageWorkflow{ID: id, ArgosModel: id, Kind: comfy.KindMesh, Label: label, Engine: "llamamesh",
+			Description: "A chat model that writes the mesh as OBJ text: simple low-poly shapes (furniture, props, tools), grey, no texture, no bones. Up to a few minutes per model.",
+			Defaults:    map[string]any{"temperature": 0.9, "max_tokens": 4096},
+			Vars:        []string{"prompt", "seed", "temperature", "max_tokens"}, UsesPrompt: true})
+	}
+	return out
+}
+
+type meshResult struct {
+	glb, preview []byte
+	seed         int64
+}
+
+// llamaMeshRun asks the model n times and keeps every answer that parses.
+func (s *Server) llamaMeshRun(r *http.Request, wf *imageWorkflow, req *imageGenRequest) ([]meshResult, int, error) {
+	n := max(1, req.N)
+	if n > comfy.MaxN {
+		return nil, http.StatusBadRequest, fmt.Errorf("at most %d at once", comfy.MaxN)
+	}
+	temp, maxTok := 0.9, 4096
+	if v, ok := numVar(req.Vars["temperature"]); ok && v >= 0 && v <= 2 {
+		temp = v
+	}
+	if v, ok := numVar(req.Vars["max_tokens"]); ok && v >= 256 && v <= 16384 {
+		maxTok = int(v)
+	}
+	var out []meshResult
+	var lastErr error
+	for i := 0; i < n; i++ {
+		body := map[string]any{"model": wf.ID, "temperature": temp, "max_tokens": maxTok, "stream": false,
+			"messages": []any{map[string]any{"role": "user", "content": meshAsk(req.Prompt)}}}
+		var seed int64
+		if req.Seed != nil {
+			seed = *req.Seed + int64(i)
+			body["seed"] = seed
+		}
+		b, _ := json.Marshal(body)
+		rec, err := s.innerCall(r, "/v1/chat/completions", bytes.NewReader(b), "application/json")
+		if err != nil {
+			return out, http.StatusInternalServerError, err
+		}
+		if rec.Code != http.StatusOK {
+			return out, rec.Code, errors.New(upstreamMessage(rec.Body.Bytes()))
+		}
+		var resp struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || len(resp.Choices) == 0 {
+			lastErr = errors.New("the model answered something that isn't a chat reply")
+			continue
+		}
+		m, err := objmesh.Parse(resp.Choices[0].Message.Content)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		out = append(out, meshResult{glb: m.GLB(), preview: m.Preview(512), seed: seed})
+	}
+	if len(out) == 0 && lastErr != nil {
+		return nil, http.StatusBadGateway, lastErr
+	}
+	return out, http.StatusOK, nil
+}
+
+// meshAsk words the request the way LLaMA-Mesh was trained ("Create a 3D
+// model of ..."), without doubling it when the prompt already says so.
+func meshAsk(prompt string) string {
+	p := strings.TrimSpace(prompt)
+	if strings.HasPrefix(strings.ToLower(p), "create a 3d model of") {
+		return p
+	}
+	return "Create a 3D model of " + p
 }
 
 // sdcppPrompt appends the settings sd-server can't take as fields.
@@ -290,6 +389,7 @@ func (s *Server) imageWorkflowsStatus(ctx context.Context) ([]imageWorkflow, []s
 		}
 	}
 	list = append(list, s.sdcppWorkflows()...)
+	list = append(list, s.llamaMeshWorkflows()...)
 	return list, problems, links
 }
 
@@ -396,36 +496,53 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, body, ctype, err := buildImageCall(wf, &req, input)
-	if err != nil {
-		imgError(w, http.StatusBadRequest, err.Error())
-		return
+	type result struct {
+		B64JSON  string `json:"b64_json"`
+		B64Data  string `json:"b64_data"`
+		MimeType string `json:"mime_type"`
+		Seed     int64  `json:"seed"`
+		Preview  string `json:"preview_b64"`
+	}
+	var resp struct {
+		Data []result `json:"data"`
 	}
 	start := time.Now()
-	rec, err := s.innerCall(r, path, body, ctype)
-	if err != nil {
-		imgError(w, http.StatusInternalServerError, err.Error())
-		return
+	if wf.Engine == "llamamesh" {
+		if input != nil {
+			imgError(w, http.StatusBadRequest, wf.Label+" makes 3D from words only")
+			return
+		}
+		meshes, code, err := s.llamaMeshRun(r, wf, &req)
+		if err != nil && len(meshes) == 0 {
+			imgError(w, code, err.Error())
+			return
+		}
+		for _, m := range meshes {
+			resp.Data = append(resp.Data, result{B64Data: base64.StdEncoding.EncodeToString(m.glb), MimeType: "model/gltf-binary",
+				Seed: m.seed, Preview: base64.StdEncoding.EncodeToString(m.preview)})
+		}
+	} else {
+		path, body, ctype, err := buildImageCall(wf, &req, input)
+		if err != nil {
+			imgError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		rec, err := s.innerCall(r, path, body, ctype)
+		if err != nil {
+			imgError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if rec.Code != http.StatusOK {
+			imgError(w, rec.Code, upstreamMessage(rec.Body.Bytes()))
+			return
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			imgError(w, http.StatusBadGateway, "the workflow answered something that isn't JSON")
+			return
+		}
 	}
 	took := time.Since(start)
 	go store.AutoPrune(time.Now())
-	if rec.Code != http.StatusOK {
-		imgError(w, rec.Code, upstreamMessage(rec.Body.Bytes()))
-		return
-	}
-	var resp struct {
-		Data []struct {
-			B64JSON  string `json:"b64_json"`
-			B64Data  string `json:"b64_data"`
-			MimeType string `json:"mime_type"`
-			Seed     int64  `json:"seed"`
-			Preview  string `json:"preview_b64"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		imgError(w, http.StatusBadGateway, "the workflow answered something that isn't JSON")
-		return
-	}
 	batch := gallery.NewID(time.Now())
 	saveErr := ""
 	var entries []gallery.Entry

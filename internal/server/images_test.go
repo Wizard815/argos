@@ -421,3 +421,47 @@ func TestImages_SdcppModelIsAPictureKind(t *testing.T) {
 		t.Fatalf("entries = %v", res["entries"])
 	}
 }
+
+// A LLaMA-Mesh model is a 3D kind; its OBJ answer is kept as a GLB with a
+// preview, and an answer without a mesh is an error, not an empty result.
+func TestImages_LlamaMeshMakesAGLB(t *testing.T) {
+	cfg := config.Config{ImageGalleryDir: t.TempDir(), Models: map[string]config.ModelConfig{
+		"mesh": {Cmd: "llama-server -m /models/LLaMA-Mesh-Q6_K.gguf --port ${PORT}"},
+		"qwen": {Cmd: "llama-server -m qwen.gguf"},
+	}}
+	answer := "Sure.\nv 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 2 3\nf 1 2 4\nf 1 3 4\nf 2 3 4\n"
+	var asked map[string]any
+	local := newStubRouter([]string{"mesh", "qwen"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&asked)
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": answer}}}})
+		w.Write(b)
+	}
+	s := newTestServerWithConfig(cfg, local)
+	_, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	wfs := out["workflows"].([]any)
+	if len(wfs) != 1 || wfs[0].(map[string]any)["engine"] != "llamamesh" || wfs[0].(map[string]any)["kind"] != "mesh" {
+		t.Fatalf("workflows = %v", wfs)
+	}
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh", "prompt": "a stool", "n": 2, "seed": 3})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, res)
+	}
+	msg := asked["messages"].([]any)[0].(map[string]any)["content"]
+	if msg != "Create a 3D model of a stool" || asked["seed"] != 4.0 {
+		t.Fatalf("asked = %v", asked)
+	}
+	entries := res["entries"].([]any)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %v", entries)
+	}
+	e := entries[0].(map[string]any)
+	if e["kind"] != "mesh" || e["mime"] != "model/gltf-binary" || e["preview"] == nil || e["made_by"] != "ai" {
+		t.Fatalf("entry = %v", e)
+	}
+	answer = "I can't draw that."
+	code, res = doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh", "prompt": "a cloud"})
+	if code != http.StatusBadGateway || !strings.Contains(res["error"].(string), "no OBJ faces") {
+		t.Fatalf("code %d %v", code, res)
+	}
+}
