@@ -175,6 +175,105 @@ def read_architecture(path: str) -> str:
     return ""
 
 
+# general.* text a LoRA adapter's header may carry: what it is, what it was made from, where it came from
+_ADAPTER_TEXT = ("general.name", "general.basename", "general.finetune", "general.description", "general.size_label",
+                 "general.license", "general.author", "general.organization", "general.url",
+                 "general.source.url", "general.source.huggingface.repository", "general.repo_url")
+
+
+def read_adapter(path: str) -> Optional[dict]:
+    """A LoRA adapter's header: ``{"type", "arch", "alpha", "base_models", "tags", "invocation", **general text}``, or
+    None for a file that is not an adapter (``general.type`` is "adapter", as llama.cpp's convert_lora_to_gguf.py
+    writes it). ``base_models`` is [{"name", "organization", "repo_url"}] from ``general.base_model.N.*``.
+    ``invocation`` is True for an activated LoRA (aLoRA), which turns on only after its trigger tokens."""
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            if bytes(buf[:4]) != MAGIC:
+                return None
+            rd = _Reader(buf)
+            rd.pos = 4
+            if rd.take("<I", 4) < 2:
+                return None
+            rd.take("<Q", 8)
+            out: dict = {"type": "", "arch": "", "alpha": None, "base_models": [], "tags": [], "invocation": False}
+            general_type, bases = "", {}
+            for _ in range(min(rd.take("<Q", 8), 10000)):
+                key, vtype = rd.string(), rd.take("<I", 4)
+                if key.startswith("tokenizer."):
+                    if general_type != "adapter":
+                        return None  # a model: adapters carry no tokenizer
+                    rd.skip_value(vtype)
+                elif key == "general.type":
+                    general_type = str(rd.value(vtype) or "")
+                    if general_type != "adapter":
+                        return None  # "model", "mmproj", ...: written near the top, so a model costs a few reads
+                elif key == "general.architecture":
+                    out["arch"] = str(rd.value(vtype) or "")
+                elif key == "adapter.type":
+                    out["type"] = str(rd.value(vtype) or "")
+                elif key == "adapter.lora.alpha":
+                    v = rd.value(vtype)
+                    out["alpha"] = round(float(v), 4) if isinstance(v, (int, float)) else None
+                elif key.startswith("adapter.alora."):
+                    out["invocation"] = True
+                    rd.skip_value(vtype)
+                elif key == "general.tags" and vtype == _ARRAY:
+                    etype, count = rd.take("<I", 4), rd.take("<Q", 8)
+                    if etype == _STRING and count <= 256:
+                        out["tags"] = [rd.string() for _ in range(count)]
+                    else:
+                        for _ in range(count):
+                            rd.skip_value(etype)
+                elif key.startswith("general.base_model.") and key.count(".") == 3:
+                    _, _, n, field = key.split(".")
+                    v = rd.value(vtype)
+                    if n.isdigit() and field in ("name", "organization", "repo_url") and isinstance(v, str):
+                        bases.setdefault(int(n), {})[field] = v
+                elif key in _ADAPTER_TEXT and vtype == _STRING:
+                    out[key.split(".", 1)[1].replace(".", "_")] = rd.string()
+                else:
+                    rd.skip_value(vtype)
+    except (OSError, ValueError, struct.error):
+        return None
+    if general_type != "adapter":
+        return None
+    out["type"] = out["type"] or "lora"
+    out["base_models"] = [bases[i] for i in sorted(bases)]
+    return out
+
+
+def read_base_repos(path: str) -> list[str]:
+    """The Hugging Face repos a model says it was made from (``general.base_model.N.repo_url``, then
+    ``general.source.huggingface.repository``), as "org/name". Quantized GGUFs from unsloth, bartowski and ggml-org
+    carry these; they are what a LoRA is trained on, so they are what to search for."""
+    import re
+    found: list[str] = []
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            if bytes(buf[:4]) != MAGIC:
+                return []
+            rd = _Reader(buf)
+            rd.pos = 4
+            if rd.take("<I", 4) < 2:
+                return []
+            rd.take("<Q", 8)
+            for _ in range(min(rd.take("<Q", 8), 10000)):
+                key, vtype = rd.string(), rd.take("<I", 4)
+                if key.startswith("tokenizer."):
+                    break
+                if vtype == _STRING and (key.startswith("general.base_model.") and key.endswith(".repo_url")
+                                         or key in ("general.source.huggingface.repository", "general.source.url")):
+                    v = rd.string()
+                    m = re.search(r"(?:huggingface\.co/)?([A-Za-z0-9][\w.-]*/[\w.-]+)/?$", v.strip())
+                    if m and m.group(1) not in found:
+                        found.append(m.group(1))
+                else:
+                    rd.skip_value(vtype)
+    except (OSError, ValueError, struct.error):
+        pass
+    return found
+
+
 def _scalar_or_max(v):
     """A per-layer array collapses to its largest entry."""
     if isinstance(v, list):

@@ -256,3 +256,22 @@ func TestNode_RunTellsALostNodeFromACrash(t *testing.T) {
 		assert.Contains(t, string(said), tc.want)
 	}
 }
+
+func TestNode_PrepareFindsLoraListsAndKeepsScales(t *testing.T) {
+	a, _ := testAgent(t)
+	root := a.s.models[0]
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "loras"), 0o755))
+	for _, f := range []string{"style.gguf", "pirate.gguf"} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "loras", f), []byte("gguf"), 0o644))
+	}
+	args, _, err := a.prepare(runRequest{Args: []string{"--port", "5802", "-m", "/x/small.gguf",
+		"--lora-scaled", "/app/models/loras/style.gguf:0.7,/app/models/loras/pirate.gguf:1.25", "--lora", "/y/pirate.gguf"}})
+	require.NoError(t, err)
+	l := filepath.Join(root, "loras")
+	assert.Equal(t, []string{"--port", "5802", "-m", filepath.Join(root, "qwen", "small.gguf"),
+		"--lora-scaled", filepath.Join(l, "style.gguf") + ":0.7," + filepath.Join(l, "pirate.gguf") + ":1.25",
+		"--lora", filepath.Join(l, "pirate.gguf"), "--host", "127.0.0.1"}, args)
+	_, _, err = a.prepare(runRequest{Args: []string{"--port", "5802", "-m", "/x/small.gguf", "--lora-scaled", "/app/models/gone.gguf:1"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "gone.gguf is not in")
+}

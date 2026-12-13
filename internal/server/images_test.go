@@ -375,3 +375,93 @@ func TestImages_UploadFromAnAppCarriesToResults(t *testing.T) {
 		t.Fatalf("the mesh says where its picture came from: %v", e)
 	}
 }
+
+// An sd-server model shows up as a picture kind, and the settings sd-server
+// only reads from <sd_cpp_extra_args> go there.
+func TestImages_SdcppModelIsAPictureKind(t *testing.T) {
+	cfg := config.Config{ImageGalleryDir: t.TempDir(), Models: map[string]config.ModelConfig{
+		"sakura": {Name: "Sakura (Ideogram)", Cmd: "ssh -p 2222 root@box /opt/sd/sd-server --diffusion-model /m/x.gguf --steps 12 --cfg-scale 1 --port ${PORT}"},
+	}}
+	var got map[string]any
+	local := newStubRouter([]string{"sakura"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/images/generations" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString([]byte("png"))+`"}]}`)
+	}
+	s := newTestServerWithConfig(cfg, local)
+	_, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	wfs := out["workflows"].([]any)
+	if len(wfs) != 1 {
+		t.Fatalf("workflows = %v", wfs)
+	}
+	wf := wfs[0].(map[string]any)
+	d := wf["defaults"].(map[string]any)
+	if wf["engine"] != "sdcpp" || wf["kind"] != "image" || wf["label"] != "Sakura (Ideogram)" || d["steps"] != 12.0 || d["cfg"] != 1.0 {
+		t.Fatalf("wf = %v", wf)
+	}
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "sakura",
+		"prompt": "a fox <sd_cpp_extra_args>{\"seed\":1}</sd_cpp_extra_args>", "negative_prompt": "blurry", "seed": 7, "n": 1,
+		"size": "1024x1024", "vars": map[string]any{"steps": 12, "cfg": "1"}})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, res)
+	}
+	p := got["prompt"].(string)
+	if strings.Count(p, "<sd_cpp_extra_args>") != 1 || !strings.HasPrefix(p, "a fox ") ||
+		!strings.Contains(p, `"seed":7`) || !strings.Contains(p, `"negative_prompt":"blurry"`) ||
+		!strings.Contains(p, `"sample_steps":12`) || !strings.Contains(p, `"txt_cfg":1`) {
+		t.Fatalf("prompt = %s", p)
+	}
+	if _, ok := got["vars"]; ok || got["size"] != "1024x1024" || got["model"] != "sakura" {
+		t.Fatalf("body = %v", got)
+	}
+	if len(res["entries"].([]any)) != 1 {
+		t.Fatalf("entries = %v", res["entries"])
+	}
+}
+
+// A LLaMA-Mesh model is a 3D kind; its OBJ answer is kept as a GLB with a
+// preview, and an answer without a mesh is an error, not an empty result.
+func TestImages_LlamaMeshMakesAGLB(t *testing.T) {
+	cfg := config.Config{ImageGalleryDir: t.TempDir(), Models: map[string]config.ModelConfig{
+		"mesh": {Cmd: "llama-server -m /models/LLaMA-Mesh-Q6_K.gguf --port ${PORT}"},
+		"qwen": {Cmd: "llama-server -m qwen.gguf"},
+	}}
+	answer := "Sure.\nv 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 2 3\nf 1 2 4\nf 1 3 4\nf 2 3 4\n"
+	var asked map[string]any
+	local := newStubRouter([]string{"mesh", "qwen"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&asked)
+		b, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": answer}}}})
+		w.Write(b)
+	}
+	s := newTestServerWithConfig(cfg, local)
+	_, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	wfs := out["workflows"].([]any)
+	if len(wfs) != 1 || wfs[0].(map[string]any)["engine"] != "llamamesh" || wfs[0].(map[string]any)["kind"] != "mesh" {
+		t.Fatalf("workflows = %v", wfs)
+	}
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh", "prompt": "a stool", "n": 2, "seed": 3})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, res)
+	}
+	msg := asked["messages"].([]any)[0].(map[string]any)["content"]
+	if msg != "Create a 3D model of a stool" || asked["seed"] != 4.0 {
+		t.Fatalf("asked = %v", asked)
+	}
+	entries := res["entries"].([]any)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %v", entries)
+	}
+	e := entries[0].(map[string]any)
+	if e["kind"] != "mesh" || e["mime"] != "model/gltf-binary" || e["preview"] == nil || e["made_by"] != "ai" {
+		t.Fatalf("entry = %v", e)
+	}
+	answer = "I can't draw that."
+	code, res = doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh", "prompt": "a cloud"})
+	if code != http.StatusBadGateway || !strings.Contains(res["error"].(string), "no OBJ faces") {
+		t.Fatalf("code %d %v", code, res)
+	}
+}

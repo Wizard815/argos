@@ -29,9 +29,12 @@ func IsHelperFile(path, base string) bool {
 	if strings.Contains(lower, "mmproj") {
 		return true
 	}
-	arch, layers, err := readGGUFArch(path)
+	arch, layers, gtype, err := readGGUFHeader(path)
 	if err != nil {
 		return false
+	}
+	if gtype == "adapter" { // a LoRA: added onto a model with --lora, never run alone
+		return true
 	}
 	switch arch {
 	case "clip", "mmproj": // llama.cpp's projector files, whatever their name
@@ -45,46 +48,55 @@ var errNotGGUF = errors.New("not a GGUF file")
 // readGGUFArch reads general.architecture and <arch>.block_count from a GGUF
 // header. Only the metadata is read, never the tensors.
 func readGGUFArch(path string) (arch string, layers int, err error) {
+	arch, layers, _, err = readGGUFHeader(path)
+	return arch, layers, err
+}
+
+// readGGUFHeader is readGGUFArch plus general.type: "model", "adapter" (a
+// LoRA, as llama.cpp's convert_lora_to_gguf.py writes it), "mmproj", or "".
+func readGGUFHeader(path string) (arch string, layers int, gtype string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	defer f.Close()
 	r := &ggufReader{r: bufio.NewReaderSize(f, 64<<10)}
 	if magic := r.bytes(4); string(magic) != "GGUF" {
-		return "", 0, errNotGGUF
+		return "", 0, "", errNotGGUF
 	}
 	if v := r.u32(); v < 2 {
-		return "", 0, errNotGGUF
+		return "", 0, "", errNotGGUF
 	}
 	r.u64() // tensor count
 	n := r.u64()
 	if r.err != nil {
-		return "", 0, r.err
+		return "", 0, "", r.err
 	}
 	var counts = map[string]int{}
 	for i := uint64(0); i < n && i < 100000; i++ {
 		key := r.str()
 		vtype := r.u32()
 		if r.err != nil {
-			return "", 0, r.err
+			return "", 0, "", r.err
 		}
 		switch {
 		case key == "general.architecture" && vtype == 8:
 			arch = r.str()
+		case key == "general.type" && vtype == 8:
+			gtype = r.str()
 		case strings.HasSuffix(key, ".block_count"):
 			counts[strings.TrimSuffix(key, ".block_count")] = int(r.intValue(vtype))
 		case strings.HasPrefix(key, "tokenizer."):
 			// the architecture keys come first; the tokenizer's arrays are huge
-			return arch, counts[arch], nil
+			return arch, counts[arch], gtype, nil
 		default:
 			r.skip(vtype)
 		}
 		if r.err != nil {
-			return "", 0, r.err
+			return "", 0, "", r.err
 		}
 	}
-	return arch, counts[arch], nil
+	return arch, counts[arch], gtype, nil
 }
 
 type ggufReader struct {

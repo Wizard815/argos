@@ -79,3 +79,34 @@ func TestScan_ReadGGUFArch(t *testing.T) {
 		t.Fatal("a non-GGUF file read without an error")
 	}
 }
+
+func TestScan_SkipsLoraAdapters(t *testing.T) {
+	dir := t.TempDir()
+	writeGGUF(t, dir, "Qwen3-8B-Q4_K_M.gguf", "qwen3", 36)
+	var b bytes.Buffer
+	le := func(v any) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { le(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	le(uint32(3))
+	le(uint64(0))
+	le(uint64(3))
+	str("general.architecture")
+	le(uint32(8))
+	str("qwen3")
+	str("general.type")
+	le(uint32(8))
+	str("adapter")
+	str("adapter.type")
+	le(uint32(8))
+	str("lora")
+	if err := os.WriteFile(filepath.Join(dir, "pirate-talk-f16.gguf"), b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, names, err := Scan(Options{Dirs: []string{dir}, CmdTemplate: "llama-server -m ${MODEL_PATH}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "qwen3-8b-q4_k_m" {
+		t.Fatalf("a LoRA is not a model of its own: got %v", names)
+	}
+}
