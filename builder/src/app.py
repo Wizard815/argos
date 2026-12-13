@@ -172,6 +172,8 @@ def create_app(config: dict | None = None) -> Flask:
         pass
     memory = Memory(store, settings.all, event)
     memory.extra_sources.append(odysseus_hub.brain_source(settings.all))
+    from .routes.images import memory_source as images_memory_source
+    memory.extra_sources.append(images_memory_source(settings.all))  # the Images gallery: prompts, stars, notes
 
     bursts = EmbedBursts()
 

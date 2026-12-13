@@ -97,6 +97,14 @@ editing anything.
   **Settings → Assistant** (`POST /api/images/assist` on the builder). In the
   viewer, **Use my note to make a new one** does the same with the note and
   makes a new batch. If the Assistant has no model yet, it says so.
+- **Memory**: every gallery result is a record in the Assistant's memory
+  (source `image`: name, workflow, stars, note, prompt), embedded like the
+  rest. **Fix my prompt** searches it for past results like this one and
+  hands the chat model the ones you rated 4-5 stars (lean toward) and 1-2
+  stars (avoid). In the Assistant chat, questions about pictures ("which did
+  I like?", "what went wrong with the low ones?") are answered from your own
+  stars and notes. A small chat model can mix notes up; the bigger
+  escalation model does this well.
 - **Your pictures** holds inputs for workflows that take a picture. Add
   several at once, or **Add to my pictures** from the gallery. They are kept
   in the gallery (kind "Your pictures") and stay in the tray, even after a

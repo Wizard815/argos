@@ -355,7 +355,9 @@ async function imgAsk(note, kindLabel) {
     IMG.prompt = r.prompt;
     if (r.negative_prompt) IMG.negative = r.negative_prompt;
     imgSave();
-    toast(`The assistant (${r.model || "chat model"}) rewrote the prompt.`, "ok");
+    const ex = r.examples || {};
+    const used = ex.liked || ex.disliked ? ` It looked at ${ex.liked || 0} past pictures you liked and ${ex.disliked || 0} you didn't.` : "";
+    toast(`The assistant (${r.model || "chat model"}) rewrote the prompt.${used}`, "ok");
     return true;
   } catch (e) {
     IMG.assistError = e.message;

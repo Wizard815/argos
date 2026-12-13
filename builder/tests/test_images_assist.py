@@ -47,3 +47,79 @@ def test_Images_page_is_in_the_ui(client):
     assert 'data-view="images"' in html and "/static/images.js?v=" in html
     assert client.get("/static/images.js").status_code == 200
     assert client.get("/static/vendor/meshview.js").status_code == 200
+
+
+GALLERY = {"entries": [
+    {"id": "20261212-100000-aaaaaaaa", "created": "2026-12-12T10:00:00Z", "kind": "image", "model": "img-pixel",
+     "title": "Red soldier", "prompt": "a red soldier with a spear", "stars": 5, "note": "great cape"},
+    {"id": "20261212-100001-bbbbbbbb", "created": "2026-12-12T10:00:01Z", "kind": "image", "model": "img-pixel",
+     "title": "Red soldier", "prompt": "a red soldier with a spear, photo", "stars": 1, "note": "too realistic"},
+    {"id": "20261212-100002-cccccccc", "created": "2026-12-12T10:00:02Z", "kind": "mesh", "model": "mesh-dnd",
+     "title": "Dwarf", "prompt": "a dwarf cleric", "stars": 0},
+    {"id": "20261212-100003-dddddddd", "created": "2026-12-12T10:00:03Z", "kind": "image", "model": "upload",
+     "title": "my knight", "prompt": "", "stars": 0},
+]}
+
+
+def test_Images_gallery_is_in_memory_and_feeds_the_rewrite(client, app, monkeypatch):
+    import json as _json
+    from http.server import BaseHTTPRequestHandler
+    from .fakes import serve
+
+    class Engine(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = _json.dumps(GALLERY if self.path.startswith("/api/images") else {}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    pb = app.extensions["pb"]
+    with serve(Engine) as url:
+        from src.routes.images import memory_source
+        pb.memory.extra_sources = [f for f in pb.memory.extra_sources if f.__name__ != "images"]
+        pb.memory.extra_sources.append(memory_source(lambda: {"integrations": {"engine_url": url}}))
+        pb.memory.sync(embed=False)
+        texts = [f["text"] for f in pb.memory.search("red soldier spear", k=10, sources={"image"}, vectors=False)]
+        assert any("5 stars, note: great cape" in t for t in texts)
+        every = [r["text"] for r in pb.memory.browse(source="image")["records"]]
+        assert len(every) == 4 and any("your own picture" in t for t in every) and any("3D model" in t for t in every)
+
+        seen = []
+        _fake(app, monkeypatch, '{"prompt": "red soldier, spear, red cape"}', seen)
+        r = client.post("/api/images/assist", json={"prompt": "a red soldier with a spear", "note": "bigger cape"}).get_json()
+        assert r["examples"] == {"liked": 1, "disliked": 1}
+        user = seen[0][1]["content"]
+        assert "rated well" in user and "great cape" in user and "rated badly" in user and "too realistic" in user
+
+
+def test_Images_questions_get_the_gallery_in_the_digest(app):
+    pb = app.extensions["pb"]
+    st = pb.store
+    for i, t in enumerate(["Image 2026-12-13: picture “Dwarf” made with img-sdxl, 5 stars, note: love the painted mini look. Prompt: dwarf",
+                           "Image 2026-12-13: picture “Dwarf” made with img-sdxl, 1 star, note: too realistic. Prompt: dwarf, photo",
+                           "Image 2026-12-13: picture “Castle” made with img-sdxl, not rated. Prompt: castle"]):
+        st._x("INSERT INTO memory_records (source, key, ts, text, hash) VALUES (?,?,?,?,?)", ("image", f"k{i}", 1.0 + i, t, f"h{i}"))
+    lines = pb.assistant._images_lines("which pictures did I like?")
+    joined = "\n".join(lines)
+    assert "3 results, 2 rated" in joined and "Rated best:" in joined and "painted mini" in joined and "too realistic" in joined
+    assert pb.assistant._images_lines("how fast is gemma on GPU1?") == []
+
+
+def test_Images_invented_actions_are_dropped(app):
+    text, actions = app.extensions["pb"].assistant._actions("You liked the dwarf best.\nACTION show image 2026-12-13")
+    assert text == "You liked the dwarf best." and actions == []
+
+
+def test_Images_workflows_never_become_model_buttons(app, monkeypatch):
+    pb = app.extensions["pb"]
+    pb.store._x("INSERT INTO memory_records (source, key, ts, text, hash) VALUES (?,?,?,?,?)",
+                ("image", "k1", 1.0, "Image 2026-12-13: picture “Dwarf” made with img-sdxl, 5 stars. Prompt: dwarf", "h1"))
+    monkeypatch.setattr(pb.store, "list_models_seen", lambda: [{"model_id": "img-sdxl"}, {"model_id": "qwen3-8b"}])
+    ids = pb.assistant._actionable_ids()
+    assert "img-sdxl" not in ids and "qwen3-8b" in ids
+    _text, actions = pb.assistant._actions("ok\nACTION unload img-sdxl\nACTION unload qwen3-8b")
+    assert [a["model"] for a in actions] == ["qwen3-8b"]
