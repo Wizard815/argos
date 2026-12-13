@@ -442,6 +442,7 @@ const onShow = {
     else if (pane === "gateway") loadGateway();
     else if (pane === "mcp") loadMcp();
     else if (pane === "providers") loadProviders();
+    else if (pane === "addons") loadAddons();
   }),
   playground: () => {
     if (!S.library) loadLibrary().then(fillProfileSelect); else fillProfileSelect();
@@ -458,6 +459,10 @@ const onShow = {
 // Pages are only shown and hidden (nothing reloads), so the Builder's unsaved command is still there when you
 // come back to it. `replace` is for the first page after a load, which must not add an entry of its own.
 function show(view, { replace = false } = {}) {
+  // #images?pic=<id>&kind=<workflow>: a view can be opened with arguments (another app's link); they are read once
+  const q = view.indexOf("?");
+  S.viewArgs = new URLSearchParams(q >= 0 ? view.slice(q + 1) : "");
+  if (q >= 0) { view = view.slice(0, q); replace = true; }
   if (view === "catalog") view = "models";
   if (!VIEWS[view]) view = "builder";
   S.view = view;
@@ -9629,6 +9634,7 @@ function initTabs() {
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "gateway") loadGateway();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "mcp") loadMcp();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "providers") loadProviders();
+    else if (bar.dataset.tabs === "settings" && b.dataset.pane === "addons") loadAddons();
   }));
 }
 

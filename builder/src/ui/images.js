@@ -444,6 +444,7 @@ function imgCard(e, list) {
       onclick: () => (IMG.selecting ? imgToggle(e.id) : imgOpen(e, list)) },
     thumb ? h("img", { src: thumb, alt: "", loading: "lazy", class: e.model.includes("pixel") ? "pixelated" : "" }) : icon("box")),
     e.kind === "mesh" ? h("span", { class: "img-badge" }, "3D") : null,
+    e.from ? h("span", { class: "img-badge from", title: e.ref ? `${e.from}: ${e.ref}` : e.from }, `from ${e.from}`) : null,
     IMG.selecting ? h("span", { class: "img-check", "aria-hidden": "true" }, sel ? icon("check") : null) : null,
     h("div", { class: "img-foot" }, imgStars(e.stars, (n) => imgRate(e, n)), h("span", { class: "muted mono-sm ellipsis" }, e.model === IMG_UPLOAD ? "yours" : imgLabel(e.model))));
 }
@@ -594,6 +595,8 @@ function imgOpen(e, list) {
     Object.entries(v.vars || {}).forEach(([k, val]) => row(imgVarLabel(k), String(val)));
     if (v.duration_ms) row("Took", `${(v.duration_ms / 1000).toFixed(1)} s`);
     row("Made", new Date(v.created).toLocaleString());
+    if (v.from) row("From", v.ref ? `${v.from} (${v.ref})` : v.from);
+    if (v.from && v.kind === "mesh") row("Steam", "AI 3D: ComfyUI made this mesh. Disclose it as AI content if it ships.");
     if (!own) row("Seed", String(v.seed));
 
     const meshWfs = IMG.workflows.filter((w) => w.kind === "mesh" && w.needs_image);
@@ -665,4 +668,20 @@ function imgLoadSettings(e) {
 }
 
 VIEWS.images = "Images";
-onShow.images = () => { if (!IMG.loaded) loadImages(); else { renderImgForm(); imgRefresh(); } };
+onShow.images = () => {
+  const args = S.viewArgs || new URLSearchParams();
+  S.viewArgs = null;
+  const ready = !IMG.loaded ? loadImages() : (renderImgForm(), imgRefresh());
+  if (args.get("pic") || args.get("kind")) Promise.resolve(ready).then(() => imgFromLink(args.get("pic"), args.get("kind")));
+};
+
+// Another app's link (drawtoasset's "Continue to 3D figure"): its picture goes in the tray with a kind picked.
+function imgFromLink(pic, kind) {
+  if (kind && IMG.workflows.find((w) => w.id === kind)) { IMG.wf = kind; imgSave(); }
+  if (pic) {
+    const e = IMG.gallery.find((x) => x.id === pic);
+    if (e) { imgToTray(e); toast(`${imgName(e)}${e.from ? ` from ${e.from}` : ""} is in Your pictures. Press Make when you're ready.`, "ok"); }
+    else toast("That picture isn't in the gallery any more.", "err");
+  }
+  renderImgForm();
+}

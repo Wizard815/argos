@@ -899,3 +899,9 @@ img.pixelated, .img-pic img.pixelated { image-rendering: pixelated; }
 .img-dl dt { color: var(--muted); } .img-dl dd { margin: 0; word-break: break-all; }
 @media (max-width: 800px) { .img-view { flex-direction: column; } .img-side { width: auto; border-left: 0; border-top: 1px solid var(--line); } }
 .img-results .card-head select { width: auto; max-width: 200px; height: 28px; }
+
+/* Settings -> Add-ons: sidebar links with a health dot */
+.nav-addons { display: flex; flex-direction: column; gap: 1px; }
+.nav-addons a.nav-item { text-decoration: none; }
+.addon-state { display: inline-flex; align-items: center; }
+.img-badge.from { top: auto; bottom: 36px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

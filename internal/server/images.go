@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,7 @@ import (
 //	GET    /api/images/{id}/preview     the picture a mesh was made from
 //	POST   /api/images/{id}             {stars, note}
 //	DELETE /api/images/{id}
-//	POST   /api/images/upload           {image, title} -> a gallery entry to use as input
+//	POST   /api/images/upload           {image, title, from, ref} -> a gallery entry to use as input
 //	POST   /api/images/bulk             {ids, action: rate|delete, stars}
 //	GET    /api/images/zip?ids=a,b      the files of several entries as one zip
 //	GET    /api/images/settings         clean-up settings
@@ -252,7 +253,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 	store := s.galleryStore()
 
 	var input []byte
-	title := ""
+	title, from, ref := "", "", ""
 	switch {
 	case req.Source != "":
 		if !gallery.ValidID(req.Source) {
@@ -270,7 +271,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input = data
-		title = e.Title
+		title, from, ref = e.Title, e.From, e.Ref
 		if title == "" {
 			title = gallery.TitleFrom(e.Prompt)
 		}
@@ -338,7 +339,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 			preview, _ = base64.StdEncoding.DecodeString(d.Preview)
 		}
 		e := &gallery.Entry{Kind: string(wf.Kind), Model: wf.ID, Title: title, Prompt: req.Prompt, Negative: req.NegativePrompt,
-			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, Batch: batch, Mime: mime,
+			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, From: from, Ref: ref, Batch: batch, Mime: mime,
 			Duration: took.Milliseconds() / int64(max(1, len(resp.Data)))}
 		if err := store.Save(e, data, preview); err != nil {
 			saveErr = "made, but not kept in the gallery: " + err.Error()
@@ -792,12 +793,16 @@ func parseRefine(text string) (refineOut, bool) {
 	return out, out.Prompt != ""
 }
 
+var appName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+
 // handleImageUpload keeps a picture of the person's own in the gallery
 // (model "upload"), so it can be an input for any number of runs.
 func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Image string `json:"image"`
 		Title string `json:"title"`
+		From  string `json:"from"` // the app sending it, e.g. "drawtoasset"
+		Ref   string `json:"ref"`  // that app's own name for it
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 48<<20)).Decode(&body); err != nil {
 		imgError(w, http.StatusBadRequest, "send {\"image\": base64 or data URL}")
@@ -829,7 +834,16 @@ func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 		imgError(w, http.StatusBadRequest, "no gallery folder: set imageGalleryDir in the config")
 		return
 	}
-	e := &gallery.Entry{Kind: "image", Model: "upload", Title: title, Mime: mime, Batch: gallery.NewID(time.Now())}
+	from, ref := strings.TrimSpace(body.From), strings.TrimSpace(body.Ref)
+	if !appName.MatchString(from) && from != "" {
+		imgError(w, http.StatusBadRequest, "from is an app name: letters, digits, . _ - (up to 40)")
+		return
+	}
+	if len(ref) > 200 || strings.ContainsAny(ref, "\r\n") {
+		imgError(w, http.StatusBadRequest, "ref is one line of up to 200 characters")
+		return
+	}
+	e := &gallery.Entry{Kind: "image", Model: "upload", Title: title, From: from, Ref: ref, Mime: mime, Batch: gallery.NewID(time.Now())}
 	if err := store.Save(e, data, nil); err != nil {
 		imgError(w, http.StatusInternalServerError, err.Error())
 		return

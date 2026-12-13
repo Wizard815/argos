@@ -36,6 +36,11 @@ type Entry struct {
 	// Source is the entry this one was made from (a picture sent to 3D or
 	// used as the photo for pixel art).
 	Source string `json:"source,omitempty"`
+	// From is the app that sent the picture this entry was made from (an
+	// upload from drawtoasset says "drawtoasset"), and Ref is that app's own
+	// name for it (project/variant). Both carry over to results made from it.
+	From string `json:"from,omitempty"`
+	Ref  string `json:"ref,omitempty"`
 	// Batch groups the results of one request.
 	Batch   string `json:"batch"`
 	File    string `json:"file"`

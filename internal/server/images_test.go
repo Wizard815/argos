@@ -334,3 +334,26 @@ func TestImages_ParseRefine(t *testing.T) {
 		t.Fatalf("got %v %v", out, ok)
 	}
 }
+
+func TestImages_UploadFromAnAppCarriesToResults(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16)...))
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "from": "draw to asset"}); code != 400 {
+		t.Fatalf("from must be an app name, got %d", code)
+	}
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "from": "drawtoasset", "ref": "a\nb"}); code != 400 {
+		t.Fatalf("ref must be one line, got %d", code)
+	}
+	code, up := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "title": "goblin", "from": "drawtoasset", "ref": "goblins/v12"})
+	if code != 200 || up["from"] != "drawtoasset" || up["ref"] != "goblins/v12" {
+		t.Fatalf("upload %d %v", code, up)
+	}
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image", "source": up["id"]})
+	if code != 200 {
+		t.Fatalf("generate %d %v", code, out)
+	}
+	e := out["entries"].([]any)[0].(map[string]any)
+	if e["from"] != "drawtoasset" || e["ref"] != "goblins/v12" || e["source"] != up["id"] {
+		t.Fatalf("the mesh says where its picture came from: %v", e)
+	}
+}

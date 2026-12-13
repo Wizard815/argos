@@ -39,11 +39,14 @@ def record_text(e: dict) -> str:
     when = datetime.fromtimestamp(_ts(e.get("created"))).strftime("%Y-%m-%d")
     what = "3D model" if e.get("kind") == "mesh" else "picture"
     if e.get("model") == "upload":
-        return f"Image {when}: your own picture “{e.get('title') or e.get('id')}” (uploaded), {_stars(e.get('stars') or 0)}."
+        how = f"sent by {e['from']}" if e.get("from") else "uploaded"
+        return f"Image {when}: your own picture “{e.get('title') or e.get('id')}” ({how}), {_stars(e.get('stars') or 0)}."
     text = (f"Image {when}: {what} “{e.get('title') or 'untitled'}” made with {e.get('model')}, {_stars(e.get('stars') or 0)}"
             + (f", note: {e['note']}" if e.get("note") else "") + f". Prompt: {e.get('prompt') or ''}")
     if e.get("negative"):
         text += f". Left out: {e['negative']}"
+    if e.get("from"):
+        text += f". Made from a picture {e['from']} sent" + (f" ({e['ref']})" if e.get("ref") else "")
     return text
 
 

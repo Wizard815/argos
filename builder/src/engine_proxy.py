@@ -472,13 +472,28 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     elif not model and request.method == "GET" and engine_path.rstrip("/") not in ("/v1/models", "/models"):
         model = request.args.get("model", "")  # a GET routed by ?model= (voices, a model's props)
 
+    # ----- the Assistant's models by role: assistant, assistant-big, assistant-embed (assistant_alias.py) -----
+    from . import assistant_alias
+    alias_cloud = None
+    if model and isinstance(parsed, dict) and request.method == "POST" and model in assistant_alias.ALIASES:
+        try:
+            base, real = assistant_alias.resolve(pb, model)
+        except assistant_alias.AliasError as exc:
+            return _api_error(f"the model {model}: {exc}", 503, "assistant_not_ready")
+        headers["X-Argos-Alias"] = model
+        if base:  # a server outside, or the Assistant's own launched model: sent like a cloud provider's
+            alias_cloud = ({"name": model, "url": base, "api_key": "", "models": [real], "enabled": True}, real)
+        parsed["model"] = real
+        body = json.dumps(parsed).encode()
+        model = real
+
     # ----- a family prefix (qwen/<name>) and the cloud providers (providers.py, model_groups.py) -----
     from . import model_groups, providers
     provs = providers.served(store) if store is not None else []
     pnames = {p["name"] for p in provs}
     # a JSON body, or a multipart upload (audio, images): the listed name is in its "model" field either way
     form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")
-    if model and (isinstance(parsed, dict) or form):
+    if model and (isinstance(parsed, dict) or form) and not alias_cloud:
         bare = model_groups.resolve(model, pnames)
         if bare is not None and "/" in model and model not in model_groups._LISTED and model.count("/") == 2:
             # a folder name (server/family/profile) asked for before this Argos listed its models: list them once
@@ -492,7 +507,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
             else:
                 body = _with_form_model(body, bare)
             model = bare
-    cloud = providers.resolve(model, provs) if (model and isinstance(parsed, dict)) else None
+    cloud = alias_cloud or (providers.resolve(model, provs) if (model and isinstance(parsed, dict)) else None)
 
     # ----- the model's temperature and sampling, set on Profiles -> Temperature (temps.py) -----
     sampled: list[str] = []
