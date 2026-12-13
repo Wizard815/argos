@@ -860,6 +860,16 @@ routing:
         #   maxSlowdownPercent: 50
         #   maxWaitSeconds: 120
 
+        # busyGuard: a card whose compute another app keeps busy (a game,
+        # ComfyUI) is picked last for a new model, even with VRAM free. Read
+        # live (rocm-smi, nvidia-smi, sysfs) only while no Argos model on the
+        # card is working; busy means the lowest reading over ~20 s is at
+        # least minBusyPercent. It still gets the model if nothing else fits.
+        # - optional, default: on
+        # busyGuard:
+        #   enabled: true
+        #   minBusyPercent: 50
+
         # oneAtATime: models that get one request at a time; the rest wait
         # in Argos, in order. Two chats on one model each run at the speed
         # one has alone, one after the other; with -np 2 each conversation

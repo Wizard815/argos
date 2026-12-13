@@ -3,8 +3,8 @@ title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
 tags: [routing, pool, vram, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
-updated: 2026-12-10
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
+updated: 2026-12-13
 ---
 
 # VRAM-aware pool router
@@ -237,6 +237,41 @@ takes room from models.
 - If an Argos model holds more than its `vram` says, the extra shows as other
   apps too. Raise that model's `vram` so the plan matches.
 
+### Busy GPUs: busyGuard
+
+VRAM is not the whole story. Another app can hold 200 MB and keep a card's
+compute 100% busy, and a model placed there runs at a fraction of its speed.
+So the pool also reads each card's compute use every 5 seconds (the
+Performance page's reading, else `rocm-smi --showuse`, `nvidia-smi` or
+`gpu_busy_percent` in sysfs; argos-node cards send theirs in the heartbeat).
+
+```yaml
+routing:
+  router:
+    use: pool
+    settings:
+      pool:
+        busyGuard:
+          enabled: true        # default: on
+          minBusyPercent: 50   # default: 50
+```
+
+- Only readings taken while none of Argos's own models on the card is
+  answering, loading or finished in the last 10 seconds count. Argos's own work
+  never marks a card busy.
+- The lowest of the last four of those readings is the card's "other work"
+  number, so it has to stay busy for about 20 seconds. A spike does nothing.
+- A card at or above `minBusyPercent` goes **last** when the pool picks cards
+  for a new model: one card, a split over several, and "Any PC" placement
+  (that PC's speed counts as cut by the busy share). It is not a wall: when no
+  other card has room, the model still goes there. Nothing already running is
+  moved or unloaded.
+- `GET /api/pool` shows per card `busy_pct` (everything now), `other_busy_pct`
+  and `busy: true`; Schedule -> Live shows a "busy with other work" pill. The
+  Schedule -> Plan tab has the switch and the percent.
+- No reading on the box (no LACT, `rocm-smi`, `nvidia-smi` or sysfs): no card
+  is ever marked busy, and placement is by VRAM alone, as before.
+
 ## Model sizes
 
 Set `models.*.vram` in GiB, including the KV cache for your context size.
@@ -441,5 +476,8 @@ messages, so it is not held. What goes wrong:
   and for "could not detect VRAM" (set `cards` or `vramGiB`).
 - **A model lands on the wrong card:** the log shows "gpu placement: binding
   ..." for every start. Check the ids against `rocm-smi`.
+- **A model went to the GPU another app is using:** no other card had room,
+  or the app had been busy for less than about 20 seconds, or under
+  `minBusyPercent`. Check `other_busy_pct` in `GET /api/pool`.
 - **A model unloads after a few minutes:** that is its `ttl`, not the pool.
   See `guides/model-runtime/ttl-and-unloading`.

@@ -362,6 +362,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	scheduler.Marks.SetNote(s.inflight.SetHeld) // the queue says why a request waits
 	if s.perf != nil {
 		router.SetCardUsedSource(s.liveCardUsed)
+		router.SetCardBusySource(s.liveCardBusy)
 	}
 	// SysProvider is constructed here because this is where perf and hardware
 	// are in scope; wiring those in later is a change to internal/mcptools.

@@ -401,6 +401,12 @@ type PoolConfig struct {
 	// down a lot beside it.
 	ShareGuard ShareGuardConfig `yaml:"shareGuard"`
 
+	// BusyGuard steers new models away from a card whose compute something
+	// else keeps busy (another app, a game, ComfyUI), read live from
+	// rocm-smi, nvidia-smi or sysfs. VRAM alone misses a card with little
+	// memory in use and 100% compute busy.
+	BusyGuard BusyGuardConfig `yaml:"busyGuard"`
+
 	// CPUFallback lists models that run on the CPU when they do not fit on
 	// the GPUs beside what is loaded, instead of unloading it: small helpers
 	// such as the assistant's chat and embedding models. They are started
@@ -451,6 +457,21 @@ type ShareGuardConfig struct {
 	// MaxWaitSeconds is how long a request waits at most. Default 120.
 	MaxWaitSeconds int `yaml:"maxWaitSeconds"`
 }
+
+// BusyGuardConfig is the pool's busy guard.
+type BusyGuardConfig struct {
+	// Enabled: nil means on.
+	Enabled *bool `yaml:"enabled"`
+	// MinBusyPercent: a card busy at least this much (the lowest of its
+	// last readings, taken while no Argos model on it was working) counts as
+	// busy with other work. Default 50.
+	MinBusyPercent int `yaml:"minBusyPercent"`
+}
+
+// On reports whether the busy guard is on (the default).
+func (b BusyGuardConfig) On() bool { return b.Enabled == nil || *b.Enabled }
+
+const BusyGuardDefaultMinBusyPercent = 50
 
 const (
 	ShareGuardDefaultMaxSlowdownPercent = 50

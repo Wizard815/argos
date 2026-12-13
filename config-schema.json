@@ -978,6 +978,25 @@
                                                 }
                                             }
                                         },
+                                        "busyGuard": {
+                                            "type": "object",
+                                            "description": "Pick a card whose compute another app keeps busy last for a new model, even when it has VRAM free. Read live from rocm-smi, nvidia-smi or sysfs, only while no Argos model on the card is working.",
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean",
+                                                    "default": true,
+                                                    "description": "Turn the busy guard on or off. On by default."
+                                                },
+                                                "minBusyPercent": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 100,
+                                                    "default": 50,
+                                                    "description": "A card busy at least this much with other work (lowest reading over about 20 s) counts as busy. 0 uses the default of 50."
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        },
                                         "shareGuard": {
                                             "type": "object",
                                             "description": "Hold a model's new request while another model on the same GPU is answering, when that model was seen (from its log) to slow down a lot beside it.",

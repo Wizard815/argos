@@ -17,15 +17,18 @@ type PoolReporter interface {
 // PoolStatus is a point-in-time view of the pool: what each card holds, where
 // each model runs, and what is queued or loading.
 type PoolStatus struct {
-	Router         string            `json:"router"`
-	Enabled        bool              `json:"enabled"`
-	Placement      bool              `json:"placement"` // per-card sizes are known and models are placed
-	BudgetGiB      float64           `json:"budget_gib"`
-	ProtectSeconds float64           `json:"protect_seconds"`
-	Cards          []PoolCardStatus  `json:"cards"`
-	Models         []PoolModelStatus `json:"models"`
-	Queue          []PoolQueueStatus `json:"queue"`
-	Swaps          []PoolSwapStatus  `json:"swaps"`
+	Router         string  `json:"router"`
+	Enabled        bool    `json:"enabled"`
+	Placement      bool    `json:"placement"` // per-card sizes are known and models are placed
+	BudgetGiB      float64 `json:"budget_gib"`
+	ProtectSeconds float64 `json:"protect_seconds"`
+	// BusyGuardPct is the busy guard's threshold (% busy with other work);
+	// 0 when the guard is off.
+	BusyGuardPct float64           `json:"busy_guard_pct,omitempty"`
+	Cards        []PoolCardStatus  `json:"cards"`
+	Models       []PoolModelStatus `json:"models"`
+	Queue        []PoolQueueStatus `json:"queue"`
+	Swaps        []PoolSwapStatus  `json:"swaps"`
 }
 
 // PoolCardStatus is one GPU. UsedGiB counts the running models' planned share,
@@ -42,7 +45,15 @@ type PoolCardStatus struct {
 	// reading. Both are absent until the card has been read.
 	OtherGiB    *float64 `json:"other_gib,omitempty"`
 	LiveUsedGiB *float64 `json:"live_used_gib,omitempty"`
-	Models      []string `json:"models"`
+	// BusyPct is the card's compute use at the last reading, by everything
+	// on it; OtherBusyPct is how busy other work keeps it while no Argos
+	// model on it is working (the busy guard's number), and Busy is set when
+	// that passes the guard's threshold, so the pool picks the card last.
+	// Absent until read, and when the busy guard is off.
+	BusyPct      *float64 `json:"busy_pct,omitempty"`
+	OtherBusyPct *float64 `json:"other_busy_pct,omitempty"`
+	Busy         bool     `json:"busy,omitempty"`
+	Models       []string `json:"models"`
 }
 
 // PoolModelStatus is one configured model.
@@ -124,6 +135,9 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 		Queue:          []PoolQueueStatus{},
 		Swaps:          []PoolSwapStatus{},
 	}
+	if p.busyGuard {
+		out.BusyGuardPct = p.busyMin
+	}
 
 	ids := make([]string, 0, len(p.sizes))
 	for id := range p.sizes {
@@ -184,6 +198,11 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 			other := p.outside[c.id]
 			live := cs.UsedGiB + h[len(h)-1]
 			cs.OtherGiB, cs.LiveUsedGiB = &other, &live
+		}
+		if v, ok := p.busyLive[c.id]; ok && p.busyGuard {
+			v, ob := v, p.otherBusy(c)
+			cs.BusyPct, cs.OtherBusyPct = &v, &ob
+			cs.Busy = ob >= p.busyMin
 		}
 		out.Cards = append(out.Cards, cs)
 	}

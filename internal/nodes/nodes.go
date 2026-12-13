@@ -126,6 +126,7 @@ type Card struct {
 	TotalGiB float64
 	UsedGiB  float64
 	Reserve  float64
+	BusyPct  float64 // compute busy, 0-100; 0 also when the node cannot read it
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -299,7 +300,7 @@ func (r *Registry) Cards() []Card {
 	for _, n := range r.Online() {
 		for _, g := range n.GPUs {
 			out = append(out, Card{ID: CardID(n.Name, g.ID), Node: n.Name, GPU: g.ID,
-				TotalGiB: g.TotalGiB, UsedGiB: g.UsedGiB, Reserve: n.ReserveGiB})
+				TotalGiB: g.TotalGiB, UsedGiB: g.UsedGiB, Reserve: n.ReserveGiB, BusyPct: g.BusyPct})
 		}
 	}
 	return out
@@ -310,6 +311,16 @@ func (r *Registry) LiveUsed() map[string]float64 {
 	out := map[string]float64{}
 	for _, c := range r.Cards() {
 		out[c.ID] = c.UsedGiB
+	}
+	return out
+}
+
+// LiveBusy is how busy each online node card's compute is (0-100 %), keyed
+// by pool card id.
+func (r *Registry) LiveBusy() map[string]float64 {
+	out := map[string]float64{}
+	for _, c := range r.Cards() {
+		out[c.ID] = c.BusyPct
 	}
 	return out
 }
