@@ -1,0 +1,41 @@
+# argos-train: trains LoRAs for Argos (Models -> Train). One job at a time.
+#
+# Argos starts nothing here and this starts nothing on its own: Argos sends a
+# job when you press Train, and only while Settings -> Training allowed is on.
+# See docs/kb/guides/model-runtime/train-loras.md.
+#
+#   docker compose -f docker/train/docker-compose.yml up -d --build
+#
+# MODELS_DIR must be the same models folder Argos reads: the LoRA lands in
+# <models>/loras/house/ and the base model's Hugging Face files in <models>/hf/.
+services:
+  argos-train:
+    build: .
+    image: argos-train:local
+    container_name: argos-train
+    restart: unless-stopped
+    environment:
+      # the key Argos sends (Settings -> Train -> key env, default ARGOS_TRAIN_KEY on Argos's side)
+      TRAIN_KEY: "${ARGOS_TRAIN_KEY:?set ARGOS_TRAIN_KEY}"
+      # only for gated or private base models
+      HF_TOKEN: "${HF_TOKEN:-}"
+      MIOPEN_FIND_MODE: FAST
+      # gfx906 has no bf16 hardware; training runs in fp16 (train.py --dtype)
+    volumes:
+      - ${MODELS_DIR:-/mnt/user/models}:/models
+      - ${TRAIN_WORK:-/mnt/user/appdata/argos-train}:/work
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      # the render group id differs per host: `stat -c %g /dev/dri/renderD128`
+      - "${RENDER_GID:-render}"
+    security_opt:
+      - seccomp=unconfined
+    shm_size: 8g
+    networks: [ai_net]
+
+networks:
+  ai_net:
+    external: true

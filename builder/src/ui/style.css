@@ -919,3 +919,9 @@ img.pixelated, .img-pic img.pixelated { image-rendering: pixelated; }
 .img-status { gap: 6px; font-size: 12px; }
 .img-status-down { padding: 8px 10px; border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
 .img-advanced { border-left: 2px solid var(--line); padding-left: 10px; }
+
+/* Models -> Train: the loss chart */
+.train-chart { width: 100%; height: 140px; display: block; }
+.train-chart .axis { stroke: var(--border); stroke-width: 1; }
+.train-chart .line { fill: none; stroke: var(--red); stroke-width: 2; stroke-linejoin: round; }
+.train-chart .lbl { fill: var(--muted); font-size: 10px; }

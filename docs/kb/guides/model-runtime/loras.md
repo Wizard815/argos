@@ -13,6 +13,9 @@ A LoRA is a small GGUF that changes how one kind of model answers: a style,
 a skill or a character. llama-server never runs it alone; it is added onto a
 model with `--lora-scaled FILE:STRENGTH`.
 
+To make your own from your conversations, see
+[Train a LoRA](train-loras.md) (Models -> Train).
+
 ## Where they live
 
 Put LoRA `.gguf` files anywhere under the models folder (`loras/` is a good

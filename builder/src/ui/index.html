@@ -412,7 +412,7 @@
         <button class="btn" id="mRescan" title="Look for new and removed model files: the engine rescans its models folder too"><i data-icon="refresh"></i>Rescan</button>
       </div>
       <div class="tabs" data-tabs="models">
-        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="extra">Extra files</button>
+        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="train">Train</button><button data-pane="extra">Extra files</button>
       </div>
       <div class="pane on" data-pane="library">
         <div class="card">
@@ -446,6 +446,7 @@
           <div class="table-wrap"><table id="lTable"></table></div>
         </div>
       </div>
+      <div class="pane" data-pane="train"><div id="trMain"><div class="empty">Loading…</div></div></div>
       <div class="pane" data-pane="extra"><div class="cols2" id="cCards"></div></div>
     </section>
 
@@ -718,6 +719,7 @@
 <script src="/static/app.js"></script>
 <script src="/static/images.js"></script>
 <script src="/static/loras.js"></script>
+<script src="/static/train.js"></script>
 <script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
 </body>

@@ -422,7 +422,7 @@ const ensureBuilderData = () => Promise.all([
 ]).catch(() => {});
 const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
-  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab(); },
+  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab(); if ($('.tabs[data-tabs=models] button[data-pane="train"]').classList.contains("on")) loadTrainTab(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
   perf: () => loadPerf(),
   schedule: () => { loadSchedule(); loadLive(); },
@@ -9636,6 +9636,7 @@ function initTabs() {
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "models" && b.dataset.pane === "loras") loadLoraTab();
+    else if (bar.dataset.tabs === "models" && b.dataset.pane === "train") loadTrainTab();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
