@@ -65,7 +65,7 @@ details.
 ## Live board
 
 The top of the Auto-tune tab is the tune's live board, laid out like the
-labs benchboard. While a tune runs it shows the GPUs (VRAM, temperature,
+labs L.A.B (Live Argos Board). While a tune runs it shows the GPUs (VRAM, temperature,
 power, busy; the cards the run uses are marked), the stages with a square
 per run, what the run is doing now (the model's log while it loads, the
 answer as it streams with its speed, each speed test and checklist), a

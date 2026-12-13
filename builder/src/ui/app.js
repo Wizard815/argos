@@ -3035,7 +3035,7 @@ function renderAt() {
       l.level !== "info" ? h("span", { class: `pill ${l.level === "error" ? "bad" : "warn"}` }, l.level === "error" ? "error" : "killed / warn") : null, " ", l.text)))
     : h("div", { class: "empty" }, "Nothing yet."));
 }
-/* The live board (the labs benchboard's layout, in Argos's own cards): GPUs, stages, the run now, best so far. */
+/* The live board (the layout of L.A.B, the labs Live Argos Board, in Argos's own cards): GPUs, stages, the run now, best so far. */
 const AT_GPU = { at: 0, rows: [] };
 async function atGpus() {
   if (Date.now() - AT_GPU.at < 2000) return;

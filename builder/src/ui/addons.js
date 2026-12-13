@@ -1,5 +1,5 @@
 "use strict";
-/* Argos UI: Settings -> Add-ons. Apps that go along with Argos (drawtoasset, benchboard, Workshop...), shown in
+/* Argos UI: Settings -> Add-ons. Apps that go along with Argos (drawtoasset, L.A.B, Workshop...), shown in
    the sidebar as links with a health dot. Argos asks each one's health path from the server side (so a Docker
    name such as http://drawtoasset:8160 works); the link opens the address your browser can reach.
    Loaded after app.js and uses its helpers (h, fill, api, toast, modal, btn). */

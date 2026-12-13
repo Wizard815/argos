@@ -2,7 +2,7 @@
 title: Add-ons and borrowing the Assistant's models
 summary: Add-on apps in the sidebar with a health dot, the Assistant's models as assistant, assistant-big and assistant-embed on /v1, and pictures from drawtoasset into Images.
 category: guides
-tags: [add-ons, addons, sidebar, health, assistant, assistant-embed, alias, drawtoasset, benchboard, workshop, images, upload]
+tags: [add-ons, addons, sidebar, health, assistant, assistant-embed, alias, drawtoasset, benchboard, lab, live argos board, workshop, images, upload]
 config_keys: []
 updated: 2026-12-13
 ---
@@ -24,8 +24,9 @@ link in the sidebar, under Assistant, with a dot:
 Any answer below 500 except 404 counts as up, so a login answer (401) is
 fine. A red dot says why on hover: no answer, or the code it got. Argos asks
 only the health path; it never sends an add-on anything else. One-click
-suggestions: drawtoasset (`/api/me`), benchboard (`:9740`), Workshop
-(`:8175`). Change the addresses if your container names differ.
+suggestions: drawtoasset (`/api/me`), L.A.B (Live Argos Board, once called
+benchboard; its container is still `benchboard`, `:9740`), Workshop (`:8175`).
+A suggestion you already added under its old name or address isn't offered again. Change the addresses if your container names differ.
 
 ## The Assistant's models on /v1
 

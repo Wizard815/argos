@@ -18,7 +18,7 @@ def _listing(fresh: bool = False):
     adds = addons.listed(_store())
     hp = addons.health(adds, fresh=fresh)
     return ok(addons=[{**a, "open": a["link"] or a["url"], "health_state": hp.get(a["name"], {})} for a in adds],
-              suggested=[s for s in addons.SUGGESTED if s["name"] not in {a["name"] for a in adds}])
+              suggested=addons.suggested(adds))
 
 
 @bp.get("/api/addons")

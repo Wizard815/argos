@@ -1,4 +1,4 @@
-"""Add-ons: apps that go along with Argos (drawtoasset, benchboard, Workshop...), listed on Settings -> Add-ons and
+"""Add-ons: apps that go along with Argos (drawtoasset, L.A.B, Workshop...), listed on Settings -> Add-ons and
 shown in the sidebar as links with a health dot. Argos only links to them and asks their health path; it never
 sends them anything else.
 """
@@ -21,11 +21,20 @@ TIMEOUT_S = 2.5
 SUGGESTED = [
     {"name": "drawtoasset", "url": "http://drawtoasset:8160", "health": "/api/me",
      "about": "Your drawings into rigged 3D models in Blender"},
-    {"name": "benchboard", "url": "http://benchboard:9740", "health": "/",
-     "about": "Live benchmark board for the Argos PCs"},
+    # L.A.B was called benchboard; its container keeps that name, so the address does too.
+    {"name": "L.A.B", "url": "http://benchboard:9740", "health": "/", "was": ["benchboard"],
+     "about": "Live Argos Board: live benchmarks for the Argos PCs"},
     {"name": "Workshop", "url": "http://workshop:8175", "health": "/",
      "about": "Throwaway test jobs and workspaces"},
 ]
+
+
+def suggested(adds: list) -> list:
+    """The suggestions not added yet: one counts as added under its name, an old name, or its address."""
+    names = {a["name"] for a in adds}
+    urls = {a["url"].rstrip("/") for a in adds}
+    return [{k: v for k, v in s.items() if k != "was"} for s in SUGGESTED
+            if s["name"] not in names and not names & set(s.get("was", [])) and s["url"] not in urls]
 
 
 def _one_line(v, field: str, limit: int) -> str:

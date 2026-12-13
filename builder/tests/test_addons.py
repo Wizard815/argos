@@ -110,3 +110,14 @@ def test_Addons_a_read_key_gets_past_the_login_for_an_upload(client):
     r = out.post("/api/images/upload", json={"image": "x"})
     assert r.status_code not in (401, 403), r.get_data(as_text=True)  # no engine here: the builder's own 404
     assert out.post("/api/images/generate", json={}).status_code == 403
+
+
+def test_Addons_suggestion_counts_old_name_and_address():
+    lab = next(s for s in addons.SUGGESTED if s["name"] == "L.A.B")
+    assert lab["url"] == "http://benchboard:9740", "the container kept its old name"
+    assert "L.A.B" in {s["name"] for s in addons.suggested([])}
+    assert "was" not in addons.suggested([])[0]
+    old = [{"name": "benchboard", "url": "http://192.168.1.9:9740"}]
+    assert "L.A.B" not in {s["name"] for s in addons.suggested(old)}, "added before the rename"
+    other = [{"name": "my board", "url": "http://benchboard:9740/"}]
+    assert "L.A.B" not in {s["name"] for s in addons.suggested(other)}, "same address, own name"
