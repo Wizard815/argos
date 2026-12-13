@@ -128,6 +128,78 @@ def helper_files(models_dir: str) -> dict:
     return {k: sorted(v) for k, v in out.items()}
 
 
+# ----- LoRA adapters: small GGUFs that change how a model answers, added with --lora / --lora-scaled ----------------
+# Found by their header (general.type "adapter"), whatever they are called, anywhere under the models folder.
+# What each one does comes from its header, its Hugging Face card (saved when Argos downloads it) and your own note,
+# all kept in the settings under LORA_INFO_KEY by path relative to the models folder.
+LORA_INFO_KEY = "lora_info"
+
+
+def is_lora(path: str) -> bool:
+    from .gguf import read_adapter
+    return read_adapter(path) is not None
+
+
+def scan_loras(models_dir: str) -> list[dict]:
+    """Every LoRA adapter in the models folder (cached; see ``forget_scans``)."""
+    return _cached("loras", _scan_loras, models_dir)
+
+
+def _lora_name(info: dict, path: str) -> str:
+    stem = re.sub(r"\.gguf$", "", os.path.basename(path), flags=re.IGNORECASE)
+    return info.get("name") or stem
+
+
+def _scan_loras(models_dir: str) -> list[dict]:
+    from .gguf import read_adapter
+    if not models_dir or not os.path.isdir(models_dir):
+        return []
+    out = []
+    for root, dirs, files in os.walk(models_dir, followlinks=True):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if not f.lower().endswith(".gguf") or f.startswith("."):
+                continue
+            path = os.path.join(root, f)
+            info = read_adapter(path)
+            if info is None:
+                continue
+            bases = info.get("base_models") or []
+            repo = info.get("source_huggingface_repository") or ""
+            if not repo:
+                m = re.search(r"huggingface\.co/([\w.-]+/[\w.-]+)", info.get("source_url") or info.get("url") or "")
+                repo = m.group(1) if m else ""
+            out.append({
+                "path": path, "rel": os.path.relpath(path, models_dir), "file": f, "name": _lora_name(info, path),
+                "dir": os.path.relpath(root, models_dir), "size": _size(path), "mtime": _mtime(path),
+                "type": info.get("type") or "lora", "arch": info.get("arch") or "", "alpha": info.get("alpha"),
+                "invocation": bool(info.get("invocation")), "quant": quant_of(path),
+                "base_models": bases, "base": ", ".join(b.get("name") or b.get("repo_url") or "" for b in bases if b),
+                "description": info.get("description") or "", "tags": info.get("tags") or [], "repo": repo,
+                "license": info.get("license") or "",
+            })
+    return sorted(out, key=lambda r: (r["arch"], r["name"].lower()))
+
+
+def lora_fit(lora: dict, model_path: str, model_name: str = "") -> str:
+    """How a LoRA goes with a model: "made" (its header names this model as its base), "family" (same architecture:
+    it loads, but it was trained on another model of that kind, so the result is a guess), "other" (another
+    architecture: llama-server refuses it), or "unknown" (the model's header could not be read)."""
+    from .gguf import read_architecture
+    arch = read_architecture(model_path) if model_path and os.path.isfile(model_path) else ""
+    if not arch:
+        return "unknown"
+    if lora.get("arch") and lora["arch"] != arch:
+        return "other"
+    key = _name_key(model_name or model_path)
+    for b in lora.get("base_models") or []:
+        for text in (b.get("name") or "", (b.get("repo_url") or "").rstrip("/").split("/")[-1]):
+            bk = _name_key(text)
+            if len(bk) >= 4 and len(key) >= 4 and (bk == key or (len(min(bk, key, key=len)) >= 6 and (key.startswith(bk) or bk.startswith(key)))):
+                return "made"
+    return "family"
+
+
 def write_helpers_file(models_dir: str, data: dict) -> None:
     import json
     tmp = os.path.join(models_dir, HELPERS_FILE + ".tmp")
@@ -272,8 +344,10 @@ def _scan_models(models_dir: str) -> list[dict]:
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
             if f.lower().endswith(".gguf") and not f.startswith(".") and not media_kind(os.path.relpath(os.path.join(root, f), models_dir)):
-                group = by_dir.setdefault(root, {"models": [], "mmproj": [], "mtp": []})
                 path = os.path.join(root, f)
+                if is_lora(path):
+                    continue  # added onto a model with --lora: listed by scan_loras, never run on its own
+                group = by_dir.setdefault(root, {"models": [], "mmproj": [], "mtp": []})
                 group["mmproj" if is_mmproj(path, read_header=True) else "mtp" if is_mtp_head(path) else "models"].append(path)
     all_heads = [p for g in by_dir.values() for p in g["mtp"]]
     attached = read_helpers_file(models_dir)

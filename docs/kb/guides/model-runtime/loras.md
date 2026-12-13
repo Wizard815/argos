@@ -1,0 +1,67 @@
+---
+title: LoRA adapters
+summary: Find, sort and describe LoRA GGUFs in the models folder, and add them to a profile with a strength from the Builder's LoRAs card.
+category: guides
+tags: [lora, adapter, lora-scaled, lora-init-without-apply, fine-tune, style, huggingface]
+config_keys: [models.*.cmd]
+updated: 2026-12-13
+---
+
+# LoRA adapters
+
+A LoRA is a small GGUF that changes how one kind of model answers: a style,
+a skill or a character. llama-server never runs it alone; it is added onto a
+model with `--lora-scaled FILE:STRENGTH`.
+
+## Where they live
+
+Put LoRA `.gguf` files anywhere under the models folder (`loras/` is a good
+place). Argos knows them by their header (`general.type` = `adapter`), not
+their name, so they never show up as models in the model list.
+
+**Models → LoRAs** lists them all:
+
+- grouped by the model they were made for, by kind (architecture) or by folder,
+  and sortable by name, size, date and how many profiles use them;
+- **What it does**: your own note first, then the first paragraph of its
+  Hugging Face card, then the description in its file. Edit with the pencil;
+  **Read its card** fetches the card again.
+- **Find LoRAs…** searches Hugging Face for GGUF LoRAs made for one of your
+  models (Argos reads which repo the model was made from out of its file) or
+  by words, shows each repo's card, and downloads into
+  `models/loras/<repo>/`.
+- **Rescan** picks up files you copied in by hand.
+
+## Adding one to a profile
+
+Builder → **LoRAs**: **Add LoRA**, pick from the drop-down, set the strength
+(0 to 2; 1 is as trained). The drop-down puts LoRAs made for this model first,
+then ones for the same kind of model. Ones for another kind are greyed out:
+llama-server refuses them.
+
+The card writes one flag:
+
+```yaml
+models:
+  llama-pirate:
+    cmd: >
+      llama-server --port ${PORT} -m /app/models/llama/Llama-3.1-8B-Instruct-Q4_K_M.gguf
+      --lora-scaled /app/models/loras/pirate.gguf:0.7,/app/models/loras/sql.gguf:1
+```
+
+**Load switched off** adds `--lora-init-without-apply`. The model then
+answers as if no LoRA were loaded, and an app turns one on per request with
+`"lora": [{"id": 0, "scale": 1.0}]` in the chat request (ids follow the order
+in the card).
+
+## What goes wrong
+
+- **Model fails to load right after adding a LoRA**: it was made for another
+  architecture, or the file moved. The card says "not found" or "won't load".
+- **Garbage answers**: a "same kind of model" LoRA trained on a different
+  model of that family. Lower the strength or use one made for this model.
+- **Only safetensors in the repo**: llama-server loads LoRAs only as GGUF.
+  Convert with llama.cpp's `convert_lora_to_gguf.py --base <original model>`.
+- **Runs on another PC**: argos-node looks up each LoRA file in its own models
+  folders by name, so copy the LoRAs there too.
+- Picture LoRAs for ComfyUI are different files; see the ComfyUI guide.

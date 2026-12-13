@@ -422,7 +422,7 @@ const ensureBuilderData = () => Promise.all([
 ]).catch(() => {});
 const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
-  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); },
+  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
   perf: () => loadPerf(),
   schedule: () => { loadSchedule(); loadLive(); },
@@ -1438,6 +1438,7 @@ function renderBuilder() {
     renderEnv(p.env || {});
     renderOther(p.args || []);
   });
+  if (typeof renderBuilderLoras === "function") renderBuilderLoras();
   syncGpuField();
   syncFieldInfo();
   fill($("#bPreview"), renderCommand(p, B.layout === "multi"));
@@ -9634,6 +9635,7 @@ function initTabs() {
     $$(".pane", bar.parentElement).forEach((p) => p.classList.toggle("on", p.dataset.pane === b.dataset.pane));
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
+    else if (bar.dataset.tabs === "models" && b.dataset.pane === "loras") loadLoraTab();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
@@ -9705,6 +9707,7 @@ function boot() {
     } catch (err) { fail(err); }
     b.disabled = false;
     loadLibrary(); loadDownloads();
+    if (typeof loadLoraTab === "function") { LB.key = null; loadLoraTab(); }
   };
   $("#dSearch").onclick = hfSearch;
   $("#dQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") hfSearch(); });

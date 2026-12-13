@@ -49,8 +49,8 @@ class HubClient:
             req.add_header("Authorization", f"Bearer {self.token}")
         return req
 
-    def _json(self, path: str, params: Optional[dict] = None):
-        url = f"{self.endpoint}{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    def _json(self, path: str, params=None):
+        url = f"{self.endpoint}{path}" + (f"?{urllib.parse.urlencode(params, doseq=True)}" if params else "")
         try:
             with urllib.request.urlopen(self._request(url), timeout=self.timeout) as r:  # noqa: S310
                 return json.loads(r.read().decode("utf-8"))
@@ -70,6 +70,46 @@ class HubClient:
                  "likes": r.get("likes", 0), "updated": r.get("lastModified") or r.get("createdAt"),
                  "gated": bool(r.get("gated"))} for r in rows if isinstance(r, dict)]
 
+    def loras(self, base_repo: str = "", query: str = "", limit: int = 40) -> list[dict]:
+        """GGUF LoRA repos: made for ``base_repo`` (the Hub's base_model:adapter: tag) and/or matching ``query``.
+        With a base repo and no hits, falls back to a word search for its name with "lora"."""
+        rows: list = []
+        if base_repo and REPO_ID.match(base_repo):
+            params = [("filter", "gguf"), ("filter", f"base_model:adapter:{base_repo}"), ("sort", "downloads"),
+                      ("direction", "-1"), ("limit", str(limit))] + ([("search", query)] if query else [])
+            rows = self._json("/api/models", params)
+        if not rows:
+            words = query or (base_repo.split("/")[-1] if base_repo else "")
+            if not words:
+                return []
+            rows = self._json("/api/models", {"search": words if "lora" in words.lower() else f"{words} lora",
+                                              "filter": "gguf", "sort": "downloads", "direction": "-1", "limit": str(limit)})
+            if not rows and "lora" not in words.lower():  # "lora" is not always in a repo's name
+                rows = [r for r in self._json("/api/models", {"search": words, "filter": "gguf", "sort": "downloads",
+                                                              "direction": "-1", "limit": str(limit * 2)})
+                        if isinstance(r, dict) and any("lora" in str(t).lower() or "adapter" in str(t).lower()
+                                                       for t in (r.get("tags") or []))]
+        return [{"id": r.get("id") or r.get("modelId"), "downloads": r.get("downloads", 0), "likes": r.get("likes", 0),
+                 "updated": r.get("lastModified") or r.get("createdAt"), "gated": bool(r.get("gated"))}
+                for r in rows if isinstance(r, dict)]
+
+    def card_summary(self, repo_id: str, limit: int = 500) -> str:
+        """The first real paragraph of a repo's model card (README.md): what the model or LoRA is for. "" when there
+        is none."""
+        if not REPO_ID.match(repo_id or ""):
+            raise DownloadError("repo must look like org/name")
+        url = f"{self.endpoint}/{repo_id}/raw/main/README.md"
+        try:
+            with urllib.request.urlopen(self._request(url), timeout=self.timeout) as r:  # noqa: S310
+                text = r.read(256 * 1024).decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return ""
+            raise DownloadError(f"Hugging Face returned HTTP {exc.code}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise DownloadError(f"cannot reach {self.endpoint}: {getattr(exc, 'reason', exc)}") from exc
+        return card_summary(text, limit)
+
     def repo(self, repo_id: str) -> dict:
         if not REPO_ID.match(repo_id or ""):
             raise DownloadError("repo must look like org/name")
@@ -83,6 +123,27 @@ class HubClient:
 
     def file_url(self, repo_id: str, name: str) -> str:
         return f"{self.endpoint}/{repo_id}/resolve/main/{urllib.parse.quote(name)}"
+
+
+def card_summary(text: str, limit: int = 500) -> str:
+    """The first paragraph of a model card that is prose: no front matter, headings, pictures, badges, tables, code
+    or HTML. Markdown links keep their words."""
+    text = re.sub(r"\A\s*---\n.*?\n---\s*\n", "", text or "", flags=re.S)
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    for para in re.split(r"\n\s*\n", text):
+        lines = [ln.strip() for ln in para.strip().splitlines()]
+        lines = [ln for ln in lines if ln and not ln.startswith(("#", "|", "<", "!", "[!", ">", "---", "==="))]
+        if not lines or all(ln.startswith(("-", "*")) and len(ln) < 30 for ln in lines):
+            continue
+        p = " ".join(lines)
+        p = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", p)
+        p = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", p)
+        p = re.sub(r"[*`]{1,3}", "", p).strip()
+        if len(p) < 40:
+            continue
+        return p if len(p) <= limit else p[:limit].rsplit(" ", 1)[0] + "…"
+    return ""
 
 
 def group_quants(files: list[dict]) -> list[dict]:

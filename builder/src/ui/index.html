@@ -122,6 +122,7 @@
               <span class="note-resize" id="bAssistGrip" title="Drag to resize"></span>
             </div>
             <div class="card" data-explain><div class="card-head"><h2>Model files</h2></div><div class="fields" id="bFiles"></div></div>
+            <div class="card"><div class="card-head"><h2>LoRAs</h2><span class="spacer"></span><span class="hint">add-ons that change how the model answers</span></div><div class="stack" id="bLoras"></div></div>
             <div class="card" data-explain><div class="card-head"><h2>VRAM</h2><span class="spacer"></span><span class="hint">estimate · Measure in Schedule for the real number</span></div><div id="bVram"></div></div>
             <div class="card"><div class="card-head"><h2>Environment</h2><span class="spacer"></span><span class="hint">set before the program</span></div><div class="stack" id="bEnv"></div></div>
             <div class="card"><div class="card-head"><h2>Other flags</h2></div><div class="stack" id="bOther"></div></div>
@@ -411,7 +412,7 @@
         <button class="btn" id="mRescan" title="Look for new and removed model files: the engine rescans its models folder too"><i data-icon="refresh"></i>Rescan</button>
       </div>
       <div class="tabs" data-tabs="models">
-        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="extra">Extra files</button>
+        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="extra">Extra files</button>
       </div>
       <div class="pane on" data-pane="library">
         <div class="card">
@@ -434,6 +435,16 @@
           <div class="card" id="dRepo"><div class="empty">Pick a repo to see its quants and which ones fit your VRAM.</div></div>
         </div>
         <div class="card"><div class="card-head"><h2>Downloads</h2><span class="spacer"></span><span class="hint" id="dDest"></span></div><div id="dJobs"></div></div>
+      </div>
+      <div class="pane" data-pane="loras">
+        <div class="card">
+          <div class="card-head"><input type="search" id="lSearch" placeholder="Filter LoRAs: name, model, what it does…" style="width:300px">
+            <div class="seg" id="lGroup" role="group" aria-label="Group by"><button data-v="base">By model</button><button data-v="arch">By kind</button><button data-v="folder">By folder</button><button data-v="">No groups</button></div>
+            <span class="spacer"></span><span class="hint" id="lCount"></span>
+            <button class="btn primary sm" id="lFind"><i data-icon="search"></i>Find LoRAs…</button></div>
+          <p class="hint">A LoRA is a small add-on file that changes how one kind of model answers: a style, a skill or a character. Every LoRA .gguf anywhere under the models folder is listed here (Rescan after copying one in); they never show up as models of their own. Add one to a profile in the Builder's LoRAs card.</p>
+          <div class="table-wrap"><table id="lTable"></table></div>
+        </div>
       </div>
       <div class="pane" data-pane="extra"><div class="cols2" id="cCards"></div></div>
     </section>
@@ -706,6 +717,7 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/static/app.js"></script>
 <script src="/static/images.js"></script>
+<script src="/static/loras.js"></script>
 <script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
 </body>

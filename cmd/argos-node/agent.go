@@ -372,6 +372,14 @@ func (a *agent) prepare(req runRequest) ([]string, int, error) {
 			}
 			out = append(out, "--model="+p)
 			continue
+		case (t == "--lora" || t == "--lora-scaled") && i+1 < len(args):
+			v, err := a.resolveLoras(args[i+1], t == "--lora-scaled")
+			if err != nil {
+				return nil, 0, err
+			}
+			out = append(out, t, v)
+			i++
+			continue
 		case fileFlags[t] && i+1 < len(args):
 			p, err := a.resolve(args[i+1])
 			if err != nil {
@@ -415,6 +423,26 @@ func withPort(args []string, port int) []string {
 		}
 	}
 	return out
+}
+
+// resolveLoras finds each adapter of a --lora list (FILE,FILE) or a
+// --lora-scaled list (FILE:SCALE,FILE:SCALE) on this node, keeping the scales.
+func (a *agent) resolveLoras(v string, scaled bool) (string, error) {
+	items := strings.Split(v, ",")
+	for i, item := range items {
+		file, scale := strings.TrimSpace(item), ""
+		if scaled {
+			if j := strings.LastIndex(file, ":"); j > 0 {
+				file, scale = file[:j], file[j:]
+			}
+		}
+		p, err := a.resolve(file)
+		if err != nil {
+			return "", err
+		}
+		items[i] = p + scale
+	}
+	return strings.Join(items, ","), nil
 }
 
 // resolve finds a model file on this node: the same path if it exists in a
