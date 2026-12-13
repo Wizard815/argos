@@ -9739,7 +9739,8 @@ function boot() {
   tick();
 }
 
-boot();
+// after every page script (images.js adds its view and icons) has run
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 
 
 // ── Profiles → Temperature: each profile's sampling (no reload) and temperature sweeps (temps.py) ──

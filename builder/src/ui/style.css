@@ -860,3 +860,42 @@ button.chip.on .muted { color: inherit; opacity: .75; }
 .at-run .s { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--strong); }
 .at-run .s.bad { color: var(--danger); }
 @media (max-width: 1100px) { .at-board { grid-template-columns: 1fr; } .at-gpu { grid-template-columns: 110px minmax(0, 1fr) 50px 50px; } .at-gpu .v:last-child { display: none; } }
+/* ── Images ──────────────────────────────────────────────── */
+.img-layout { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 900px) { .img-layout { grid-template-columns: 1fr; } }
+.img-form details summary { font-size: 12px; }
+.img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.img-card { position: relative; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--hl-bg); }
+.img-card.sel { border-color: var(--red); box-shadow: 0 0 0 2px var(--red); }
+.img-name { padding: 4px 8px; font-size: 11.5px; color: var(--strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); }
+.img-pic { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; color: var(--muted); }
+.img-pic img { width: 100%; height: 100%; object-fit: contain; }
+.img-pic .i { width: 40px; height: 40px; }
+.img-pic:focus-visible { outline: 2px solid var(--border); outline-offset: -2px; }
+img.pixelated, .img-pic img.pixelated { image-rendering: pixelated; }
+.img-badge { position: absolute; left: 6px; top: 30px; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--panel) 85%, transparent); color: var(--strong); }
+.img-check { position: absolute; right: 6px; top: 30px; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 5px; border: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 85%, transparent); }
+.img-card.sel .img-check { background: var(--red); color: var(--bg); border-color: var(--red); }
+.img-foot { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 6px; border-top: 1px solid var(--line); min-width: 0; }
+.img-stars { display: inline-flex; }
+.img-stars button { border: 0; background: none; padding: 2px; cursor: pointer; color: var(--muted); display: inline-flex; min-width: 22px; min-height: 22px; align-items: center; justify-content: center; }
+.img-stars button .i { width: 14px; height: 14px; }
+.img-stars button.on { color: #e5c07b; }
+.img-stars button.on .i { fill: currentColor; }
+.img-stars.big button { min-width: 32px; min-height: 32px; }
+.img-stars.big button .i { width: 22px; height: 22px; }
+.img-bar { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin-bottom: 10px; }
+.img-modal { width: min(1200px, 100%); max-height: 94vh; display: flex; flex-direction: column; }
+.img-view { display: flex; min-height: 0; flex: 1; overflow: auto; }
+.img-stage { position: relative; flex: 1; min-height: 60vh; display: flex; align-items: center; justify-content: center; background: var(--hl-bg); }
+.img-stage > img { max-width: 100%; max-height: 78vh; object-fit: contain; }
+.img-mesh { width: 100%; height: 70vh; }
+.img-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; }
+.img-nav.left { left: 6px; } .img-nav.right { right: 6px; }
+.img-side { width: 330px; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-left: 1px solid var(--line); overflow: auto; }
+.img-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.img-actions > :last-child { grid-column: 1 / -1; }
+.img-dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-size: 11.5px; }
+.img-dl dt { color: var(--muted); } .img-dl dd { margin: 0; word-break: break-all; }
+@media (max-width: 800px) { .img-view { flex-direction: column; } .img-side { width: auto; border-left: 0; border-top: 1px solid var(--line); } }
+.img-results .card-head select { width: auto; max-width: 200px; height: 28px; }

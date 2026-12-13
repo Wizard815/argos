@@ -76,7 +76,7 @@ a set of candidates can be compared and one remade from its seed later.
 
 ## The Images page
 
-**Images** in the sidebar is the everyday way in. It lists every workflow
+**Images** in the Argos sidebar (between Playground and Benchmarks) is the everyday way in. It lists every workflow
 Argos can route (a model whose `cmd` runs `argos-comfy`, by its aliases),
 and shows only that workflow's settings. Checkpoints, LoRAs, samplers and
 other lists come from ComfyUI itself, so a new model file shows up without
@@ -84,12 +84,19 @@ editing anything.
 
 - **Kind** shows each template's `"label"` ("Pixel art"); the id is only a
   fallback.
-- **Presets** are one-tap add-ons for the prompt ("One figure, white
-  background", "Tabletop mini"). **Save this prompt as a preset** keeps your
-  own in the browser.
-- **Ask the assistant**: pick any chat model, write what should change ("make
-  him older, blue cloak") and it rewrites the prompt. In the viewer, **Use my
-  note to make a new one** does the same with the note and makes a new batch.
+- **Starters** add common phrases to the prompt ("One figure, white
+  background", "Tabletop mini"). **My presets** keep a whole setup (kind,
+  prompt, add-ons, size, how many, extra settings): name it and press **Save
+  as preset**, or press **Save these settings as a preset** on a result.
+  Presets live in the browser.
+- **Add-ons** are toggles for style, art reference, point of view, lighting
+  and mood (one per row, plus your own). They are added to the prompt when
+  you press Make; the line under them shows what is sent.
+- **Assistant**: write a rough idea or what to change ("make him older, blue
+  cloak") and the Assistant rewrites the prompt with the chat model set in
+  **Settings → Assistant** (`POST /api/images/assist` on the builder). In the
+  viewer, **Use my note to make a new one** does the same with the note and
+  makes a new batch. If the Assistant has no model yet, it says so.
 - **Your pictures** holds inputs for workflows that take a picture. Add
   several at once, or **Add to my pictures** from the gallery. They are kept
   in the gallery (kind "Your pictures") and stay in the tray, even after a
@@ -99,7 +106,8 @@ editing anything.
 - Open a result and press **1 to 5** to rate it and go to the next one, **0**
   to clear, arrows to move. Notes save when you leave the box.
 - **Make again** repeats one result from its seed; **More like it** keeps the
-  settings with new seeds; **Use settings** loads them into the form.
+  settings with new seeds; **Copy settings to the form** loads them so you
+  can change one thing. Your own uploaded pictures don't have these.
 - **Turn into 3D** sends a picture to a mesh workflow that takes one;
   **Redo as pixel art** puts it in Your pictures with `img-pixel-photo`.
   3D results open in a viewer (drag to turn).
