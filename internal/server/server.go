@@ -350,6 +350,12 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 			}
 			return nodes.Local
 		}
+		s.metrics.whereOf = func(model string) string {
+			if c, ok := placer.(interface{ OnCPU(string) bool }); ok && c.OnCPU(model) {
+				return "cpu"
+			}
+			return strings.Join(placer.Placement(model), ",")
+		}
 	}
 	if cfg.Store != nil && cfg.Store.Captures.Enabled {
 		s.metrics.enableCapturePersistence(cfg.Store.Captures.CaptureRetention())

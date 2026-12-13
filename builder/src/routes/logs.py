@@ -101,6 +101,7 @@ def machine_names(rows: list[dict]) -> list[str]:
 
 
 GPU_NAMES_KEY = "_gpu_names"  # {"<gpu number>": "the name you gave it"}: the header shows it instead of GPU<n>
+THIS_PC = "@this"  # in the same names: what to call the PC this Argos runs on ("This PC" when unset)
 
 
 def gpu_names(c) -> dict:
@@ -110,7 +111,8 @@ def gpu_names(c) -> dict:
 
 @bp.put("/api/gpu/names")
 def gpu_names_set():
-    """Your own names for the cards: {"names": {"0": "MI50 A", "2": "P4"}}. An empty name goes back to GPU<n>."""
+    """Your own names for the cards: {"names": {"0": "MI50 A", "2": "P4"}}. An empty name goes back to GPU<n>.
+    "pc2:0" names another PC's card; "@this" names this PC (Schedule shows "This PC" without one)."""
     c, d = ctx(), body()
     given = d.get("names")
     if not isinstance(given, dict):
@@ -120,7 +122,7 @@ def gpu_names_set():
         k = str(k)
         if k.isdigit():
             k = str(int(k))
-        elif not NODE_CARD.match(k):
+        elif k != THIS_PC and not NODE_CARD.match(k):
             return err(f"{k!r} is not a GPU number, or <pc>:<gpu id> for another PC's card")
         v = str(v or "").strip()[:24]
         if "\n" in v or "\r" in v:

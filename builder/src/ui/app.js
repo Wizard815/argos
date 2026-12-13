@@ -4996,7 +4996,7 @@ async function loadGpuRequests() {
   if (!tog.checked) return fill(box);
   let r;
   try { r = await api("GET", `/api/requests/recent?limit=${Math.max(reqShow(), 1)}`); } catch (e) { return fill(box, h("div", { class: "card" }, h("div", { class: "empty" }, e.message))); }
-  fill(box, requestsCard(r.requests, r.in_flight, { running: r.running, hint: r.source === "engine" ? "newest first · live from the engine" : "newest first · as last synced" }));
+  fill(box, requestsCard(r.requests, r.in_flight, { running: r.running, noPc: true, hint: r.source === "engine" ? "newest first · live from the engine" : "newest first · as last synced" }));
 }
 
 // ── Logs: requests + events ──────────────────────────────────
@@ -8325,8 +8325,137 @@ const gib = (v) => (v == null ? DASH : `${num(v, 1)} GiB`);
 const statePill = (s) => h("span", { class: `pill ${s === "ready" ? "ok" : s === "starting" || s === "stopping" ? "warn" : ""}` }, s);
 const resultPill = (r) => h("span", { class: `pill ${["loaded", "served", "finished", "unloaded"].includes(r) ? "ok" : r === "queued" ? "warn" : r === "error" ? "bad" : ""}` }, r);
 
-/** One bar per GPU: a segment per model, sized by the VRAM it holds there. cards: [{id, cap_gib, used_gib, models}] */
-function cardBars(cards, usage, real = {}) {
+// ----- PCs: which PC each card, model and request is on ------------------------------------
+// The pool's cards are "0" (this PC) and "<node>:<id>" (a GPU node). Two nodes on one PC (an MI50 node and a CUDA
+// node) are reached at the same address, so they show as one PC. A node at the address this page was opened on is
+// on this PC. Peers (another PC's own Argos) have models named "<pc>/<model>".
+const PCV_KEY = "argos.schedule.pcView";  // "pc": a section per PC, "all": every card in one grid
+const pcView = () => { try { return localStorage.getItem(PCV_KEY) === "all" ? "all" : "pc"; } catch (e) { return "pc"; } };
+const PC_HUES = [200, 30, 140, 280, 340, 90, 250, 10];
+const pcColor = (pc) => (pc.key === "" ? "var(--series-1)" : `hsl(${PC_HUES[(pc.i || 0) % PC_HUES.length]} 60% 58%)`);
+// "AMD Instinct MI50" -> "MI50", "NVIDIA T400" -> "T400": short enough for a card's head
+const shortGpu = (n) => String(n || "").replace(/^(AMD|NVIDIA)\s+/i, "").replace(/^(Radeon\s+)?Instinct\s+/i, "").replace(/^Tesla\s+/i, "").replace(/\s*\(.*\)$/, "").trim();
+let LIVEPC = null;  // the index for the page now: the request, model and slot cards read it
+function pcIndex(L, P) {
+  const M = (L && L.machines) || {}, names = M.names || {};
+  const here = (location.hostname || "").toLowerCase();
+  const local = (host) => !host || host === here || host === "localhost" || host.startsWith("127.");
+  const thisName = (M.this && M.this.name) || "";
+  const list = [{ key: "", kind: "this", label: thisName ? `${thisName} (this PC)` : "This PC", short: thisName || "This PC", nodes: [], gpus: (M.this && M.this.gpus) || [] }];
+  const byKey = new Map([["", list[0]]]), ofNode = new Map(), gpuName = new Map();
+  for (const g of list[0].gpus) gpuName.set(String(g.id), g.name);
+  // nodes the pool lists cards for but /api/nodes did not (it timed out): their own PC each
+  const nodes = [...((M.nodes || []))];
+  for (const c of (P && P.cards) || []) if (c.node && !nodes.some((n) => n.name === c.node)) nodes.push({ name: c.node, host: "", online: true, gpus: [] });
+  for (const n of nodes) {
+    const key = local(n.host) && n.host ? "" : n.host ? `host:${n.host}` : `node:${n.name}`;
+    let pc = byKey.get(key);
+    if (!pc) { pc = { key, kind: "node", nodes: [], gpus: [], online: false }; byKey.set(key, pc); list.push(pc); }
+    pc.nodes.push(n); pc.online = pc.online || n.online;
+    if (n.system && !pc.system) pc.system = n.system;
+    ofNode.set(n.name, key);
+    for (const g of n.gpus || []) gpuName.set(`${n.name}:${g.id}`, g.name);
+  }
+  for (const pc of list) if (pc.kind === "node") {
+    // "codebox" and "codebox-t400" are one PC: called by the name the others start with, else all of them
+    const ns = pc.nodes.map((n) => n.name).sort((a, b) => a.length - b.length || a.localeCompare(b));
+    pc.short = ns.every((x) => x.startsWith(ns[0])) ? ns[0] : ns.join(" + ");
+    pc.label = pc.short + (pc.online ? "" : " (offline)");
+  }
+  for (const p of M.peers || []) {
+    const key = `peer:${p.name}`;
+    const pc = { key, kind: "peer", label: p.name, short: p.name, nodes: [], gpus: p.gpus || [], peer: p };
+    byKey.set(key, pc); list.push(pc);
+  }
+  list.forEach((pc, i) => { pc.i = i; pc.color = pcColor(pc); });
+  const many = list.length > 1;
+  const cardPc = (id) => { const s = String(id), k = s.indexOf(":"); return k < 0 ? byKey.get("") : byKey.get(ofNode.get(s.slice(0, k)) ?? `node:${s.slice(0, k)}`) || byKey.get(""); };
+  // "GPU 0 · MI50", and the node's name when its PC has two nodes (both have a GPU 0)
+  const cardName = (id) => {
+    const s = String(id), k = s.indexOf(":"), node = k < 0 ? "" : s.slice(0, k), gpu = k < 0 ? s : s.slice(k + 1);
+    const own = names[s], model = shortGpu(gpuName.get(s));
+    const pc = cardPc(s);
+    return [`GPU ${gpu}`, own || model || null, node && pc.nodes.length > 1 ? `node ${node}` : null].filter(Boolean).join(" · ");
+  };
+  // where a model runs: its cards (or "cpu"), as [{pc, cards: [ids]}] per PC; a peer's model is on that peer
+  const placeOf = (cards, modelId) => {
+    if (cards === "cpu") return [{ pc: byKey.get(""), cpu: true, cards: [] }];
+    const ids = Array.isArray(cards) ? cards : String(cards || "").split(",").filter(Boolean);
+    if (!ids.length) {
+      const pre = String(modelId || "").split("/")[0];
+      const peer = byKey.get(`peer:${pre}`);
+      return peer && String(modelId).includes("/") ? [{ pc: peer, cards: [] }] : [];
+    }
+    const out = [];
+    for (const id of ids) { const pc = cardPc(id); let g = out.find((x) => x.pc === pc); if (!g) out.push(g = { pc, cards: [] }); g.cards.push(id); }
+    return out;
+  };
+  const modelPlace = (id) => { const m = ((P && P.models) || []).find((x) => x.id === id);
+    if (!m || m.state === "stopped") return placeOf([], id);
+    return m.on_cpu ? placeOf("cpu", id) : placeOf(m.cards || [], id); };
+  return { list, byKey, many, cardPc, cardName, placeOf, modelPlace };
+}
+/** A PC's name as a coloured tag, so the same PC reads the same everywhere on the page. */
+function pcTag(pc, extra = "") {
+  if (!pc) return null;
+  const why = pc.kind === "this" ? "the PC this Argos runs on" : pc.kind === "peer" ? "another PC with its own Argos (peers mode)"
+    : `another PC: GPU node${pc.nodes.length > 1 ? "s" : ""} ${pc.nodes.map((n) => n.name).join(", ")}`;
+  return h("span", { class: "pc-tag", style: `--c:${pc.color}`, title: `${pc.label}: ${why}${extra ? `\n${extra}` : ""}` }, pc.short);
+}
+/** "This PC · GPU 0 + 1" or "codebox · CPU": where a model or request runs, one line, tagged by PC. */
+function placeCell(place, ix, { none = DASH, title = "" } = {}) {
+  if (!place.length) return h("span", { class: "muted", title }, none);
+  return h("span", { class: "place", title }, place.map((g, i) => h("span", { class: "nowrap" }, i ? " + " : null, ix.many || g.pc.kind !== "this" ? pcTag(g.pc) : null, " ",
+    g.cpu ? "CPU" : g.cards.length ? g.cards.map((c) => ix.cardName(c).split(" · ").slice(0, g.pc.nodes.length > 1 ? 3 : 2).join(" · ")).join(" + ") : g.pc.kind === "peer" ? "its own Argos" : "")));
+}
+/** By PC / All together, on the status line. */
+function pcViewSwitch() {
+  const v = pcView();
+  const b = (val, label, title) => h("button", { class: `chip${v === val ? " on" : ""}`, "aria-pressed": String(v === val), title,
+    onclick: () => { try { localStorage.setItem(PCV_KEY, val); } catch (e) { /* private window */ } renderLive(); } }, label);
+  return h("span", { class: "row", style: "gap:4px", role: "group", "aria-label": "How to show the PCs" },
+    b("pc", "By PC", "A section per PC: its GPUs, CPU and RAM, and the models running there"),
+    b("all", "All together", "Every GPU in one row, each labelled with its PC"));
+}
+/** The head of a PC's section: its name, what it is, and what runs there now. */
+function pcHead(pc, ix, P, L) {
+  const running = (P.models || []).filter((m) => m.state !== "stopped" && ix.modelPlace(m.id).some((g) => g.pc === pc));
+  const req = running.reduce((a, m) => a + (m.in_flight || 0), 0);
+  const sys = pc.kind === "this" ? (L.cpu ? { cpu_percent: L.cpu.util, cores: L.cpu.cores, ram_used_gib: (L.cpu.mem_used_mb || 0) / 1024, ram_total_gib: (L.cpu.mem_total_mb || 0) / 1024 } : null) : pc.system;
+  const what = pc.kind === "this" ? "runs Argos" : pc.kind === "peer" ? "its own Argos · peers mode"
+    : `GPU node${pc.nodes.length > 1 ? "s" : ""} ${pc.nodes.map((n) => `${n.name}${n.backend ? ` (${n.backend})` : ""}${n.disabled ? " switched off" : ""}`).join(", ")}`;
+  const tag = pc.kind === "this"
+    ? h("button", { class: "pc-tag big", style: `--c:${pc.color}`, title: "Click to name this PC (it shows on every label here)", "aria-label": `${pc.label}: rename this PC`, onclick: renameThisPc }, pc.label)
+    : h("span", { class: "pc-tag big", style: `--c:${pc.color}` }, pc.label);
+  return h("div", { class: "pc-head" }, tag,
+    h("span", { class: "muted" }, what),
+    h("span", { class: "spacer" }),
+    sys && sys.cpu_percent != null ? h("span", { class: "muted", title: "the whole PC: CPU busy, RAM in use" },
+      `CPU ${num(sys.cpu_percent, 0)}%${sys.cores ? ` of ${sys.cores} cores` : ""}${sys.ram_total_gib ? ` · RAM ${num(sys.ram_used_gib || 0, 1)} / ${num(sys.ram_total_gib, 0)} GiB` : ""}`) : null,
+    h("span", { class: `pill ${running.length ? "ok" : ""}` }, `${running.length} model${running.length === 1 ? "" : "s"} running`),
+    req ? h("span", { class: "pill warn" }, `${req} request${req === 1 ? "" : "s"} now`) : null);
+}
+/** Name the PC this Argos runs on ("RaidLab"); empty goes back to "This PC". Kept with the GPU names. */
+async function renameThisPc() {
+  const cur = (SC.live && SC.live.machines && SC.live.machines.this && SC.live.machines.this.name) || "";
+  const name = prompt("Name for this PC (empty: back to “This PC”)", cur);
+  if (name === null) return;
+  try { await api("PUT", "/api/gpu/names", { names: { "@this": name.trim() } }); loadLive(true); } catch (e) { fail(e); }
+}
+/** A peer's cards, as its own Argos last reported them: it schedules them itself, so there is no plan to show. */
+function peerBars(pc) {
+  if (!pc.gpus.length) return h("p", { class: "hint", style: "margin:4px 0 0" }, "No readings from its Argos in the last 30 s. Is it on, and is its key right on the Cluster page?");
+  return h("div", { class: "gpu-cards" }, pc.gpus.map((g) => h("div", { class: "gpu-card", style: `--c:${pc.color}` },
+    h("div", { class: "head" }, h("b", {}, `GPU ${g.id}`), h("span", { class: "muted" }, shortGpu(g.name)), h("span", { class: "spacer" }),
+      g.util != null ? h("span", { class: "pill" }, `${num(g.util, 0)}% busy`) : null),
+    h("div", { class: "vbar", title: `${num(g.used_gib)} of ${num(g.total_gib)} GiB in use` },
+      h("i", { style: `width:${g.total_gib ? Math.min(100, (g.used_gib / g.total_gib) * 100) : 0}%; background:${pc.color}` })),
+    h("div", { class: "hint", style: "margin:8px 0 0" }, `${num(g.used_gib)} / ${num(g.total_gib)} GiB in use · its own Argos plans this card`))));
+}
+
+/** One bar per GPU: a segment per model, sized by the VRAM it holds there. cards: [{id, cap_gib, used_gib, models}]
+ *  ix (pcIndex) labels each card with its PC; showPc puts the PC's tag on the card too (All together). */
+function cardBars(cards, usage, real = {}, ix = null, showPc = false) {
   return h("div", { class: "gpu-cards" }, cards.map((c) => {
     const parts = c.models.map((m) => ({ id: m, gib: usage(m, c) })).filter((p) => p.gib > 0);
     // VRAM held by something other than Argos's models (another app), read live by the engine; the pool plans around it
@@ -8337,22 +8466,27 @@ function cardBars(cards, usage, real = {}) {
     const OTHER = "repeating-linear-gradient(45deg, var(--muted, #888) 0 4px, transparent 4px 8px)";
     const free = c.free_gib ?? Math.max(c.cap_gib - c.used_gib - other, 0);
     // Say each part by name. "0 / 31 GiB · in use 29" read as a contradiction when another app held the 29.
-    return h("div", { class: "gpu-card" },
-      h("div", { class: "head" }, h("b", {}, c.id === "pool" ? "Pool" : `GPU ${c.id}`),
-        h("span", { title: `Argos's models (planned) · other apps · free for Argos, of ${num(c.cap_gib)} GiB the pool may use`
-            + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
-          `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`),
+    const pc = ix && c.id !== "pool" ? ix.cardPc(c.id) : null;
+    const nums = h("div", { class: "card-nums", title: `Argos's models (planned) · other apps · free for Argos, of ${num(c.cap_gib)} GiB the pool may use`
+        + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
+      `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`);
+    return h("div", { class: `gpu-card${pc && ix.many ? " pc-tinted" : ""}`, style: pc ? `--c:${pc.color}` : "" },
+      showPc && pc ? h("div", { style: "margin-bottom:6px" }, pcTag(pc, `card ${c.id}`)) : null,
+      h("div", { class: "head" },
+        h("b", { title: c.id === "pool" ? "" : `the pool's id for this card: ${c.id}` }, c.id === "pool" ? "Pool" : ix ? ix.cardName(c.id) : `GPU ${c.id}`),
+        h("span", { class: "spacer" }),
         c.busy_pct != null ? h("span", { class: `pill ${c.busy ? "warn" : ""}`,
           title: c.busy ? `Other work keeps this card ${num(c.other_busy_pct, 0)}% busy while no Argos model on it is working. New models go to another GPU when one has room.`
             : `Compute in use now, by Argos and anything else. Other work: ${num(c.other_busy_pct ?? 0, 0)}%.` },
           c.busy ? `busy with other work ${num(c.other_busy_pct, 0)}%` : `${num(c.busy_pct, 0)}% busy`) : null),
+      nums,
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
         parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
           title: `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
       parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}`, title: p.id }, `${mname(p.id)} ${num(p.gib)}`)),
         other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
-        other ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
+        other && !c.node ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
         : h("div", { class: "hint", style: "margin:8px 0 0" }, "empty"));
   }));
@@ -8463,12 +8597,31 @@ function reqActions(r, working) {
     }, "danger"));
 }
 
+/** The Runs on cell of a request: where it ran (filed by the engine), or for one still running, where its model is.
+ *  A request from before the engine filed it shows where its model is now, marked so. */
+function reqWhere(r, model) {
+  const ix = LIVEPC;
+  if (!ix) return h("td", { class: "muted" }, DASH);
+  if (r && r.cards) return h("td", {}, placeCell(ix.placeOf(r.cards, model), ix, { title: `ran on ${r.cards === "cpu" ? "the CPU" : `card ${r.cards}`}` }));
+  const now = ix.modelPlace(model);
+  if (!r) return h("td", {}, placeCell(now, ix, { none: "not placed yet" }));
+  return h("td", { class: "faded" }, placeCell(now, ix, { title: "This engine did not file where the request ran (it is older than the builder, or the model was not loaded). Shown: where its model is now." }));
+}
+/** Which PC's requests the card lists, "*" for every PC; remembered per browser. */
+const REQ_PC_KEY = "argos.requests.pc";
+const reqPc = () => { try { return localStorage.getItem(REQ_PC_KEY) || "*"; } catch (e) { return "*"; } };
+function reqOnPc(r, model, pick) {
+  if (pick === "*" || !LIVEPC) return true;
+  const where = r && r.cards ? LIVEPC.placeOf(r.cards, model) : LIVEPC.modelPlace(model);
+  return where.some((g) => g.pc.key === pick);
+}
 // how many finished requests the Requests card lists (0: only the ones running); remembered per browser
 const REQ_SHOW = [[0, "running only"], [5, "5"], [10, "10"], [25, "25"], [50, "50"], [100, "100"]];
 const reqShow = () => { try { const v = localStorage.getItem("argos.requests.show"); return v == null ? 25 : Number(v); } catch (e) { return 25; } };
 function requestsCard(rows, inFlight, opts = {}) {
   const args = [rows, inFlight, opts];
-  rows = (rows || []).slice(0, reqShow());
+  const pick = LIVEPC && LIVEPC.many && !opts.noPc ? reqPc() : "*";
+  rows = (rows || []).filter((r) => reqOnPc(r, r.model, pick)).slice(0, reqShow());
   const now = Date.now();
   for (const r of rows) if (!seenReq.at.has(r.source_id)) seenReq.at.set(r.source_id, seenReq.primed ? now : 0);
   seenReq.primed = true;
@@ -8504,8 +8657,8 @@ function requestsCard(rows, inFlight, opts = {}) {
   // a client that hung up on this model since the slot started: the slot is still working for it (llama-server
   // notices only when it starts to send the answer)
   const goneFor = (model, s) => (opts.gone || []).filter((g) => g.model === model && Date.parse(g.at) >= Date.parse(s.started) - 2000).slice(-1)[0];
-  const orphanRows = orphans.map(({ model, s }) => { const g = goneFor(model, s); return h("tr", { class: "req-running" },
-    h("td", { class: "muted" }, "now"), h("td", { class: "strong", title: model }, mname(model)), h("td", {}, DASH),
+  const orphanRows = orphans.filter(({ model }) => reqOnPc(null, model, pick)).map(({ model, s }) => { const g = goneFor(model, s); return h("tr", { class: "req-running" },
+    h("td", { class: "muted" }, "now"), h("td", { class: "strong", title: model }, mname(model)), reqWhere(null, model), h("td", {}, DASH),
     g ? h("td", { title: `${g.src} hung up ${ago(Date.parse(g.at) / 1000)} while this slot was ${s.phase === "prefill" ? "reading its prompt" : "answering"}. llama-server only notices once it starts sending the answer, so the slot keeps working for nobody until then. Its client probably timed out: raise its request timeout.` },
       h("span", { class: "pill bad" }, "client gone"), h("div", { class: "muted mono-sm" }, g.src))
       : h("td", { class: "muted", title: "Argos is not serving a request for this slot: a client sent it straight to the llama-server port, bypassing Argos" }, "not through Argos"),
@@ -8513,9 +8666,9 @@ function requestsCard(rows, inFlight, opts = {}) {
     h("td", { class: "num" }, s.tokens_per_second ? num(s.tokens_per_second, 0) : DASH), h("td", { class: "num" }, s.gen_tokens_per_second ? num(s.gen_tokens_per_second, 1) : DASH),
     h("td", { class: "num", "data-run-start": String(Date.parse(s.started) - CLOCK_SKEW * 1000) }, runClock(serverNow() * 1000 - Date.parse(s.started))),
     h("td", { class: "nowrap" }, (([label, why]) => h("span", { class: "pill warn", title: why }, g ? `${label} for nobody` : label))(slotLabel(s)), h("span", { class: "muted mono-sm", style: "margin-left:6px" }, `slot ${s.id}`))); });
-  const live = (opts.running || []).map((r) => h("tr", { class: "req-running" },
+  const live = (opts.running || []).filter((r) => reqOnPc(null, r.model, pick)).map((r) => h("tr", { class: "req-running" },
     h("td", { class: "muted" }, "now"),
-    h("td", { class: "strong", title: r.model || "" }, r.model ? mname(r.model) : DASH), h("td", {}, reqKind(r.path)), h("td", { class: "muted" }, r.src || DASH),
+    h("td", { class: "strong", title: r.model || "" }, r.model ? mname(r.model) : DASH), reqWhere(null, r.model), h("td", {}, reqKind(r.path)), h("td", { class: "muted" }, r.src || DASH),
     h("td", { class: "num", title: "the prompt's length, once its slot reports it" }, slotFor[r.id]?.total ? num(slotFor[r.id].total, 0) : DASH),
     h("td", { class: "num", title: "tokens of the answer so far (or bytes sent back)" }, slotFor[r.id]?.generated ? num(slotFor[r.id].generated, 0) : r.resp_bytes ? bytesShort(r.resp_bytes) : DASH),
     slotFor[r.id]?.tokens_per_second ? prefillCell(slotFor[r.id].tokens_per_second, slotFor[r.id].high_tokens_per_second, slotFor[r.id].low_tokens_per_second)
@@ -8527,15 +8680,15 @@ function requestsCard(rows, inFlight, opts = {}) {
       reqActions(r, !!slotFor[r.id]))));
   live.push(...orphanRows);
   const table = rows.length || live.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
-    h("thead", {}, h("tr", {}, ["When", "Model", "Kind", "From", "Context in", "Out", "Prompt t/s", "Gen t/s", "Time", "Status"]
-      .map((x, i) => h("th", { class: i >= 4 && i <= 8 ? "num" : "" }, x)))),
+    h("thead", {}, h("tr", {}, ["When", "Model", "Runs on", "Kind", "From", "Context in", "Out", "Prompt t/s", "Gen t/s", "Time", "Status"]
+      .map((x, i) => h("th", { class: i >= 5 && i <= 9 ? "num" : "" }, x)))),
     h("tbody", {}, live, rows.map((r) => {
       // a failed request processed nothing: its zeros mean "none", not a measurement
       const failed = r.status >= 400 || !!r.error;
       const n = (v, d) => (v == null || (failed && !v) ? DASH : num(v, d));
       return h("tr", { class: fresh(r) ? "req-new" : "" },
       h("td", { class: "muted", title: new Date(r.ts * 1000).toLocaleString() }, ago(r.ts)),
-      h("td", { class: "strong", title: r.model || "" }, r.model ? mname(r.model) : DASH), h("td", {}, reqKind(r.path)), h("td", { class: "muted", title: r.client ? `app: ${r.client}` : "" }, r.src || DASH, r.client ? h("div", { class: "mono-sm" }, r.client) : null),
+      h("td", { class: "strong", title: r.model || "" }, r.model ? mname(r.model) : DASH), reqWhere(r, r.model), h("td", {}, reqKind(r.path)), h("td", { class: "muted", title: r.client ? `app: ${r.client}` : "" }, r.src || DASH, r.client ? h("div", { class: "mono-sm" }, r.client) : null),
       h("td", { class: "num" }, n(r.input_tokens, 0)),
       h("td", { class: "num" }, n(r.output_tokens, 0)),
       failed ? h("td", { class: "num" }, DASH) : prefillCell(r.prompt_per_second, r.prefill_high_tps, r.prefill_low_tps),
@@ -8545,12 +8698,19 @@ function requestsCard(rows, inFlight, opts = {}) {
         : r.status ? h("span", { class: "pill ok" }, String(r.status)) : DASH));
     }))))
     : h("div", { class: "empty" }, "No requests yet. Chat, embeddings, a benchmark or a transcription through the engine shows up here as soon as it starts.");
+  // with more than one PC: list every PC's requests, or one PC's
+  const pcPicker = pick !== "*" || (LIVEPC && LIVEPC.many && !opts.noPc) ? h("span", { class: "row", style: "gap:4px;margin-right:10px", role: "group", "aria-label": "Which PC's requests" },
+    [{ key: "*", short: "Every PC" }, ...LIVEPC.list].map((pc) => h("button", { class: `chip${pick === pc.key ? " on" : ""}`, "aria-pressed": String(pick === pc.key),
+      style: pc.color ? `--c:${pc.color}` : "", title: pc.key === "*" ? "every PC's requests" : `only requests that ran on ${pc.label}`,
+      onclick: () => { try { localStorage.setItem(REQ_PC_KEY, pc.key); } catch (e) { /* private window */ } card.replaceWith(requestsCard(...args)); } }, pc.short))) : null;
   const show = h("select", { "aria-label": "How many to show", title: "How many finished requests to list; the running ones are always shown", style: "width:auto" },
     REQ_SHOW.map(([v, l]) => h("option", { value: String(v), selected: v === reqShow() }, l)));
   const card = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Requests"),
     running.length ? h("span", { class: "row", style: "gap:6px;margin-left:10px" },
-      running.map(([m, n]) => h("span", { class: "pill warn", title: `${m}\nrequests the GPU is working on now` }, `${mname(m)} · ${n} running`))) : null,
-    h("span", { class: "spacer" }), h("span", { class: "hint" }, opts.hint || "newest first · live from the engine"),
+      running.map(([m, n]) => { const where = LIVEPC ? LIVEPC.modelPlace(m) : [];
+        return h("span", { class: "pill warn", title: `${m}\nrequests the GPU is working on now` }, `${mname(m)} · ${n} running`,
+          where.length && LIVEPC.many ? ` on ${where.map((g) => g.pc.short).join(" + ")}` : ""); })) : null,
+    h("span", { class: "spacer" }), pcPicker, h("span", { class: "hint" }, opts.hint || "newest first · live from the engine"),
     h("label", { class: "row", style: "gap:6px;margin-left:10px" }, h("span", { class: "hint", style: "margin:0" }, "Show"), show)), table);
   show.onchange = () => {
     try { localStorage.setItem("argos.requests.show", show.value); } catch (e) { /* private window */ }
@@ -8612,7 +8772,7 @@ function embedderPill(m, emb) {
   return h("span", { class: "muted mono-sm", title: when }, `assistant's embedder: nothing embedded since Argos started`);
 }
 
-function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}) {
+function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}, pc = null) {
   if (!models.length) return null;
   const gibOf = (mb) => (mb || 0) / 1024;
   const total = cpu ? gibOf(cpu.mem_total_mb) : 0, used = cpu ? gibOf(cpu.mem_used_mb) : 0;
@@ -8621,8 +8781,9 @@ function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}) {
   const theirs = parts.reduce((a, p) => a + p.gib, 0);
   const other = Math.max(used - theirs, 0);
   const util = cpu && cpu.util != null ? cpu.util : null;
-  return h("div", { class: "gpu-cards", style: "margin-top:-4px" }, h("div", { class: "gpu-card", style: "grid-column:1/-1" },
-    h("div", { class: "head" }, h("b", {}, "CPU"),
+  return h("div", { class: "gpu-cards", style: "margin-top:-4px" }, h("div", { class: `gpu-card${pc ? " pc-tinted" : ""}`, style: `grid-column:1/-1${pc ? `;--c:${pc.color}` : ""}` },
+    h("div", { class: "head" }, pc ? pcTag(pc, "the models below run on this PC's CPU") : null, h("b", {}, pc ? "CPU and RAM" : "CPU"),
+      h("span", { class: "spacer" }),
       h("span", { title: "the whole machine: busy share of every core, RAM in use, load average" },
         util != null ? `${num(util, 0)}% busy` : "busy: no reading yet",
         cpu && cpu.cores ? h("small", { class: "muted" }, ` · ${cpu.cores} cores${cpu.load1 != null ? ` · load ${num(cpu.load1, 1)}` : ""}`) : null)),
@@ -8674,10 +8835,10 @@ function prefillCard(models) {
   if (!busy.length) return null;
   return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Working now"), h("span", { class: "spacer" }),
     h("span", { class: "hint" }, "each llama-server slot busy with a request, from the model's log · two chats on one model are two slots")),
-  h("div", { class: "table-wrap" }, simpleTable(["Model", "Slot", "Doing", "Progress", "Tokens", "Speed", "Running", "Left"], busy.map(({ m, sl }) => {
+  h("div", { class: "table-wrap" }, simpleTable(["Model", "Runs on", "Slot", "Doing", "Progress", "Tokens", "Speed", "Running", "Left"], busy.map(({ m, sl }) => {
     const started = Date.parse(sl.started) - CLOCK_SKEW * 1000, pre = sl.phase === "prefill";  // in this browser's clock
     const left = pre && sl.tokens_per_second > 0 && sl.total ? (sl.total - sl.tokens) / sl.tokens_per_second : null;
-    return [h("span", { class: "strong" }, m.id), String(sl.id),
+    return [h("span", { class: "strong" }, m.id), LIVEPC ? placeCell(LIVEPC.modelPlace(m.id), LIVEPC) : DASH, String(sl.id),
       h("span", { class: `pill ${pre ? "warn" : "ok"}` }, pre ? "reading the prompt" : "generating"),
       pre ? h("span", { class: "meter" }, h("div", { class: "progress" }, h("i", { style: `width:${pct(sl.progress)}` })), pct(sl.progress)) : DASH,
       pre ? (sl.total ? `${num(sl.tokens, 0)} / ${num(sl.total, 0)}` : "starting") : `${num(sl.generated || 0, 0)} out`,
@@ -8702,6 +8863,7 @@ function chatsNowCard() {
       const spread = speeds.length > 1 ? Math.max(...speeds) / Math.max(Math.min(...speeds), 0.01) : 1;
       return h("div", { style: "margin:8px 0 12px" },
         h("div", { class: "row", style: "gap:8px;align-items:center" }, h("b", { class: "mono-sm", title: m.model }, mname(m.model)),
+          LIVEPC ? placeCell(LIVEPC.modelPlace(m.model), LIVEPC, { none: "" }) : null,
           h("span", { class: "chip" }, `${m.slots.length} of ${m.parallel} slot${m.parallel > 1 ? "s" : ""} busy`),
           m.answer_first ? h("span", { class: "chip", title: "A long new prompt waits while another chat on this model answers (Plan → answer first)" }, "answer first") : null,
           m.prefill_tps ? h("span", { class: "hint", style: "margin:0" }, `reads prompts at ~${num(m.prefill_tps, 0)} t/s`) : null,
@@ -8721,6 +8883,22 @@ function chatsNowCard() {
         })) : h("div", { class: "muted mono-sm" }, "idle"));
     }));
 }
+/** The GPUs and CPU: a section per PC (By PC), or every card in one grid with its PC on it (All together). */
+function machinesBlock(ix, P, L, cards, usage) {
+  const cpuModels = P.models.filter((m) => m.on_cpu && m.state !== "stopped");
+  const cpu = () => cpuCard(cpuModels, L.cpu, L.procs || {}, L.proc_errors || {}, L.embedder || {}, ix.many ? ix.byKey.get("") : null);
+  if (!ix.many) return [cardBars(cards, usage, L.real_gib, ix), cpu()];
+  if (pcView() === "all") return [cardBars(cards, usage, L.real_gib, ix, true), cpu()];
+  return ix.list.map((pc) => {
+    const mine = cards.filter((c) => c.id !== "pool" && ix.cardPc(c.id) === pc);
+    return h("section", { class: "pc-section", style: `--c:${pc.color}`, "aria-label": pc.label },
+      pcHead(pc, ix, P, L),
+      pc.kind === "peer" ? peerBars(pc)
+        : mine.length ? cardBars(mine, usage, L.real_gib, ix)
+        : h("p", { class: "hint", style: "margin:4px 0 8px" }, pc.kind === "node" ? (pc.online ? "Its cards are not in the pool: switched off on the Cluster page, or it has none." : "Offline: no heartbeat in the last 20 s. Models placed there move when they are next asked for.") : "No GPU in the pool on this PC."),
+      pc.kind === "this" ? cpu() : null);
+  });
+}
 function renderLive() {
   const el = $("#scLive"), L = SC.live;
   if (!L) return fill(el, h("div", { class: "empty" }, "Loading…"));
@@ -8729,6 +8907,7 @@ function renderLive() {
       h("br"), "This view reads the engine's /api/pool once it is running.")));
   }
   const P = L.pool;
+  const ix = LIVEPC = pcIndex(L, P && P.enabled ? P : null);
   if (!P.enabled) {
     return fill(el, h("div", { class: "card" }, h("div", { class: "empty" }, h("b", {}, `The engine is using the “${P.router || "group"}” router.`), h("br"),
       "Turn scheduling on in the Plan tab. The engine switches to the pool router when it reloads.")), chatsNowCard(), requestsCard(L.requests, {}, { running: L.running }));
@@ -8746,7 +8925,8 @@ function renderLive() {
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
       return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
         : h("span", { class: "chip", title: "llama-server, on the default server" }, "llama.cpp"); } },
-    { label: "GPU", cell: (m) => m.cards.length ? m.cards.join(", ") : DASH },
+    { label: "Runs on", cell: (m) => m.state === "stopped" ? h("span", { class: "muted" }, DASH)
+      : placeCell(ix.modelPlace(m.id), ix, { none: "not placed", title: m.cards.length ? `cards ${m.cards.join(", ")}` : "" }) },
     { label: "Size", num: true, cell: (m) => m.size_known ? gib(m.size_gib) : h("span", { class: "pill warn", title: "no size: this model runs alone" }, "unknown") },
     { label: "In flight", num: true, cell: (m) => h("td", { class: "num nowrap", title: (m.slots || []).map((sl) => `slot ${sl.id}: ${sl.phase}`).join("\n") },
       m.in_flight || DASH, (m.slots || []).length ? h("div", { class: "cell-sub" }, `slot${m.slots.length > 1 ? "s" : ""} ${m.slots.map((sl) => sl.id).join(", ")}`) : null) },
@@ -8779,9 +8959,8 @@ function renderLive() {
         if (pl.protect_waits === false) return `models used in the last ${span(P.protect_seconds)} are evicted last`;
         const gap = pl.protect_wait_s ?? 15, most = pl.max_wait_s ?? 60;
         return `an idle model keeps its room ${gap ? `${gap} s` : span(P.protect_seconds)} for its next prompt; another model's request waits ${most ? `${most} s at most` : "while it is used"}`; })()}`),
-      h("span", { class: "spacer" }), liveFreshness(L)),
-    cardBars(cards, usage, L.real_gib),
-    cpuCard(P.models.filter((m) => m.on_cpu && m.state !== "stopped"), L.cpu, L.procs || {}, L.proc_errors || {}, L.embedder || {}),
+      h("span", { class: "spacer" }), ix.many ? pcViewSwitch() : null, liveFreshness(L)),
+    machinesBlock(ix, P, L, cards, usage),
     guardCard(SC.guard),
     slotsCard(SC.slots || []),
     h("p", { class: "hint", style: "margin:-4px 0 12px" }, "Bars are the planned sizes the scheduler fits models by; “in use” is what the GPU reports. After a model loads once, Argos measures its real size and the plan uses that."),

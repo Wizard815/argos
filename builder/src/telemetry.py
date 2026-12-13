@@ -392,6 +392,8 @@ def fetch_activity(base_url: str, after_id: int, limit: int = 999, order: str = 
             "client": ((e.get("metadata") or {}).get("client") or "")[:80],
             # X-Argos-Loop-Guard: off on the request (a benchmark, a load test): never counted toward a loop
             "loop_guard": ((e.get("metadata") or {}).get("loop_guard") or "")[:8],
+            # where it ran: the cards its model held ("0,1", "pc2:0") or "cpu"; the Live feed shows the PC and GPU
+            "cards": ((e.get("metadata") or {}).get("cards") or "")[:200],
             "input_tokens": t.get("input_tokens"), "output_tokens": t.get("output_tokens"),
             "cache_tokens": t.get("cache_tokens"), "draft_tokens": t.get("draft_tokens"),
             "draft_acc_tokens": t.get("draft_acc_tokens"), "prompt_per_second": t.get("prompt_per_second"),

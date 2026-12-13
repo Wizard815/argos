@@ -77,7 +77,7 @@ def make_hub(files: dict[str, bytes], gated: bool = False, repo: str = "Qwen/Qwe
 
 def make_engine(gpu_stats: list[dict], activity: list[dict], pool: dict = None, model_ids: list = None,
                     running: list = None, hardware: dict = None, version: dict = None, calls: list = None,
-                    chat_reply: str = "ok"):
+                    chat_reply: str = "ok", nodes: list = None):
     """The engine's /api/performance, /api/metrics/activity, /api/pool, /v1/models, /running, model unloads
     and a one-line /v1/chat/completions.
 
@@ -111,6 +111,8 @@ def make_engine(gpu_stats: list[dict], activity: list[dict], pool: dict = None, 
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif url.path == "/api/nodes" and nodes is not None:
+                self.send_json({"enabled": True, "nodes": nodes, "local": [], "models": []})
             elif url.path == "/api/pool":
                 self.send_json(pool if pool is not None else {"router": "group", "enabled": False})
             elif url.path == "/v1/models":
