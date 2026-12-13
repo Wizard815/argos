@@ -36,6 +36,62 @@ OPEN_PATHS = {"/health", "/login", "/login/change", "/logout", "/favicon.ico", "
 # once a password is set.
 MODEL_API_PREFIXES = ("/v1/", "/upstream/", "/sdapi/", "/audioapi/", "/comfyui", "/completion", "/infill",
                       "/rerank", "/reranking", "/props", "/models")
+# Paths that run commands on the host or reach other machines: a launch's command line, runner installs, SSH
+# servers, MCP servers (which start processes). An API key never changes these, whatever its scheduler access; only a
+# logged-in browser (or the container itself) does. Reading them stays as the key's scheduler access allows.
+LOGIN_ONLY_WRITE_PREFIXES = ("/api/launches", "/api/command/", "/api/runners", "/api/servers", "/api/mcp/servers",
+                             "/api/providers", "/api/security")
+
+
+def login_only_write(path: str, method: str) -> bool:
+    """True for a request that changes something only a logged-in browser may change (LOGIN_ONLY_WRITE_PREFIXES)."""
+    return method.upper() not in ("GET", "HEAD", "OPTIONS") and path.startswith(LOGIN_ONLY_WRITE_PREFIXES)
+
+
+def _host_of(url: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit(url).netloc or "").lower()
+    except ValueError:
+        return ""
+
+
+def cross_site_refusal(method: str, path: str, headers, host: str, model_api: bool) -> str:
+    """Why a request that another web site started must not run, or "" when it may.
+
+    A browser sends the page's session cookie (or the Basic credentials it was given) with requests any other site
+    starts, an image or a form post among them, and with no password set nothing at all is needed. SameSite=Lax stops
+    the cookie on a cross-site POST, but not one from another port on the same host (another app on the server), and
+    nothing stops it when there is no password. So a request that changes something and that the browser marks as
+    started by another site (and any request it starts that is not opening a page) is refused, unless it carries a key in Authorization: Bearer or x-api-key, which a page on
+    another site cannot add without a CORS preflight. Clients that are not browsers send neither Sec-Fetch-Site nor
+    Origin and are not affected. The model API is left to its key rules except for Basic credentials, which a browser
+    keeps and adds by itself (llama-swap GHSA-g4gp-qf3f-4x4w)."""
+    auth = headers.get("Authorization", "")
+    scheme = auth.split(" ", 1)[0].lower() if auth else ""
+    if scheme == "bearer" or (not scheme and headers.get("x-api-key")):
+        return ""
+    if model_api and scheme != "basic":
+        return ""
+    safe = method.upper() in ("GET", "HEAD", "OPTIONS")
+    site = (headers.get("Sec-Fetch-Site") or "").lower()
+    if site in ("same-origin", "none"):
+        return ""
+    why = "refused: another web site started this request (open Argos itself to do this)"
+    if site in ("cross-site", "same-site"):
+        # a link from another site to a page is fine; it only shows the page. An image or a fetch another site
+        # starts is not: GET /unload (the engine's) unloads every model.
+        if safe and (headers.get("Sec-Fetch-Mode") or "").lower() == "navigate":
+            return ""
+        return why
+    # browsers without Fetch Metadata: compare Origin with the host it was sent to, on requests that change things
+    origin = headers.get("Origin")
+    if not origin or safe:
+        return ""
+    got = _host_of(origin)
+    if got and got in {h.lower() for h in (host, headers.get("X-Forwarded-Host", "")) if h}:
+        return ""
+    return why
 
 
 def _hash_password(password: str, salt: Optional[bytes] = None) -> str:

@@ -12,7 +12,8 @@ services:
     restart: unless-stopped
     ports:
       # one port: the Argos web page, the OpenAI API (/v1) and the engine's endpoints
-      - "${ARGOS_PORT:-8080}:8080"
+      # ARGOS_BIND=127.0.0.1 in .env keeps it to this host (behind a reverse proxy); the default is every interface
+      - "${ARGOS_BIND:-0.0.0.0}:${ARGOS_PORT:-8080}:8080"
     devices:
       - /dev/kfd
       - /dev/dri

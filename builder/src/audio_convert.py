@@ -29,6 +29,10 @@ def is_whisper_wav(data: bytes) -> bool:
     return fmt == 1 and channels == 1 and rate == 16000 and bits == 16
 
 
+# ffmpeg demuxer names an upload may be: wav, mp3, ogg/opus, flac, mp4/m4a/mov, webm/mkv, aac, aiff, caf, amr
+INPUT_FORMATS = "wav,w64,mp3,ogg,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,aac,aiff,caf,amr"
+
+
 def to_wav(data: bytes, ffmpeg: str, timeout: float = 120) -> bytes:
     """Any audio ffmpeg reads -> 16 kHz mono WAV. Raises on failure.
 
@@ -38,7 +42,10 @@ def to_wav(data: bytes, ffmpeg: str, timeout: float = 120) -> bytes:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        p = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", src, "-ar", "16000", "-ac", "1",
+        # Only plain audio containers, read from that one file: an uploaded HLS playlist or concat list would
+        # otherwise make ffmpeg read other files on this server, or URLs, into the transcript.
+        p = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-format_whitelist", INPUT_FORMATS,
+                            "-protocol_whitelist", "file", "-i", src, "-ar", "16000", "-ac", "1",
                             "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"], capture_output=True, timeout=timeout)
     finally:
         try:
