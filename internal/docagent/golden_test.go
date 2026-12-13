@@ -169,7 +169,7 @@ func TestDocs_RealConfigExample_SectionKeys(t *testing.T) {
 		"healthCheckTimeout", "logLevel", "logTimeFormat", "logToStdout",
 		"metricsMaxInMemory", "captureBuffer", "ui", "performance", "startPort",
 		"disableKeepAlives", "sendLoadingState", "includeAliasesInList", "globalTTL", "unloadTimeout",
-		"globalConcurrencyLimit", "macros", "apiKeys", "tailcat", "upstream",
+		"globalConcurrencyLimit", "macros", "apiKeys", "omiAudio", "tailcat", "upstream",
 		"profileStateFile", "savedContextsFile", "slotSavePath", "imageGalleryDir", "profiles", "selectors", "models", "hooks", "routing",
 		"odysseus",
 	}

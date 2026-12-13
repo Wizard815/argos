@@ -191,6 +191,25 @@ apiKeys:
   - "${env.API_KEY_1}"
   - "${env.API_KEY_2}"
 
+# omiAudio: serve the Omi backend's self-hosted audio protocol
+# - optional; off unless listen is set (changing listen needs a restart)
+# - point Omi at it with OMI_AUDIO_URL=http://<argos host>:8082
+# - transcription, speech and speaker embeddings are ordinary Argos models,
+#   called through url with apiKey and app, so they are scheduled and logged
+omiAudio:
+  listen: ":8082"
+  url: http://127.0.0.1:8080
+  apiKey: "${env.OMI_AUDIO_KEY}"
+  app: omi
+  sttModel: whisper-1
+  ttsModel: tts-1
+  ttsVoice: af_heart
+  embedModel: speaker-embed
+  language: en
+  speakerMatch: 0.75
+  minSilenceMs: 1000
+  maxUtteranceSeconds: 12
+
 # tailcat: configure models exposed over Tailcat virtual TCP port 80
 # - requires -listen-tailcat /path/to/server.private.json to start the listener
 # - when -listen-tailcat is set, models must contain at least one public ID

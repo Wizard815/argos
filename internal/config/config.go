@@ -184,8 +184,10 @@ func (c *ProfileConfig) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type Config struct {
-	Tailcat            *TailcatConfig `yaml:"tailcat"`
-	HealthCheckTimeout int            `yaml:"healthCheckTimeout"`
+	Tailcat *TailcatConfig `yaml:"tailcat"`
+	// OmiAudio serves the Omi backend's audio protocol on its own listener (omiaudio.go).
+	OmiAudio           *OmiAudioConfig `yaml:"omiAudio"`
+	HealthCheckTimeout int             `yaml:"healthCheckTimeout"`
 	// ProfileStateFile remembers the active profile across restarts: it is read
 	// on startup and rewritten whenever the active profile changes. Empty
 	// disables it, leaving hooks.on_startup.profile as the only source.

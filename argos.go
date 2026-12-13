@@ -329,6 +329,12 @@ func main() {
 		proxyLog.Infof("Tailcat listening on virtual TCP port 80: %s", activeTailcat.Address())
 	}
 
+	omiAudio, err := startOmiAudio(cfg, proxyLog)
+	if err != nil {
+		slog.Error("failed to start the Omi audio listener", "error", err)
+		os.Exit(1)
+	}
+
 	httpServer := &http.Server{
 		Addr: listenAddr,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -515,6 +521,7 @@ func main() {
 		activeMu.Unlock()
 
 		applyLogSettings(newCfg)
+		omiAudio.update(newCfg, proxyLog)
 		if perfMon != nil {
 			perfMon.UpdateConfig(newCfg.Performance)
 		}
@@ -628,6 +635,9 @@ func main() {
 				defer cancel()
 				if err := httpServer.Shutdown(shutdownCtx); err != nil {
 					proxyLog.Warnf("http server shutdown error: %v", err)
+				}
+				if err := omiAudio.shutdown(shutdownCtx); err != nil {
+					proxyLog.Warnf("Omi audio listener shutdown error: %v", err)
 				}
 				if tailcatRuntime != nil {
 					if err := tailcatRuntime.Close(shutdownCtx); err != nil {
