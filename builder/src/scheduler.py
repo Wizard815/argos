@@ -48,6 +48,10 @@ DEFAULT_PLAN: dict[str, Any] = {
     "share_guard": False,
     "share_guard_slowdown": 50,
     "share_guard_max_wait_s": 120,
+    # busy guard: a card whose compute something else keeps busy (another app, a game) is picked last for a new
+    # model, even when it has VRAM free; busy_guard_percent is how busy (lowest reading over ~20 s) counts
+    "busy_guard": True,
+    "busy_guard_percent": 50,
     "answer_first": [],
     "answer_first_min_tokens": 4000,
     "answer_first_max_wait_s": 300,
@@ -161,7 +165,7 @@ def clean_plan(values: dict) -> dict:
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "share_guard", "protect_waits"):
+        if key in ("enabled", "share_guard", "protect_waits", "busy_guard"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -185,6 +189,10 @@ def clean_plan(values: dict) -> dict:
             out[key] = int(_num(v, key, 1))
             if out[key] > 99:
                 raise PlanError("share_guard_slowdown must be at most 99 (%)")
+        elif key == "busy_guard_percent":
+            out[key] = int(_num(v, key, 1))
+            if out[key] > 100:
+                raise PlanError("busy_guard_percent must be at most 100 (%)")
         elif key == "sizes":
             if not isinstance(v, dict):
                 raise PlanError("sizes must be an object of model id -> GiB")
@@ -378,6 +386,8 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
     if plan.get("share_guard"):
         pool["shareGuard"] = {"enabled": True, "maxSlowdownPercent": plan.get("share_guard_slowdown") or 50,
                               "maxWaitSeconds": plan.get("share_guard_max_wait_s") or 120}
+    pool["busyGuard"] = {"enabled": bool(plan.get("busy_guard", True)),
+                         "minBusyPercent": int(plan.get("busy_guard_percent") or 50)}
     cpu = [m for m in dict.fromkeys(cpu_fallback or []) if m and keep(m)]
     if cpu:
         pool["cpuFallback"] = cpu

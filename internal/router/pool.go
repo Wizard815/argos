@@ -193,6 +193,13 @@ type poolSwapper struct {
 	outsideHist  map[string][]float64
 	reserveShare float64 // each card's part of reserveGiB, which covers the first of it
 
+	// the busy guard (busycards.go): compute use per card, read live
+	busyGuard bool
+	busyMin   float64              // % busy with other work that marks a card busy
+	busyLive  map[string]float64   // the last reading
+	busyHist  map[string][]float64 // the last readings taken while Argos was not working on the card
+	busyAt    map[string]time.Time // when the last of those was taken
+
 	busy     map[string]int
 	lastUsed map[string]time.Time
 	// protectWaits: a model used within protect is not unloaded for another
@@ -259,6 +266,11 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		cpuOnly:     make(map[string]bool),
 		outside:     make(map[string]float64),
 		outsideHist: make(map[string][]float64),
+		busyGuard:   pc.BusyGuard.On(),
+		busyMin:     float64(pc.BusyGuard.MinBusyPercent),
+		busyLive:    make(map[string]float64),
+		busyHist:    make(map[string][]float64),
+		busyAt:      make(map[string]time.Time),
 		busy:        make(map[string]int),
 		lastUsed:    make(map[string]time.Time),
 		loadTime:    make(map[string]time.Duration),
@@ -267,6 +279,9 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		modelFile:   make(map[string]string),
 		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
+	}
+	if p.busyMin <= 0 {
+		p.busyMin = config.BusyGuardDefaultMinBusyPercent
 	}
 	p.protectWaits = pc.ProtectWaits == nil || *pc.ProtectWaits
 	p.protectWait = config.PoolDefaultProtectWait
@@ -497,22 +512,23 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 
 	all := p.allCards()
 	free, models := p.roomBeside(others, all)
+	hot := p.hotCards(all)
 
 	if cards := p.splitCards(target, all); len(cards) > 0 {
 		// one copy over this machine and the nodes (RPC): the cards together
 		// have to hold it, split as llama.cpp does, by free memory
-		return fitsOnCards(cards, p.sizes[target], true, false, free, models)
+		return fitsOnCards(cards, p.sizes[target], true, false, free, models, hot)
 	}
 
 	auto := p.isAuto(target)
 	var options []autoOption
 	for _, m := range p.machinesFor(target) {
 		if m == nodes.Local {
-			if ok, ids := p.fitsLocal(target, others, free, models); ok {
+			if ok, ids := p.fitsLocal(target, others, free, models, hot); ok {
 				if !auto {
 					return true, ids
 				}
-				options = append(options, p.option(m, ids, others, p.allowedCards(target), free))
+				options = append(options, p.option(m, ids, others, p.allowedCards(target), free, hot))
 			}
 			continue
 		}
@@ -526,11 +542,11 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 				cards = append(cards, c)
 			}
 		}
-		if ok, ids := fitsOnCards(cards, need, p.spread[target], p.even[target], free, models); ok {
+		if ok, ids := fitsOnCards(cards, need, p.spread[target], p.even[target], free, models, hot); ok {
 			if !auto {
 				return true, ids
 			}
-			options = append(options, p.option(m, ids, others, cards, free))
+			options = append(options, p.option(m, ids, others, cards, free, hot))
 		}
 	}
 	if len(options) == 0 {
@@ -579,7 +595,7 @@ func splitShares(cards []poolCard, ids []string, size float64, free func(poolCar
 
 // fitsLocal is fits on this machine's cards, where a model's
 // HIP_VISIBLE_DEVICES pin and an unknown size apply.
-func (p *poolSwapper) fitsLocal(target string, others []string, free func(poolCard) float64, models map[string]int) (bool, []string) {
+func (p *poolSwapper) fitsLocal(target string, others []string, free func(poolCard) float64, models map[string]int, hot map[string]bool) (bool, []string) {
 	allowed := p.allowedCards(target)
 	if p.sizes[target] == 0 {
 		// Unknown size: it takes every card, so it needs this machine to itself.
@@ -590,11 +606,12 @@ func (p *poolSwapper) fitsLocal(target string, others []string, free func(poolCa
 		}
 		return true, cardIDs(allowed)
 	}
-	return fitsOnCards(allowed, p.sizes[target], p.spread[target], p.even[target], free, models)
+	return fitsOnCards(allowed, p.sizes[target], p.spread[target], p.even[target], free, models, hot)
 }
 
-// fitsOnCards picks the cards of one machine for a model of need GiB.
-func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(poolCard) float64, models map[string]int) (bool, []string) {
+// fitsOnCards picks the cards of one machine for a model of need GiB. Cards
+// in hot are busy with other work (the busy guard): they are picked last.
+func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(poolCard) float64, models map[string]int, hot map[string]bool) (bool, []string) {
 	if len(allowed) == 0 {
 		return false, nil
 	}
@@ -621,16 +638,18 @@ func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(
 		return true, ids
 	}
 
-	// One card: the one with the fewest models already on it, so the cards
-	// share the load, then the most free room.
+	// One card: one that other work does not keep busy, then the one with
+	// the fewest models already on it, so the cards share the load, then the
+	// most free room.
 	var best *poolCard
 	for i := range allowed {
 		c := allowed[i]
 		if free(c) < need {
 			continue
 		}
-		if best == nil || models[c.id] < models[best.id] ||
-			(models[c.id] == models[best.id] && free(c) > free(*best)) {
+		if best == nil || (!hot[c.id] && hot[best.id]) ||
+			(hot[c.id] == hot[best.id] && (models[c.id] < models[best.id] ||
+				(models[c.id] == models[best.id] && free(c) > free(*best)))) {
 			best = &allowed[i]
 		}
 	}
@@ -650,8 +669,14 @@ func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(
 	//
 	// Across cards the total is what matters: llama.cpp decides the layer split
 	// when it starts, and it weighs the free memory on each card when it does.
+	// Cards busy with other work come after the rest.
 	byFree := slices.Clone(allowed)
-	sort.SliceStable(byFree, func(i, j int) bool { return free(byFree[i]) > free(byFree[j]) })
+	sort.SliceStable(byFree, func(i, j int) bool {
+		if hot[byFree[i].id] != hot[byFree[j].id] {
+			return !hot[byFree[i].id]
+		}
+		return free(byFree[i]) > free(byFree[j])
+	})
 	if len(byFree) > 1 {
 		total := free(byFree[0])
 		for k := 2; k <= len(byFree); k++ {

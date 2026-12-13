@@ -126,6 +126,14 @@ func validatePool(config *Config) error {
 	if sg.MaxWaitSeconds == 0 {
 		sg.MaxWaitSeconds = ShareGuardDefaultMaxWaitSeconds
 	}
+
+	bg := &pool.BusyGuard
+	if bg.MinBusyPercent < 0 || bg.MinBusyPercent > 100 {
+		return fmt.Errorf("routing.router.settings.pool.busyGuard: minBusyPercent must be 0-100")
+	}
+	if bg.MinBusyPercent == 0 {
+		bg.MinBusyPercent = BusyGuardDefaultMinBusyPercent
+	}
 	return nil
 }
 

@@ -87,12 +87,18 @@ type autoOption struct {
 	free    float64  // GiB free on the machine's cards now
 	models  int      // models already running there
 	busy    int      // requests those models are answering
+	hot     float64  // the most any of ids is busy with other work (%), when the busy guard marks it
 	prio    int      // the rank set on the Cluster page: higher goes first
 }
 
 // option sizes up machine m for fits: its free room and how busy it is.
-func (p *poolSwapper) option(m string, ids, others []string, cards []poolCard, free func(poolCard) float64) autoOption {
+func (p *poolSwapper) option(m string, ids, others []string, cards []poolCard, free func(poolCard) float64, hot map[string]bool) autoOption {
 	o := autoOption{machine: m, ids: ids}
+	for _, c := range cards {
+		if hot[c.id] && slices.Contains(ids, c.id) {
+			o.hot = max(o.hot, p.otherBusy(c))
+		}
+	}
 	if p.nodes != nil {
 		o.prio = p.nodes.Priority()[m]
 	}
@@ -128,7 +134,8 @@ const speedTie = 0.10
 // Among those, each machine's speed is the
 // model's measured writing speed there (a machine it never ran on counts as
 // the middle of the others, so it gets tried), shared by the requests its
-// other models are already answering. The fastest wins; within 10% the one
+// other models are already answering, and by the compute other work takes on
+// its cards (a card 80% busy with another app leaves a fifth). The fastest wins; within 10% the one
 // running fewer models wins, then the one with the most free VRAM. With no
 // speeds known it comes down to load and room, and the list order (this
 // machine first) breaks a full tie.
@@ -159,7 +166,7 @@ func bestOption(target string, opts []autoOption) autoOption {
 		if speed[i] == 0 {
 			speed[i] = mid
 		}
-		eff[i] = speed[i] / float64(1+o.busy)
+		eff[i] = speed[i] / float64(1+o.busy) * max(1-o.hot/100, 0.05)
 	}
 	best := 0
 	for i := 1; i < len(opts); i++ {

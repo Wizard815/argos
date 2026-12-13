@@ -408,3 +408,23 @@ func (s *Server) liveCardUsed() map[string]float64 {
 	}
 	return out
 }
+
+// liveCardBusy is the performance monitor's newest compute reading per card
+// (0-100 %), for the pool's busy guard.
+func (s *Server) liveCardBusy() map[string]float64 {
+	_, gpus := s.perf.Current()
+	newest := map[int]perf.GpuStat{}
+	for _, g := range gpus {
+		if cur, ok := newest[g.ID]; !ok || g.Timestamp.After(cur.Timestamp) {
+			newest[g.ID] = g
+		}
+	}
+	out := make(map[string]float64, len(newest))
+	for id, g := range newest {
+		if time.Since(g.Timestamp) > 30*time.Second || g.MemTotalMB <= 0 {
+			continue
+		}
+		out[strconv.Itoa(id)] = min(max(g.GpuUtilPct, 0), 100)
+	}
+	return out
+}

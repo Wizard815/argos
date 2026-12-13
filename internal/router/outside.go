@@ -125,8 +125,18 @@ func (r *Pool) watchOutside(ctx context.Context) {
 				live[id] = used
 			}
 		}
+		running := r.RunningModels()
+		if r.swapper.busyGuard {
+			busy := readCardBusy()
+			if r.swapper.nodes != nil && len(busy) > 0 {
+				for id, v := range r.swapper.nodes.LiveBusy() {
+					busy[id] = v
+				}
+			}
+			r.swapper.sampleBusy(busy, running)
+		}
 		if len(live) > 0 {
-			r.swapper.sampleOutside(live, r.RunningModels())
+			r.swapper.sampleOutside(live, running)
 		} else if misses++; misses == 3 { // the performance monitor may not have read yet
 			r.swapper.logger.Warnf("pool: cannot read the VRAM in use on each card (no performance reading, rocm-smi or sysfs here), so memory other apps hold on the GPUs is not planned around")
 		}

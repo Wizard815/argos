@@ -408,6 +408,23 @@ def test_share_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
     assert "shareGuard" not in yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
 
 
+def test_busy_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
+    make_models(app, big=10)
+    client.put("/api/settings/integrations", json={"engine_url": ""})
+    out = tmp_path / "s.yaml"
+    monkeypatch.setenv("ARGOS_SCHEDULE_FILE", str(out))
+    client.put("/api/schedule", json={"enabled": True})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["busyGuard"] == {"enabled": True, "minBusyPercent": 50}, "on by default"
+    client.put("/api/schedule", json={"busy_guard_percent": 80})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["busyGuard"]["minBusyPercent"] == 80
+    assert client.put("/api/schedule", json={"busy_guard_percent": 101}).status_code == 400
+    client.put("/api/schedule", json={"busy_guard": False})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["busyGuard"]["enabled"] is False
+
+
 def test_saving_a_profile_tells_the_engine_now(app, client):
     """Not at its next poll: a running model restarts with the new command (or once it is idle)."""
     import time

@@ -8324,7 +8324,11 @@ function cardBars(cards, usage, real = {}) {
       h("div", { class: "head" }, h("b", {}, c.id === "pool" ? "Pool" : `GPU ${c.id}`),
         h("span", { title: `Argos's models (planned) · other apps · free for Argos, of ${num(c.cap_gib)} GiB the pool may use`
             + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
-          `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`)),
+          `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`),
+        c.busy_pct != null ? h("span", { class: `pill ${c.busy ? "warn" : ""}`,
+          title: c.busy ? `Other work keeps this card ${num(c.other_busy_pct, 0)}% busy while no Argos model on it is working. New models go to another GPU when one has room.`
+            : `Compute in use now, by Argos and anything else. Other work: ${num(c.other_busy_pct ?? 0, 0)}%.` },
+          c.busy ? `busy with other work ${num(c.other_busy_pct, 0)}%` : `${num(c.busy_pct, 0)}% busy`) : null),
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
         parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
@@ -8351,7 +8355,8 @@ function syncPlanForm() {
     protect_wait_s: p.protect_wait_s ?? 15, max_wait_s: p.max_wait_s ?? 60,
     placement: p.placement, idle_unload_min: p.idle_unload_min ?? 30,
     answer_first_min_tokens: p.answer_first_min_tokens ?? 4000, answer_first_max_wait_s: p.answer_first_max_wait_s ?? 300,
-    share_guard: !!p.share_guard, share_guard_slowdown: p.share_guard_slowdown ?? 50, share_guard_max_wait_s: p.share_guard_max_wait_s ?? 120 };
+    share_guard: !!p.share_guard, share_guard_slowdown: p.share_guard_slowdown ?? 50, share_guard_max_wait_s: p.share_guard_max_wait_s ?? 120,
+    busy_guard: p.busy_guard !== false, busy_guard_percent: p.busy_guard_percent ?? 50 };
   SC.sizes = { ...p.sizes };
   SC.persistent = new Set(p.persistent);
   SC.answerFirst = new Set(p.answer_first || []);
@@ -8846,6 +8851,11 @@ This profile cannot start until its --model path is fixed (open it in Builder).`
             c, "Share guard: hold a model's request while another model on the same GPU answers, if that model slows down a lot beside it"); })(),
         field("Share guard: slowdown from (%)", "share_guard_slowdown", { type: "number", step: "5", min: "1", max: "99" }, "a model answering this much slower beside another is protected"),
         field("Share guard: longest wait (s)", "share_guard_max_wait_s", { type: "number", step: "30", min: "1" }, "then the request goes anyway"),
+        (() => { const c = h("input", { type: "checkbox", checked: P.busy_guard });
+          c.addEventListener("change", () => { P.busy_guard = c.checked; touch(); });
+          return h("label", { class: "check wide", title: "Read live from rocm-smi, nvidia-smi or the card's sysfs, only while no Argos model on the card is working. A card can have little VRAM in use and still be 100% busy." },
+            c, "Busy guard: put a new model on a GPU another app keeps busy only when no other GPU has room"); })(),
+        field("Busy guard: busy from (%)", "busy_guard_percent", { type: "number", step: "5", min: "1", max: "100" }, "how busy other work keeps the card for about 20 s"),
         field("Answer first: prompts from (tokens)", "answer_first_min_tokens", { type: "number", step: "500", min: "1" }, "a shorter new prompt goes straight in"),
         field("Answer first: longest wait (s)", "answer_first_max_wait_s", { type: "number", step: "30", min: "1" }, "then it goes anyway"),
         field("Protect (seconds)", "protect_seconds", { type: "number", step: "30", min: "0" }, P.protect_waits ? "a model used this recently stays loaded" : "a model used this recently is evicted last"),
