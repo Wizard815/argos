@@ -208,10 +208,23 @@ func (m *Mesh) Preview(size int) []byte {
 	for i := range depth {
 		depth[i] = -math.MaxFloat32
 	}
-	scale := float32(size) * 0.8
+	// Fit what's drawn (not the unrotated box) into 85% of the picture.
+	lo, hi := [2]float32{math.MaxFloat32, math.MaxFloat32}, [2]float32{-math.MaxFloat32, -math.MaxFloat32}
+	for _, t := range m.Tris {
+		for _, i := range t {
+			lo[0], lo[1] = min(lo[0], view[i][0]), min(lo[1], view[i][1])
+			hi[0], hi[1] = max(hi[0], view[i][0]), max(hi[1], view[i][1])
+		}
+	}
+	span := max(hi[0]-lo[0], hi[1]-lo[1])
+	if span == 0 {
+		span = 1
+	}
+	scale := float32(size) * 0.85 / span
+	mx, my := (lo[0]+hi[0])/2, (lo[1]+hi[1])/2
 	light := norm([3]float32{0.4, 0.8, 0.6})
 	px := func(v [3]float32) (float32, float32) {
-		return float32(size)/2 + v[0]*scale, float32(size)/2 - v[1]*scale
+		return float32(size)/2 + (v[0]-mx)*scale, float32(size)/2 - (v[1]-my)*scale
 	}
 	for _, t := range m.Tris {
 		a, b, c := view[t[0]], view[t[1]], view[t[2]]
