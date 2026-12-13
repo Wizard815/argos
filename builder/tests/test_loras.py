@@ -93,6 +93,8 @@ def test_Loras_card_summary_skips_badges_and_headings():
             "## Usage\n\nmore")
     assert card_summary(card) == "This LoRA makes Llama 3.1 answer like a pirate on the high seas."
     assert card_summary("# only a title") == ""
+    assert card_summary("1. [Model Summary](#a)\n2. [Limitations](#b)\n\nSmolLM2 is a family of compact language models in three sizes.") \
+        == "SmolLM2 is a family of compact language models in three sizes.", "a table of contents is not a description"
     assert card_summary("word " * 300, limit=50).endswith("…")
 
 

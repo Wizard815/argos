@@ -119,7 +119,9 @@ function findLoras(forModel) {
               watchLoraDownload(d.download.id);
             } catch (err) { fail(err); e.target.disabled = false; }
           }, "sm primary"))))
-          : h("div", { class: "empty" }, "No .gguf files in that repo. llama-server loads LoRAs only as GGUF; a safetensors LoRA has to be converted with llama.cpp's convert_lora_to_gguf.py first."));
+          : r.has_safetensors ? h("div", { class: "row", style: "padding:6px 8px" }, h("span", { class: "hint", style: "flex:1;margin:0" }, "Only safetensors here. Argos can convert it to GGUF."),
+            btn("Convert to GGUF…", () => convertRepo(id), "sm primary", "refresh"))
+            : h("div", { class: "empty" }, "No .gguf or .safetensors files in that repo."));
     } catch (e) { fill(files, h("div", { class: "empty" }, e.message)); }
   };
   const search = async () => {

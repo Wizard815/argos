@@ -111,6 +111,8 @@ def _env_config() -> dict:
         "ENGINE_URL": env("ARGOS_ENGINE_URL", ""),
         "HF_ENDPOINT": env("HF_ENDPOINT", ""),
         "HF_TOKEN": env("HF_TOKEN", ""),
+        "CONVERT_URL": env("ARGOS_CONVERT_URL", ""),
+        "CONVERT_TOKEN": env("ARGOS_CONVERT_TOKEN", ""),
         "SSH_DIR": env("ARGOS_SSH_DIR", ""),
         "GPU_TOOLS_DIR": env("ARGOS_GPU_TOOLS_DIR", ""),
         "RUNNERS_DIR": env("ARGOS_RUNNERS_DIR", ""),
@@ -594,9 +596,9 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes, images as images_routes, addons as addons_routes, loras as loras_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes, images as images_routes, addons as addons_routes, loras as loras_routes, convert as convert_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp, images_routes.bp, addons_routes.bp, loras_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp, images_routes.bp, addons_routes.bp, loras_routes.bp, convert_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)
@@ -621,7 +623,7 @@ def create_app(config: dict | None = None) -> Flask:
         with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
             html = f.read()
         v = ui_version()
-        for asset in ("app.js", "images.js", "loras.js", "draw.js", "addons.js", "style.css", "theme.js"):
+        for asset in ("app.js", "images.js", "loras.js", "convert.js", "draw.js", "addons.js", "style.css", "theme.js"):
             html = html.replace(f'/static/{asset}"', f'/static/{asset}?v={v}"')
         resp = app.response_class(html, mimetype="text/html")
         resp.headers["Cache-Control"] = "no-cache"
