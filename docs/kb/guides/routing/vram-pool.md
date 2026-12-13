@@ -2,8 +2,8 @@
 title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
-tags: [routing, pool, vram, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
+tags: [routing, pool, vram, dip guard, parallel, tokens per second, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.dipGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
 updated: 2026-12-13
 ---
 
@@ -271,6 +271,48 @@ routing:
   Schedule -> Plan tab has the switch and the percent.
 - No reading on the box (no LACT, `rocm-smi`, `nvidia-smi` or sysfs): no card
   is ever marked busy, and placement is by VRAM alone, as before.
+
+### Several chats on one model: dipGuard
+
+VRAM says a model started with `--parallel 4` has room for four chats. It
+says nothing about speed: the four share the GPU's compute, so each answers
+slower than one alone. On some models a second chat costs each 10%; on others
+four chats each get a quarter of the speed. The dip guard compares speeds
+instead.
+
+```yaml
+routing:
+  router:
+    use: pool
+    settings:
+      pool:
+        dipGuard:
+          enabled: true        # default: on
+          maxDipPercent: 50    # each chat keeps at least half its speed alone
+          minChats: 1          # this many always run together
+          maxWaitSeconds: 60   # then a held chat goes anyway
+```
+
+- Each slot writes its own answer speed (`tg_3s`) to the log, so Argos sees
+  every chat's speed separately. The model's speed alone is learned the same
+  way the share guard learns it (one chat, nothing else busy on its cards).
+- It also learns, per model, how fast each chat answered with 2, 3, 4 chats at
+  once (only while nothing else on its cards was busy and no chat was reading
+  a prompt). `GET /api/pool` lists it per model as `crowds`; Schedule -> Live
+  shows it in "Chats at once".
+- A new chat for the model waits while the chats it has answer under
+  `100 - maxDipPercent` % of the speed alone now, or while it was seen with one
+  more chat at once to drop under that. It goes when a chat finishes and the
+  speeds are back, after `maxWaitSeconds`, or with Go next. Waiting chats go in
+  arrival order.
+- Lower `maxDipPercent` to keep each chat fast (fewer at once); raise it to
+  let more run together for more tokens in total. The Plan tab has the switch
+  and all three numbers.
+- It covers models with `--parallel 2` or more, not `oneAtATime` ones. Until
+  the speed alone is known nothing is held. Counted chats are the requests
+  Argos let in, so it holds the right number even before the log shows them.
+- It does not see GPU compute use: that is the busy guard, which only steers
+  where a new model loads.
 
 ## Model sizes
 

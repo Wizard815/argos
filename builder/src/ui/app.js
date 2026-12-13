@@ -8373,7 +8373,9 @@ function syncPlanForm() {
     placement: p.placement, idle_unload_min: p.idle_unload_min ?? 30,
     answer_first_min_tokens: p.answer_first_min_tokens ?? 4000, answer_first_max_wait_s: p.answer_first_max_wait_s ?? 300,
     share_guard: !!p.share_guard, share_guard_slowdown: p.share_guard_slowdown ?? 50, share_guard_max_wait_s: p.share_guard_max_wait_s ?? 120,
-    busy_guard: p.busy_guard !== false, busy_guard_percent: p.busy_guard_percent ?? 50 };
+    busy_guard: p.busy_guard !== false, busy_guard_percent: p.busy_guard_percent ?? 50,
+    dip_guard: p.dip_guard !== false, dip_guard_percent: p.dip_guard_percent ?? 50, dip_guard_min_chats: p.dip_guard_min_chats ?? 1,
+    dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60 };
   SC.sizes = { ...p.sizes };
   SC.persistent = new Set(p.persistent);
   SC.answerFirst = new Set(p.answer_first || []);
@@ -8585,6 +8587,20 @@ function sharingCard(models, plan) {
     `${m.solo_tps ? `${num(m.solo_tps * sd.ratio, 1)} t/s · ` : ""}${pct(sd.ratio)} (−${num((1 - sd.ratio) * 100, 0)}%)`, `${sd.samples}×`,
     sd.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a request for ${mname(sd.beside)} waits while ${mname(m.id)} answers` : "turn the share guard on in Plan to hold it" }, guard ? `holds ${mname(sd.beside)}` : "would hold") : DASH]))));
 }
+// How fast each chat of a model answers with several at once, as the logs showed it: what the dip guard acts on.
+function crowdCard(models, plan) {
+  const rows = models.flatMap((m) => (m.crowds || []).map((c) => ({ m, c })));
+  if (!rows.length) return null;
+  const guard = !plan || plan.dip_guard !== false, keep = 1 - ((plan && plan.dip_guard_percent) || 50) / 100;
+  const room = (m) => { const ok = (m.crowds || []).filter((c) => c.ratio >= keep).map((c) => c.chats); return ok.length ? Math.max(...ok) : 1; };
+  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Chats at once"), h("span", { class: "spacer" }),
+    h("span", { class: "hint" }, `each chat's answer speed with several at once, learned from the logs${guard ? ` · dip guard on, keeps ${num(keep * 100, 0)}%` : " · dip guard off (Plan)"}`)),
+  h("div", { class: "table-wrap" }, simpleTable(["Model", "Alone", "Chats", "Each chat", "All together", "Seen", ""], rows.map(({ m, c }) => [
+    h("span", { class: "strong" }, m.id), m.solo_tps ? `${num(m.solo_tps, 1)} t/s` : DASH, `${c.chats}`,
+    `${m.solo_tps ? `${num(m.solo_tps * c.ratio, 1)} t/s · ` : ""}${pct(c.ratio)} (−${num(Math.max(0, 1 - c.ratio) * 100, 0)}%)`,
+    m.solo_tps ? `${num(m.solo_tps * c.ratio * c.chats, 1)} t/s` : DASH, `${c.samples}×`,
+    c.ratio < keep ? h("span", { class: `pill ${guard ? "warn" : ""}`, title: guard ? `a new chat waits while ${mname(m.id)} has ${c.chats - 1}; it runs ${room(m)} at once` : "turn the dip guard on in Plan to hold it" }, guard ? `holds the ${c.chats}${c.chats === 2 ? "nd" : c.chats === 3 ? "rd" : "th"}` : "would hold") : DASH]))));
+}
 /** The CPU, once a model runs on it (CPU only, or fallen back from the GPUs): how busy it is, the RAM the models
  *  take beside everything else, and what each of them is doing. The readings are the whole machine's. */
 /** What the assistant's embedder is doing, for its row: embedding now (how many texts, and why), or its last batch. */
@@ -8769,7 +8785,7 @@ function renderLive() {
     guardCard(SC.guard),
     slotsCard(SC.slots || []),
     h("p", { class: "hint", style: "margin:-4px 0 12px" }, "Bars are the planned sizes the scheduler fits models by; “in use” is what the GPU reports. After a model loads once, Argos measures its real size and the plan uses that."),
-    swaps, queue, crashCard(P.models), prefillCard(P.models), sharingCard(P.models, SC.data && SC.data.plan),
+    swaps, queue, crashCard(P.models), prefillCard(P.models), sharingCard(P.models, SC.data && SC.data.plan), crowdCard(P.models, SC.data && SC.data.plan),
     requestsCard(L.requests, Object.fromEntries(P.models.filter((m) => m.in_flight).map((m) => [m.id, m.in_flight])),
       { running: L.running, gone: L.gone || [], slots: Object.fromEntries(P.models.filter((m) => (m.slots || []).length).map((m) => [m.id, m.slots])) }),
     activity,
@@ -8873,6 +8889,13 @@ This profile cannot start until its --model path is fixed (open it in Builder).`
           return h("label", { class: "check wide", title: "Read live from rocm-smi, nvidia-smi or the card's sysfs, only while no Argos model on the card is working. A card can have little VRAM in use and still be 100% busy." },
             c, "Busy guard: put a new model on a GPU another app keeps busy only when no other GPU has room"); })(),
         field("Busy guard: busy from (%)", "busy_guard_percent", { type: "number", step: "5", min: "1", max: "100" }, "how busy other work keeps the card for about 20 s"),
+        (() => { const c = h("input", { type: "checkbox", checked: P.dip_guard });
+          c.addEventListener("change", () => { P.dip_guard = c.checked; touch(); });
+          return h("label", { class: "check wide", title: "For models with --parallel 2 or more. Each chat's answer speed comes from the log (per slot), compared with the model's speed alone; Live → Chats at once shows what it learned." },
+            c, "Dip guard: hold a new chat for a model while its chats answer too much slower than one alone (or would with one more)"); })(),
+        field("Dip guard: slowest allowed (% slower)", "dip_guard_percent", { type: "number", step: "5", min: "1", max: "99" }, "lower keeps each chat fast, higher lets more run at once"),
+        field("Dip guard: always let in (chats)", "dip_guard_min_chats", { type: "number", step: "1", min: "1" }, "this many run together however slow"),
+        field("Dip guard: longest wait (s)", "dip_guard_max_wait_s", { type: "number", step: "10", min: "1" }, "then the chat goes anyway"),
         field("Answer first: prompts from (tokens)", "answer_first_min_tokens", { type: "number", step: "500", min: "1" }, "a shorter new prompt goes straight in"),
         field("Answer first: longest wait (s)", "answer_first_max_wait_s", { type: "number", step: "30", min: "1" }, "then it goes anyway"),
         field("Protect (seconds)", "protect_seconds", { type: "number", step: "30", min: "0" }, P.protect_waits ? "a model used this recently stays loaded" : "a model used this recently is evicted last"),

@@ -425,6 +425,23 @@ def test_busy_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
     assert pool["busyGuard"]["enabled"] is False
 
 
+def test_dip_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
+    make_models(app, big=10)
+    client.put("/api/settings/integrations", json={"engine_url": ""})
+    out = tmp_path / "s.yaml"
+    monkeypatch.setenv("ARGOS_SCHEDULE_FILE", str(out))
+    client.put("/api/schedule", json={"enabled": True})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"] == {"enabled": True, "maxDipPercent": 50, "minChats": 1, "maxWaitSeconds": 60}, "on by default"
+    client.put("/api/schedule", json={"dip_guard_percent": 30, "dip_guard_min_chats": 2, "dip_guard_max_wait_s": 20})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"] == {"enabled": True, "maxDipPercent": 30, "minChats": 2, "maxWaitSeconds": 20}
+    assert client.put("/api/schedule", json={"dip_guard_percent": 100}).status_code == 400
+    client.put("/api/schedule", json={"dip_guard": False})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"]["enabled"] is False
+
+
 def test_saving_a_profile_tells_the_engine_now(app, client):
     """Not at its next poll: a running model restarts with the new command (or once it is idle)."""
     import time

@@ -101,6 +101,7 @@ func newTestServerWithConfig(cfg config.Config, local router.LocalRouter) *Serve
 		inflight:    newInflightTracker(),
 		guard:       newLoopGuard(),
 		answerFirst: newAnswerFirst(),
+		dip:         newDipGuard(),
 		metrics:     newMetricsMonitor(proxylog, 0, 0, st),
 		store:       st,
 		local:       local,

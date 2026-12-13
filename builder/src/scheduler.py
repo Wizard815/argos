@@ -52,6 +52,13 @@ DEFAULT_PLAN: dict[str, Any] = {
     # model, even when it has VRAM free; busy_guard_percent is how busy (lowest reading over ~20 s) counts
     "busy_guard": True,
     "busy_guard_percent": 50,
+    # dip guard: a new chat for a model that answers several at once (--parallel 2+) waits while each chat answers
+    # more than dip_guard_percent % slower than the model alone, or was seen to with one more chat; the first
+    # dip_guard_min_chats never wait, and none waits past dip_guard_max_wait_s
+    "dip_guard": True,
+    "dip_guard_percent": 50,
+    "dip_guard_min_chats": 1,
+    "dip_guard_max_wait_s": 60,
     "answer_first": [],
     "answer_first_min_tokens": 4000,
     "answer_first_max_wait_s": 300,
@@ -165,7 +172,7 @@ def clean_plan(values: dict) -> dict:
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "share_guard", "protect_waits", "busy_guard"):
+        if key in ("enabled", "share_guard", "protect_waits", "busy_guard", "dip_guard"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -183,12 +190,17 @@ def clean_plan(values: dict) -> dict:
             out[key] = v
         elif key in ("persistent", "answer_first", "one_at_a_time"):
             out[key] = _ids(v, key)
-        elif key in ("answer_first_min_tokens", "answer_first_max_wait_s", "share_guard_max_wait_s"):
+        elif key in ("answer_first_min_tokens", "answer_first_max_wait_s", "share_guard_max_wait_s",
+                     "dip_guard_min_chats", "dip_guard_max_wait_s"):
             out[key] = int(_num(v, key, 1))
         elif key == "share_guard_slowdown":
             out[key] = int(_num(v, key, 1))
             if out[key] > 99:
                 raise PlanError("share_guard_slowdown must be at most 99 (%)")
+        elif key == "dip_guard_percent":
+            out[key] = int(_num(v, key, 1))
+            if out[key] > 99:
+                raise PlanError("dip_guard_percent must be at most 99 (%)")
         elif key == "busy_guard_percent":
             out[key] = int(_num(v, key, 1))
             if out[key] > 100:
@@ -388,6 +400,10 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
                               "maxWaitSeconds": plan.get("share_guard_max_wait_s") or 120}
     pool["busyGuard"] = {"enabled": bool(plan.get("busy_guard", True)),
                          "minBusyPercent": int(plan.get("busy_guard_percent") or 50)}
+    pool["dipGuard"] = {"enabled": bool(plan.get("dip_guard", True)),
+                        "maxDipPercent": int(plan.get("dip_guard_percent") or 50),
+                        "minChats": int(plan.get("dip_guard_min_chats") or 1),
+                        "maxWaitSeconds": int(plan.get("dip_guard_max_wait_s") or 60)}
     cpu = [m for m in dict.fromkeys(cpu_fallback or []) if m and keep(m)]
     if cpu:
         pool["cpuFallback"] = cpu

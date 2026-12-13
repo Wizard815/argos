@@ -65,6 +65,8 @@ type Server struct {
 	affinity *affinityState
 	// gate is the waiting room in front of each model (one at a time, answer first)
 	gate *slotGate
+	// dip holds a new chat while a model's chats answer too slowly (dip guard)
+	dip *dipGuardState
 
 	// updatePending: models whose new settings wait for them to go idle (a
 	// reload put off), since when
@@ -329,6 +331,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		inflight:      newInflightTracker(),
 		guard:         newLoopGuard(),
 		answerFirst:   newAnswerFirst(),
+		dip:           newDipGuard(),
 		affinity:      newAffinity(),
 		metrics:       newMetricsMonitor(proxylog, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
 		store:         st,

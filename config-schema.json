@@ -1016,6 +1016,37 @@
                                             },
                                             "additionalProperties": false
                                         },
+                                        "dipGuard": {
+                                            "type": "object",
+                                            "description": "Hold a new chat for a model that answers several at once (--parallel 2 or more) while each chat's answer speed is, or was seen to drop, too far under its speed alone.",
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean",
+                                                    "default": true,
+                                                    "description": "Turn the dip guard on or off. On by default."
+                                                },
+                                                "maxDipPercent": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 99,
+                                                    "default": 50,
+                                                    "description": "Each chat may answer at most this much slower than the model alone; a new chat that would take it further waits. 0 uses the default of 50."
+                                                },
+                                                "minChats": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "default": 1,
+                                                    "description": "This many chats always run together, however slow. 0 uses the default of 1."
+                                                },
+                                                "maxWaitSeconds": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "default": 60,
+                                                    "description": "How long a held chat waits at most before it goes anyway. 0 uses the default of 60."
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        },
                                         "shareGuard": {
                                             "type": "object",
                                             "description": "Hold a model's new request while another model on the same GPU is answering, when that model was seen (from its log) to slow down a lot beside it.",

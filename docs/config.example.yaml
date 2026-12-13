@@ -889,6 +889,19 @@ routing:
         #   enabled: true
         #   minBusyPercent: 50
 
+        # dipGuard: a model started with --parallel 2 or more answers several
+        # chats at once, and each gets slower. Argos reads each chat's speed
+        # from the log (tg_3s per slot) and learns how fast each chat answers
+        # with 2, 3, 4 at once. A new chat waits while the chats answer more
+        # than maxDipPercent slower than the model alone, or would with one
+        # more. minChats always run together; maxWaitSeconds sends it anyway.
+        # - optional, default: on
+        # dipGuard:
+        #   enabled: true
+        #   maxDipPercent: 50
+        #   minChats: 1
+        #   maxWaitSeconds: 60
+
         # oneAtATime: models that get one request at a time; the rest wait
         # in Argos, in order. Two chats on one model each run at the speed
         # one has alone, one after the other; with -np 2 each conversation

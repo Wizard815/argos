@@ -409,6 +409,13 @@ type PoolConfig struct {
 	// memory in use and 100% compute busy.
 	BusyGuard BusyGuardConfig `yaml:"busyGuard"`
 
+	// DipGuard holds a new chat for a model that already answers other chats
+	// at once (--parallel 2 or more) when each chat's answer speed has dropped,
+	// or was seen to drop, too far below its speed alone. VRAM says a model
+	// can take more chats; only the speed of the ones it has says whether it
+	// should.
+	DipGuard DipGuardConfig `yaml:"dipGuard"`
+
 	// CPUFallback lists models that run on the CPU when they do not fit on
 	// the GPUs beside what is loaded, instead of unloading it: small helpers
 	// such as the assistant's chat and embedding models. They are started
@@ -474,6 +481,55 @@ type BusyGuardConfig struct {
 func (b BusyGuardConfig) On() bool { return b.Enabled == nil || *b.Enabled }
 
 const BusyGuardDefaultMinBusyPercent = 50
+
+// DipGuardConfig is the pool's dip guard.
+type DipGuardConfig struct {
+	// Enabled: nil means on.
+	Enabled *bool `yaml:"enabled"`
+	// MaxDipPercent: each chat may answer at most this much slower than the
+	// model alone; a new chat that would take it further waits. Default 50.
+	MaxDipPercent int `yaml:"maxDipPercent"`
+	// MinChats always run together, however slow: the guard only holds a
+	// chat once this many are answering already. Default 1.
+	MinChats int `yaml:"minChats"`
+	// MaxWaitSeconds is how long a chat waits at most before it goes anyway.
+	// Default 60.
+	MaxWaitSeconds int `yaml:"maxWaitSeconds"`
+}
+
+// On reports whether the dip guard is on (the default).
+func (d DipGuardConfig) On() bool { return d.Enabled == nil || *d.Enabled }
+
+// Keep is the share of its speed alone each chat must keep (0.5 for 50%).
+func (d DipGuardConfig) Keep() float64 {
+	dip := d.MaxDipPercent
+	if dip <= 0 || dip > 99 {
+		dip = DipGuardDefaultMaxDipPercent
+	}
+	return 1 - float64(dip)/100
+}
+
+// Min is MinChats with its default.
+func (d DipGuardConfig) Min() int {
+	if d.MinChats > 0 {
+		return d.MinChats
+	}
+	return DipGuardDefaultMinChats
+}
+
+// Wait is MaxWaitSeconds with its default.
+func (d DipGuardConfig) Wait() time.Duration {
+	if d.MaxWaitSeconds > 0 {
+		return time.Duration(d.MaxWaitSeconds) * time.Second
+	}
+	return DipGuardDefaultMaxWaitSeconds * time.Second
+}
+
+const (
+	DipGuardDefaultMaxDipPercent  = 50
+	DipGuardDefaultMinChats       = 1
+	DipGuardDefaultMaxWaitSeconds = 60
+)
 
 const (
 	ShareGuardDefaultMaxSlowdownPercent = 50
