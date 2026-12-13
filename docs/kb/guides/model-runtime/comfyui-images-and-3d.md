@@ -142,6 +142,17 @@ is under **More options**.
 The page calls `/api/images/*`, which runs the request through Argos's own
 `/v1` routes with your key, so it shows in Activity like any app.
 
+## stable-diffusion.cpp models on the Images page
+
+A model whose `cmd` runs `sd-server` (local or over SSH, as Engines ->
+Others -> stable-diffusion.cpp writes it) shows up as a picture kind next to
+the ComfyUI ones, named by its `name`. Steps and CFG start at the `--steps`
+and `--cfg-scale` in its cmd and can be changed under **More options**.
+sd-server only reads prompt, n and size as fields, so Argos sends negative
+prompt, seed, steps and CFG in the prompt's `<sd_cpp_extra_args>` block. It
+makes pictures from words only; use a ComfyUI kind to start from a picture.
+Saved pictures count as AI in the gallery, like ComfyUI's.
+
 ## Your own workflows
 
 1. Build it in ComfyUI (`http://<unraid-ip>:8188`) and use **Export (API)**.

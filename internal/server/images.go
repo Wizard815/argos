@@ -58,6 +58,89 @@ type imageWorkflow struct {
 	Choices     map[string][]string `json:"choices,omitempty"`
 	NeedsImage  bool                `json:"needs_image"`
 	UsesPrompt  bool                `json:"uses_prompt"`
+	// Engine is "comfyui" for an argos-comfy workflow or "sdcpp" for a
+	// stable-diffusion.cpp model (sd-server), which takes no workflow.
+	Engine string `json:"engine"`
+}
+
+// sdcppWorkflows lists every model whose cmd runs sd-server (locally or over
+// ssh) as a picture kind. sd-server's /v1/images/generations reads prompt, n
+// and size; Argos passes negative prompt, seed, steps and cfg in the prompt's
+// <sd_cpp_extra_args> block, the way sd-server documents it.
+func (s *Server) sdcppWorkflows() []imageWorkflow {
+	ids := make([]string, 0, len(s.cfg.Models))
+	for id := range s.cfg.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []imageWorkflow
+	for _, id := range ids {
+		mc := s.cfg.Models[id]
+		if !strings.Contains(mc.Cmd, "sd-server") || mc.Unlisted {
+			continue
+		}
+		fields := strings.Fields(mc.Cmd)
+		defaults := map[string]any{"negative": ""}
+		if v, err := strconv.Atoi(cmdFlag(fields, "steps")); err == nil {
+			defaults["steps"] = v
+		} else {
+			defaults["steps"] = 20
+		}
+		if v, err := strconv.ParseFloat(cmdFlag(fields, "cfg-scale"), 64); err == nil {
+			defaults["cfg"] = v
+		} else {
+			defaults["cfg"] = 7.0
+		}
+		label := mc.Name
+		if label == "" {
+			label = id
+		}
+		out = append(out, imageWorkflow{ID: id, ArgosModel: id, Kind: comfy.KindImage, Label: label, Engine: "sdcpp",
+			Description: label + " on stable-diffusion.cpp (sd-server). Steps and CFG start at the model's own --steps and --cfg-scale.",
+			Defaults:    defaults, Vars: []string{"prompt", "negative", "seed", "width", "height", "steps", "cfg"}, UsesPrompt: true})
+	}
+	return out
+}
+
+// sdcppPrompt appends the settings sd-server can't take as fields.
+func sdcppPrompt(req *imageGenRequest) string {
+	extra := map[string]any{}
+	if req.NegativePrompt != "" {
+		extra["negative_prompt"] = req.NegativePrompt
+	}
+	if req.Seed != nil {
+		extra["seed"] = *req.Seed
+	}
+	sample := map[string]any{}
+	if v, ok := numVar(req.Vars["steps"]); ok && v > 0 {
+		sample["sample_steps"] = int(v)
+	}
+	if v, ok := numVar(req.Vars["cfg"]); ok && v > 0 {
+		sample["guidance"] = map[string]any{"txt_cfg": v}
+	}
+	if len(sample) > 0 {
+		extra["sample_params"] = sample
+	}
+	// A prompt can't smuggle its own block in: only Argos writes one.
+	prompt := strings.NewReplacer("<sd_cpp_extra_args>", "", "</sd_cpp_extra_args>", "").Replace(req.Prompt)
+	if len(extra) == 0 {
+		return prompt
+	}
+	b, _ := json.Marshal(extra)
+	return prompt + " <sd_cpp_extra_args>" + string(b) + "</sd_cpp_extra_args>"
+}
+
+func numVar(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil
+	}
+	return 0, false
 }
 
 type comfyModel struct {
@@ -198,7 +281,7 @@ func (s *Server) imageWorkflowsStatus(ctx context.Context) ([]imageWorkflow, []s
 			if label == "" {
 				label = n
 			}
-			w := imageWorkflow{ID: n, ArgosModel: cm.model, Kind: t.Kind, Label: label, Description: t.Description,
+			w := imageWorkflow{ID: n, ArgosModel: cm.model, Kind: t.Kind, Label: label, Description: t.Description, Engine: "comfyui",
 				Defaults: t.Defaults, Vars: t.Vars(), NeedsImage: t.Uses("image"), UsesPrompt: t.Uses("prompt")}
 			if info != nil {
 				w.Choices = t.Choices(info)
@@ -206,6 +289,7 @@ func (s *Server) imageWorkflowsStatus(ctx context.Context) ([]imageWorkflow, []s
 			list = append(list, w)
 		}
 	}
+	list = append(list, s.sdcppWorkflows()...)
 	return list, problems, links
 }
 
@@ -398,6 +482,17 @@ func buildImageCall(wf *imageWorkflow, req *imageGenRequest, input []byte) (stri
 	}
 	if n > comfy.MaxN {
 		return "", nil, "", fmt.Errorf("at most %d at once", comfy.MaxN)
+	}
+	if wf.Engine == "sdcpp" {
+		if input != nil {
+			return "", nil, "", fmt.Errorf("%s makes pictures from words only here; use a ComfyUI kind for a picture", wf.Label)
+		}
+		body := map[string]any{"model": wf.ID, "prompt": sdcppPrompt(req), "n": n, "response_format": "b64_json"}
+		if req.Size != "" {
+			body["size"] = req.Size
+		}
+		b, _ := json.Marshal(body)
+		return "/v1/images/generations", bytes.NewReader(b), "application/json", nil
 	}
 	if wf.Kind == comfy.KindImage && input != nil {
 		var buf bytes.Buffer
