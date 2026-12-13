@@ -1,0 +1,168 @@
+{
+  "kind": "image",
+  "label": "Pixel art from a photo",
+  "description": "Photo of a person (or anything) -> pixel art of it: SDXL img2img with the pixel-art-xl LoRA, then snapped to a pixel grid. Send the photo to /v1/images/edits; prompt describes them (\"a woman with red hair, smiling\"). vars.strength 0.4 keeps more of the photo, 0.8 more of the style.",
+  "defaults": {
+    "checkpoint": "sd_xl_base_1.0.safetensors",
+    "steps": 25,
+    "cfg": 6.5,
+    "sampler": "dpmpp_2m",
+    "scheduler": "karras",
+    "negative": "3d render, realistic, photo, blurry, smooth shading, gradient, antialiasing, watermark, text",
+    "style": "clean pixel art, limited palette, sharp pixels, flat colors",
+    "lora": "pixel-art-xl.safetensors",
+    "lora_strength": 1.0,
+    "downscale": 0.125,
+    "upscale": 8,
+    "strength": 0.6
+  },
+  "output_node": "9",
+  "workflow": {
+    "4": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "{{checkpoint}}"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "pixel art, {{prompt}}, {{style}}",
+        "clip": [
+          "10",
+          1
+        ]
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{negative}}",
+        "clip": [
+          "10",
+          1
+        ]
+      }
+    },
+    "3": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "10",
+          0
+        ],
+        "seed": "{{seed}}",
+        "steps": "{{steps}}",
+        "cfg": "{{cfg}}",
+        "sampler_name": "{{sampler}}",
+        "scheduler": "{{scheduler}}",
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "latent_image": [
+          "13",
+          0
+        ],
+        "denoise": "{{strength}}"
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "3",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    },
+    "10": {
+      "class_type": "LoraLoader",
+      "inputs": {
+        "model": [
+          "4",
+          0
+        ],
+        "clip": [
+          "4",
+          1
+        ],
+        "lora_name": "{{lora}}",
+        "strength_model": "{{lora_strength}}",
+        "strength_clip": "{{lora_strength}}"
+      }
+    },
+    "11": {
+      "class_type": "ImageScaleBy",
+      "inputs": {
+        "image": [
+          "8",
+          0
+        ],
+        "upscale_method": "nearest-exact",
+        "scale_by": "{{downscale}}"
+      }
+    },
+    "12": {
+      "class_type": "ImageScaleBy",
+      "inputs": {
+        "image": [
+          "11",
+          0
+        ],
+        "upscale_method": "nearest-exact",
+        "scale_by": "{{upscale}}"
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "12",
+          0
+        ],
+        "filename_prefix": "argos/pixel-photo"
+      }
+    },
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{image}}"
+      }
+    },
+    "2": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "1",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": "{{width}}",
+        "height": "{{height}}",
+        "crop": "center"
+      }
+    },
+    "13": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "2",
+          0
+        ],
+        "vae": [
+          "4",
+          2
+        ]
+      }
+    }
+  }
+}

@@ -301,7 +301,7 @@ class Memory:
     # Records that, once written, stay as they are: worth embedding as they come in. The others (speeds, configs,
     # loads still open, settings' counts, the model list) change with every request, so embedding them in the
     # background re-embeds the same records again and again; they are embedded when a search needs them.
-    STABLE_SOURCES = ("event", "note", "preset", "benchmark", "checklist", "odysseus-brain")
+    STABLE_SOURCES = ("event", "note", "preset", "benchmark", "checklist", "autotune", "autotune-run", "odysseus-brain", "image")
 
     def sync(self, budget: int = 64, embed: bool = True, stable_only: bool = False, fresh: bool = True) -> dict:
         """Add new and changed records, drop ones that are gone, and embed up to ``budget`` texts.

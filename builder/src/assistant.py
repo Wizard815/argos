@@ -58,7 +58,7 @@ ACTION unload <model id>
 ACTION keep <model id> on
 Use only model ids that appear in LIVE DATA, INVENTORY or the model lines above -- never invent one, and never claim an action is already done: the user confirms each one in the UI.
 WHERE THINGS LIVE in this app (say these, do not invent screens):
-Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request, and has more tabs: llama-bench, Checklists grades answer quality item by item (YAML checklists or Inspect AI tasks, with "Ask the assistant" on a failed run), Auto-tune takes a model and what the user wants from it, launches it many ways (cache type, context, batch sizes, one GPU or two, MTP), tests each, kills runs that crash or loop, and saves the best as named profiles; Benchmarks holds measured speeds per model and setup; Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs is each model's server log; Usage is the long-term history: GPU readings, request speeds and everything Argos did (events); Callers is every machine and app that asked for a model, with the serving switches; Flags is the user's notes on flags and environment variables; Odysseus links Odysseus' presets and Brain; Settings holds telemetry, the assistant and its memory.
+Builder tunes a llama-server command and saves it as a profile; Profiles lists the saved ones and can apply or diff them; Playground launches a model, runs a speed test and shows speed per request, and has more tabs: llama-bench, Checklists grades answer quality item by item (YAML checklists or Inspect AI tasks, with "Ask the assistant" on a failed run), Auto-tune takes a model and what the user wants from it, launches it many ways (cache type, context, batch sizes, one GPU or two, split mode, MTP, n-gram drafting, MoE experts on the CPU, env vars and flags the user listed), tests each, kills runs that crash or loop, and saves the best as named profiles; every finished tune and each of its runs is in your memory (auto-tune records: what each change scored against the default, what was killed and why), so use them for questions about what works best for a model; Benchmarks holds measured speeds per model and setup; Schedule decides how models share the GPUs; Inventory is every model and setting ever seen; Models is your files and downloads; Servers has two tabs: Remote is other machines Argos launches llama.cpp on over SSH, Local is runners installed inside Argos (whisper for speech to text, Kokoro for text to speech, custom servers cloned from git, and the ffmpeg add-on that converts uploaded audio); a model's type picks its runner automatically; Logs is each model's server log; Usage is the long-term history: GPU readings, request speeds and everything Argos did (events); Callers is every machine and app that asked for a model, with the serving switches; Flags is the user's notes on flags and environment variables; Odysseus links Odysseus' presets and Brain; Settings holds telemetry, the assistant and its memory.
 If the user asks how to do something, name the view to open and the setting to change. A saved profile is the way to keep a launch command: build it in Builder, name it, then it appears in Profiles.
 If LIVE DATA does not cover the question, say so in one line instead of guessing.
 Know llama-server flags (-ngl, -c, --flash-attn, --cache-type-k/v, -lm, --split-mode, --n-cpu-moe, --spec-type) and suggest concrete changes.
@@ -320,7 +320,9 @@ class Assistant:
             lines.append("BUILDER (open in the Builder view right now): " + _builder_line(self._builder))
             lines += self._builder_fit_lines(str(self._builder.get("command") or ""))
             lines += builder_checks(str(self._builder.get("command") or ""))
-        lines += self._flags_page_lines(question)
+        image_question = bool(self.IMAGES_RE.search(question or "")) and not re.search(r"\b(flag|flags|llama|gguf|ctx|kv)\b", question or "", re.I)
+        if not image_question:  # the comfyui model's own flags (--workflows, --listen) only confuse an image answer
+            lines += self._flags_page_lines(question)
         latest = self.store.gpu_latest()
         if latest and now - latest[0]["ts"] < 600:
             lines.append("GPU now: " + " | ".join(
@@ -393,6 +395,7 @@ class Assistant:
             lines += self.inventory.digest_lines(now)
         # the bigger model searches the memory by meaning too (the embedding model); the small one gets the few
         # records the words and the link graph find, which needs no model: a note, a past crash, a decision
+        lines += self._images_lines(question)
         lines += self.related(question) if memory else self.related(question, vectors=False, k=4)
         lines += self._model_focus(question, now)
         if len(lines) > 1 and lines[1].startswith("TOOL RESULTS"):
@@ -516,7 +519,49 @@ class Assistant:
                 ids |= {m["model_id"] for m in self.inventory.models_summary() if m.get("model_id")}
             except Exception:  # noqa: BLE001
                 pass
-        return ids
+        return ids - self._image_workflow_ids()
+
+    def _image_workflow_ids(self) -> set[str]:
+        """The Images page's workflows (img-pixel, mesh-dnd...): served like models, but nothing to load, unload or
+        tune, so no button may name them. Read from the gallery's memory records."""
+        try:
+            rows = self.store._q("SELECT text FROM memory_records WHERE source = ?", ("image",))
+        except Exception:  # noqa: BLE001
+            return set()
+        return {m.group(1) for r in rows for m in [re.search(r" made with (\S+?),", r["text"])] if m}
+
+    IMAGES_RE = re.compile(r"\b(image|images|picture|pictures|pic|pics|gallery|draw|drawing|art|pixel|mini|minis|miniature|"
+                           r"3d|mesh|prompt|prompts|rated|stars?|comfy\w*)\b", re.I)
+
+    def _images_lines(self, question: str) -> list[str]:
+        """For a question about the Images page: the gallery as the memory holds it, best and worst rated with
+        their notes, so "what do I like" is answered from Wizard's own stars, not guessed."""
+        if not question or not self.IMAGES_RE.search(question):
+            return []
+        try:
+            rows = self.store._q("SELECT text FROM memory_records WHERE source = ? ORDER BY ts DESC", ("image",))
+        except Exception:  # noqa: BLE001 - no memory table yet
+            return []
+        if not rows:
+            return ["IMAGES: nothing in the gallery yet (Images page)."]
+        def stars(t: str) -> int:
+            m = re.search(r", (\d) stars?", t)
+            return int(m.group(1)) if m else 0
+        texts = [r["text"] for r in rows]
+        rated = [t for t in texts if stars(t)]
+        best = sorted(rated, key=lambda t: -stars(t))[:4]
+        worst = [t for t in sorted(rated, key=stars) if stars(t) <= 2][:3]
+        out = [f"IMAGES (the Images page gallery): {len(texts)} results, {len(rated)} rated. Stars and notes are the user's own taste."]
+        out += [f"Rated best: {t[:300]}" for t in best]
+        out += [f"Rated worst: {t[:300]}" for t in worst]
+        out.append("Images page add-ons (toggles added to the prompt): Style (Oil painting, Watercolor, Ink drawing, Anime, Comic book, "
+                   "Low poly, Clay / mini, Photo, Pixel art), Art reference (Fantasy book art, Old woodcut, Concept art, Storybook, "
+                   "Retro game, Dark fantasy), Point of view (Front, Three-quarter, Side, Back, Top-down, Isometric, Close-up, Low angle), "
+                   "Lighting (Soft, Dramatic, Torchlight, Moonlight, Studio), Mood (Heroic, Grim, Cute, Mysterious).")
+        out.append("To change a picture the user opens it on the Images page and uses Fix my prompt or Use my note; "
+                   "you cannot make or show pictures yourself. Answer image questions with no ACTION lines: the "
+                   "image workflows (img-*, mesh-*) are not models to load, unload or tune.")
+        return out
 
     def _actions(self, answer: str) -> tuple[str, list[dict]]:
         """Split ACTION lines out of an answer: (text without them, the actions).
@@ -533,7 +578,7 @@ class Assistant:
             tune = ACTION_TUNE_RE.match(line.strip())
             if tune:
                 mid = self._library_id(tune.group(1))
-                if mid:
+                if mid and mid not in self._image_workflow_ids():
                     actions.append({"verb": "tune", "model": mid, "value": re.sub(r"\s+", " ", tune.group(2) or "").strip()[:300]})
                 else:
                     logger.warning("assistant proposed a tune of an unknown model: %r", tune.group(1))
@@ -556,6 +601,9 @@ class Assistant:
                             continue  # a flag restated with the value it has: not a change, not a button
                     actions.append({"verb": verb, "flag": name, "value": value, "kind": "env" if is_env else "flag", "model": ""})
                     continue
+                if re.match(r"\s*ACTION\s", line):
+                    logger.warning("assistant proposed an action it has no button for: %r", line.strip()[:120])
+                    continue  # an invented action ("ACTION show image ...") is not shown as text either
                 kept.append(line)
                 continue
             verb, model, on = m.group(1).lower(), m.group(2), m.group(3)

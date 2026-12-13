@@ -442,6 +442,7 @@ const onShow = {
     else if (pane === "gateway") loadGateway();
     else if (pane === "mcp") loadMcp();
     else if (pane === "providers") loadProviders();
+    else if (pane === "addons") loadAddons();
   }),
   playground: () => {
     if (!S.library) loadLibrary().then(fillProfileSelect); else fillProfileSelect();
@@ -458,6 +459,10 @@ const onShow = {
 // Pages are only shown and hidden (nothing reloads), so the Builder's unsaved command is still there when you
 // come back to it. `replace` is for the first page after a load, which must not add an entry of its own.
 function show(view, { replace = false } = {}) {
+  // #images?pic=<id>&kind=<workflow>: a view can be opened with arguments (another app's link); they are read once
+  const q = view.indexOf("?");
+  S.viewArgs = new URLSearchParams(q >= 0 ? view.slice(q + 1) : "");
+  if (q >= 0) { view = view.slice(0, q); replace = true; }
   if (view === "catalog") view = "models";
   if (!VIEWS[view]) view = "builder";
   S.view = view;
@@ -769,7 +774,8 @@ const SETTINGS = [
   { name: "load-mode", label: "Load mode", flag: "-lm", ph: "dio", combo: () => seenOpts("load_mode", ["", "dio", "mmap"]) },
   { name: "split-mode", label: "Split mode", flag: "-sm", combo: () => seenOpts("split_mode", ["", "none", "layer", "row", "tensor"]) },
   { name: "flash-attn", label: "Flash attention", flag: "-fa", seg: [["", "default"], ["on", "on"], ["off", "off"], ["auto", "auto"]] },
-  { name: "mmap", label: "Memory map", flag: "--[no-]mmap", seg: [["", "default"], ["mmap", "on"], ["no-mmap", "off"]] },
+  { name: "mmap", label: "Memory map", flag: "--[no-]mmap", seg: [["", "default"], ["mmap", "on"], ["no-mmap", "off"]],
+    info: "On (the default) reads the weights from disk as they are used and keeps them in the page cache, which the OS can drop and read again. Off reads the whole file into the server's own RAM. To run a small embedder or reranker from NVMe with little RAM, use System RAM -> Run from disk." },
   { name: "fit", label: "Auto-fit", flag: "--fit", seg: [["", "default"], ["on", "on"], ["off", "off"]] },
 ];
 // their own card under Settings: the sliders and help would crowd the main fields
@@ -1447,7 +1453,7 @@ function renderBuilder() {
 
 // ── Builder: system RAM (MoE offload, MoE expert cache, prompt cache, mlock) ──
 // The same share-of-MoE-layers slider as Profiles -> MoE offload, but written into this command as --n-cpu-moe.
-const BM = { cmd: null, timer: 0, data: null, prevMode: null };
+const BM = { cmd: null, timer: 0, data: null, prevMode: null, prevDisk: null };
 const MOE_CACHE_MAX_MIB = 16384;
 function scheduleMemory() {
   if (!B.cmd || B.cmd === BM.cmd) return;
@@ -1480,12 +1486,50 @@ function setMlock(on) {
     edit({ "load-mode": back || null, mlock: null });
   }
 }
+// Run from disk (low RAM): memory map on, nothing locked, no prompt cache. The weights then live only in the page
+// cache and are read again from disk (NVMe) whenever the OS needs the RAM. Off puts back what was there before.
+function setFromDisk(on) {
+  const mode = String(argValue("load-mode") ?? "");
+  if (on) {
+    BM.prevDisk = { "load-mode": argValue("load-mode") ?? null, "no-mmap": argValue("no-mmap") != null ? true : null,
+      mlock: argValue("mlock") != null ? true : null, "cache-ram": argValue("cache-ram") ?? null };
+    // keep a mapped read mode; dio, none and mlock read into buffers, so they go back to the default map
+    const keep = ["", "auto", "mmap"].includes(mode) ? (mode || null) : (mode === "mmap+mlock" ? "mmap" : null);
+    edit({ "load-mode": keep, "no-mmap": null, mmap: null, mlock: null, "cache-ram": "0" });
+  } else {
+    const back = BM.prevDisk || {};
+    BM.prevDisk = null;
+    edit({ "cache-ram": back["cache-ram"] && back["cache-ram"] !== "0" ? back["cache-ram"] : null,
+      ...(back["load-mode"] != null ? { "load-mode": back["load-mode"] } : {}),
+      ...(back["no-mmap"] ? { "no-mmap": true } : {}), ...(back.mlock ? { mlock: true } : {}) });
+  }
+}
 function renderMemory() {
   const D = BM.data, el = $("#bMem");
   if (!el || !D) return;
   if (D.error) { fill(el, h("p", { class: "hint" }, D.error)); return; }
   const ram = D.ram || {}, total = ram.total || 0, free = ram.available || 0, used = Math.max(0, total - free);
   const rows = [];
+
+  // Run from disk (low RAM): for small embedders and rerankers on NVMe, batch jobs
+  const diskBox = h("input", { type: "checkbox", checked: !!D.from_disk, "aria-label": "Run from disk (low RAM)" });
+  diskBox.addEventListener("change", () => setFromDisk(diskBox.checked));
+  rows.push(h("div", { class: "field", style: "gap:4px" },
+    h("span", {}, "Run from disk (low RAM)", h("code", {}, "--mmap · no --mlock · --cache-ram 0")),
+    h("label", { class: "check" }, diskBox, D.from_disk
+      ? `On: the ${gib(D.file_gib)} file is read from disk as it is used`
+      : "Off · on keeps the model on disk and lets the OS take its RAM back"),
+    D.from_disk && D.role === "chat"
+      ? h("span", { class: "warn-text" }, "This looks like a chat model (no --embedding or --reranking). Read from disk, a chat model drops to 1-2 tokens a second. Use it for embedders and rerankers.")
+      : null,
+    !D.from_disk && D.load_mode === "dio"
+      ? h("span", { class: "hint", style: "margin:0" }, "Turning it on drops -lm dio for the default memory map. Some ROCm builds hang on mmap; if this one does, turn it off again.")
+      : null,
+    h("span", { class: "hint", style: "margin:0" },
+      "The memory map stays on and nothing is locked, so the weights sit in the page cache instead of the server's own RAM. When anything else needs RAM the OS drops them and reads them again from disk. "
+      + "In a test, a 0.6B embedder or reranker on NVMe kept 30-73% of its RAM speed; a chat model fell to 1-2 tokens a second. Best for batch jobs like a nightly embed."),
+    h("span", { class: "hint", style: "margin:0" },
+      "To force a hard limit, cap the process's memory outside the command: docker run --memory=600m for a model in its own container, or systemd-run --scope -p MemoryMax=600M on a host with systemd. Argos itself sets no cap.")));
 
   // MoE offload: the share of MoE layers whose experts stay in RAM
   const moe = D.moe;
@@ -2731,7 +2775,7 @@ setInterval(() => {
 // ── Playground -> Auto-tune: give a model and what you want; Argos tries settings and saves the best ──────────
 const AT = { built: false, opts: null, tunes: [], tune: null, filter: "all", previewing: 0,
   form: { family: "", models: [], base_profile: "", text: "", frames: {}, vision: false, mtp: false, gpus: "any",
-    target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "",
+    target_decode: "", min_prefill: "", max_ttft_ms: "", cache_gib: "", min_ctx: "", name: "", ngram: false, moe: false, extras: [],
     search_runs: 20, final_runs: 3, s_speed: true, s_ck: [], s_adv: false, final_same: true, f_speed: true, f_ck: [], f_adv: false,
     use_assistant: true, unload_engine: true, time_limit_min: "", save: 3 } };
 try { Object.assign(AT.form, JSON.parse(lsGet("argos.autotune.form") || "{}")); } catch (e) { /* defaults */ }
@@ -2811,6 +2855,9 @@ function renderAtForm() {
   }));
   const gpuSeg = h("div", { class: "seg", role: "group", "aria-label": "GPUs" }, [["any", "Let it try"], ["1", "One GPU"], ["2", "Two GPUs"]].map(([v, l]) =>
     h("button", { type: "button", class: f.gpus === v ? "on" : "", "aria-pressed": String(f.gpus === v), onclick: () => { f.gpus = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
+  const mtpVal = f.mtp === true ? "on" : f.mtp || "off";
+  const mtpSeg = h("div", { class: "seg", role: "group", "aria-label": "MTP" }, [["off", "Off"], ["on", "On"], ["both", "Try both"]].map(([v, l]) =>
+    h("button", { type: "button", class: mtpVal === v ? "on" : "", "aria-pressed": String(mtpVal === v), onclick: () => { f.mtp = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
   const profSel = h("select", { "aria-label": "Start from a profile", onchange: (e) => { f.base_profile = e.target.value; atSaveForm(); atPreviewSoon(); } },
     h("option", { value: "" }, "Settings -> Prefab (default)"), o.profiles.map((p) => h("option", { value: p.profile_id, selected: p.profile_id === f.base_profile }, p.name)));
   const cards = o.gpus.length ? `${o.gpus.length} GPU${o.gpus.length > 1 ? "s" : ""}: ${o.gpus.map((g) => `${g.gpu} (${num(g.gib, 0)} GiB)`).join(", ")}` : "no GPUs seen: sizes are not checked";
@@ -2822,8 +2869,14 @@ function renderAtForm() {
       "Plain words. The assistant reads it to plan the tune; with no bubbles picked, the words pick them (\"coding\", \"story\", \"long documents\", \"fast\")."),
     atField("What it is for", bubbles, "Click once for yes, twice for more. Coding and long documents value reading speed and context; creative and reasoning value writing speed; chat and agents value a quick first token."),
     h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
-      atToggle("vision", "Vision", fam && !fam.vision, "no mmproj file"), atToggle("mtp", "MTP drafting", fam && !fam.mtp, "no MTP head"),
+      atToggle("vision", "Vision", fam && !fam.vision, "no mmproj file"),
       h("span", { class: "row nowrap", style: "gap:6px" }, h("span", { class: "muted" }, "GPUs"), gpuSeg)),
+    h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
+      h("span", { class: "row nowrap", style: "gap:6px" }, h("span", { class: "muted" }, "MTP"), fam && !fam.mtp ? h("span", { class: "muted" }, "no MTP head") : mtpSeg),
+      atToggle("ngram", "Try n-gram drafting", false, ""),
+      atToggle("moe", "Try MoE experts on the CPU", fam && !fam.moe, "not a MoE model")),
+    h("p", { class: "hint", "data-info": "" }, "MTP Try both runs it with and without the MTP head, so a head that slows it down is found. N-gram drafting needs no draft model and helps answers that repeat what they read (code edits); it is tried instead of MTP, not with it. MoE experts on the CPU tries 0, 25, 50, 75 and 100% of the expert layers in system RAM: less VRAM, slower writing; a model too big for the cards starts with as few as fit."),
+    atField("Also try (on and off)", atExtras(), "Each one is a setting the search turns on to see if it helps. Your own: an environment variable (NAME=value) or a llama-server flag (--flag or --flag value)."),
     h("p", { class: "hint", "data-info": "" }, cards),
     h("div", { class: "at-grid3" },
       atField("Writing speed to aim for (t/s)", atNumber("target_decode", "any"), "Past this, more speed counts only a little: context and reading speed win instead."),
@@ -2832,8 +2885,23 @@ function renderAtForm() {
       atField("KV cache at most (GiB)", atNumber("cache_gib", "any"), "Caps the context: the biggest context whose cache fits this is tried first."),
       atField("Context at least (tokens)", atNumber("min_ctx", "any", { step: "1024" }), "Never go below this."),
       atField("Profile name (optional)", h("input", { type: "text", value: f.name, placeholder: "named from what you asked for", "aria-label": "Profile name",
-        oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special).")),
+        oninput: (e) => { f.name = e.target.value; atSaveForm(); } }), "Without one, the assistant names them (model, quant, what for, what is special). With two or more quants, each quant gets its own profile and its quant is added to the name.")),
     atField("Start from", profSel, "Tune one of your profiles instead of the Prefab command.")));
+}
+function atExtras() {
+  const f = AT.form, sugg = AT.opts.extras || [];
+  const toggle = (v) => { f.extras = f.extras.includes(v) ? f.extras.filter((x) => x !== v) : [...f.extras, v]; atSaveForm(); renderAtForm(); atPreviewSoon(); };
+  const own = f.extras.filter((v) => !sugg.some((x) => x.value === v));
+  const input = h("input", { type: "text", placeholder: "NAME=value or --flag value", "aria-label": "Add a setting to try", style: "flex:1",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
+  const add = () => { const v = input.value.trim(); if (v && !f.extras.includes(v)) toggle(v); };
+  return h("div", { class: "stack", style: "gap:6px" },
+    h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, [...sugg.map((x) => ({ v: x.value, about: x.about })), ...own.map((v) => ({ v, about: "your own" }))].map(({ v, about }) => {
+      const on = f.extras.includes(v);
+      return h("button", { type: "button", class: `chip${on ? " on" : ""}`, "aria-pressed": String(on), title: about, style: "padding:4px 9px", onclick: () => toggle(v) },
+        on ? "✓ " : "", v);
+    })),
+    h("div", { class: "row nowrap", style: "gap:6px" }, input, btn("Add", add, "sm")));
 }
 function atCkPicker(listKey) {
   const f = AT.form;
@@ -2885,7 +2953,8 @@ function renderAtTests() {
 function atRequest() {
   const f = AT.form;
   const tests = (p) => ({ speed: f[`${p}_speed`], checklists: f[`${p}_adv`] ? f[`${p}_ck`] : [] });
-  return { models: f.models, base_profile: f.base_profile, text: f.text, frames: f.frames, vision: f.vision, mtp: f.mtp, gpus: f.gpus,
+  return { models: f.models, base_profile: f.base_profile, text: f.text, frames: f.frames, vision: f.vision, mtp: f.mtp === true ? "on" : f.mtp || "off", gpus: f.gpus,
+    ngram: f.ngram, moe: f.moe, extras: f.extras,
     target_decode: f.target_decode, min_prefill: f.min_prefill, max_ttft_ms: f.max_ttft_ms, cache_gib: f.cache_gib, min_ctx: f.min_ctx,
     name: f.name, search_runs: f.search_runs, final_runs: f.final_runs, use_assistant: f.use_assistant && AT.opts.assistant,
     unload_engine: f.unload_engine, time_limit_min: f.time_limit_min, save: f.save,
@@ -2906,7 +2975,7 @@ async function atPreview() {
   fill($("#atPreview"), h("div", { class: "stack", style: "gap:6px" },
     h("div", {}, h("b", {}, "Starts from: "), s.desc, s.gib ? h("span", { class: "muted" }, ` · about ${num(s.gib, 1)} GiB`) : null,
       s.fits ? null : h("span", { class: "pill warn", style: "margin-left:6px" }, "may not fit"), s.why ? h("span", { class: "muted" }, ` ${s.why}`) : null),
-    h("div", {}, h("b", {}, "Tries: "), r.dims.map((d) => `${({ model: "quant", gpus: "GPUs", split: "split", ctk: "KV cache", ctx: "context", ub: "ubatch", b: "batch", fa: "flash attention", np: "parallel chats", draft: "MTP draft" })[d.setting] || d.setting} (${d.values.length})`).join(", ")),
+    h("div", {}, h("b", {}, "Tries: "), r.dims.map((d) => `${d.label || d.setting} (${d.values.length})`).join(", ")),
     h("div", {}, h("b", {}, "Counts most: "), Object.entries(r.weights).filter(([k]) => k !== "quality" || r.request.tests.search.checklists.length || r.request.tests.final.checklists.length)
       .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${AT_W[k]} ${num(v, 1)}`).join(" · ")),
     h("p", { class: "hint" }, `About ${1 + r.request.search_runs + r.request.final_runs} launches. Each one loads the model, so a big model takes a while.`)));
@@ -2950,18 +3019,12 @@ function renderAt() {
   if (!t) return;
   $("#atTitle").textContent = t.title;
   fill($("#atPill"), h("span", { class: `pill ${t.running ? "warn" : t.state === "done" ? "ok" : "bad"}` }, t.running ? "running" : t.state));
-  const c = t.counts, req = t.request;
-  const best = t.runs.find((r) => r.n === t.best);
-  fill($("#atNow"), h("div", { class: "stack", style: "gap:6px" },
-    t.running ? h("div", {}, h("b", {}, AT_STAGE[t.stage] || t.stage), t.step ? ` · ${t.step}` : "") : h("div", {}, h("b", {}, t.state === "done" ? "Finished" : t.state === "stopped" ? "Stopped" : "Failed"), t.ended_at ? ` ${ago(t.ended_at)}, took ${Math.max(1, Math.round((t.ended_at - t.started_at) / 60))} min` : ""),
-    h("div", { class: "muted" }, `Search: ${c.search.ok} of ${req.search_runs} worked, ${c.search.failed} failed, ${c.search.skipped} skipped · Final: ${c.final.ok} of ${req.final_runs}`),
-    best ? h("div", {}, h("b", {}, t.running ? "Best so far: " : "Best: "), `#${best.n} ${best.desc} · writes ${num(best.metrics.decode)} t/s, reads ${num(best.metrics.prefill, 0)} t/s, first token ${num(best.metrics.ttft_ms, 0)} ms`) : null,
-    t.error ? h("p", { class: "hint warn" }, t.error) : null,
-    t.plan && t.plan.notes ? h("p", { class: "hint" }, "Assistant: ", t.plan.notes) : null));
+  $("#atBoard").hidden = false;
+  renderAtLive(t);
   fill($("#atProfiles"), t.profiles.length ? h("div", { class: "stack", style: "gap:8px" },
     t.summary ? h("p", { style: "margin:0" }, t.summary) : null,
     t.profiles.map((p) => h("div", { class: "launch" },
-      h("span", { class: "pill ok" }, { best: "best", fastest: "fastest", context: "longest context" }[p.role] || p.role),
+      h("span", { class: "pill ok" }, p.quant && t.request.models.length > 1 ? `best ${p.quant}` : ({ best: "best", fastest: "fastest", context: "longest context" }[p.role] || p.role)),
       h("div", { class: "who" }, h("div", { class: "t" }, p.name),
         h("div", { class: "s" }, `${p.desc} · writes ${num(p.metrics.decode)} t/s · reads ${num(p.metrics.prefill, 0)} t/s · first token ${num(p.metrics.ttft_ms, 0)} ms`)),
       btn("Builder", () => openCommand(p.command, { name: p.name, source: "auto-tune" }), "sm ghost"))))
@@ -2971,6 +3034,132 @@ function renderAt() {
     t.log.slice(-60).reverse().map((l) => h("div", { class: "mono-sm" }, h("span", { class: "muted" }, new Date(l.t * 1000).toLocaleTimeString(), " "),
       l.level !== "info" ? h("span", { class: `pill ${l.level === "error" ? "bad" : "warn"}` }, l.level === "error" ? "error" : "killed / warn") : null, " ", l.text)))
     : h("div", { class: "empty" }, "Nothing yet."));
+}
+/* The live board (the layout of L.A.B, the labs Live Argos Board, in Argos's own cards): GPUs, stages, the run now, best so far. */
+const AT_GPU = { at: 0, rows: [] };
+async function atGpus() {
+  if (Date.now() - AT_GPU.at < 2000) return;
+  AT_GPU.at = Date.now();
+  try {
+    const d = await api("GET", "/api/gpu/latest");
+    const names = d.names || {};
+    AT_GPU.rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
+      .map((g) => ({ ...g, label: names[String(g.gpu)] || g.name || `GPU${g.gpu}` }));
+  } catch (e) { AT_GPU.rows = []; }
+}
+function atClock(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const hh = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, "0");
+  return hh ? `${hh}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+}
+function atBar(pct, text, cls = "") {
+  return h("div", { class: `at-bar ${cls}` }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0)).toFixed(1)}%` }), h("span", {}, text));
+}
+function renderAtLive(t) {
+  const L = t.live || {}, runs = t.runs || [], req = t.request || {}, c = t.counts || {};
+  $("#atClock").textContent = `${atClock((t.ended_at || Date.now() / 1000) - t.started_at)} ${t.running ? "into the tune" : "in all"}`;
+  $("#atNow").textContent = t.running ? (t.step || "") : t.state === "done" ? `finished ${ago(t.ended_at)}` : t.state;
+  // GPUs: the same readings as the header, with the cards this run uses marked
+  const cur = runs.find((r) => r.n === L.n);
+  const using = new Set(((cur && cur.config && cur.config.gpus) || []).map(String));
+  fill($("#atGpus"), t.running && AT_GPU.rows.length ? AT_GPU.rows.map((g) => {
+    const used = (g.mem_used_mb || 0) / 1024, tot = (g.mem_total_mb || 1) / 1024;
+    return h("div", { class: `at-gpu${using.has(String(g.gpu)) ? " on" : ""}` },
+      h("div", { class: "lab" }, h("b", {}, g.label), h("span", { class: "muted" }, `GPU${g.gpu}${using.has(String(g.gpu)) ? " · this run" : ""}`)),
+      atBar(used / tot * 100, `${used.toFixed(1)} / ${tot.toFixed(0)} GB`),
+      h("span", { class: "v" }, g.temp_c != null ? `${Math.round(g.temp_c)}°C` : DASH),
+      h("span", { class: "v" }, g.power_w != null ? `${Math.round(g.power_w)} W` : DASH),
+      h("span", { class: "v" }, g.util != null ? `${Math.round(g.util)}% busy` : DASH));
+  }) : []);
+  // left: the stages, then a square per run
+  const order = ["default", "search", "final", "naming"], on = t.running ? order.indexOf(t.stage) : -1;
+  const goal = { default: 1, search: req.search_runs, final: req.final_runs };
+  const stageRow = ([k, label], i) => {
+    const cc = c[k] || { ok: 0, failed: 0 };
+    const done = on > i || (!t.running && (k === "naming" ? t.profiles.length : cc.ok + cc.failed));
+    const side = k === "naming" ? (t.profiles.length ? `${t.profiles.length} saved` : "") : `${cc.ok} / ${goal[k] || "?"}${cc.failed ? ` · ${cc.failed} killed` : ""}`;
+    return h("div", { class: `at-step${i === on ? " on" : done ? " done" : ""}` },
+      h("span", { class: "mk" }, i === on ? "▸" : done ? "✓" : "○"), h("span", {}, label), h("span", { class: "s" }, side));
+  };
+  const ok = runs.filter((r) => r.status === "ok").length, bad = runs.filter((r) => r.status === "failed").length;
+  fill($("#atStages"),
+    h("h3", { class: "sub-h" }, "Stages"),
+    [["default", "Default launch"], ["search", "Search"], ["final", "Final test"], ["naming", "Name and save"]].map(stageRow),
+    h("h3", { class: "sub-h", style: "margin-top:14px" }, "Runs"),
+    h("div", { class: "at-big" }, String(ok), h("small", {}, ` counted${bad ? ` · ${bad} killed` : ""}`)),
+    h("div", { class: "at-dots" }, runs.map((r) => h("i", {
+      class: `${r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : r.status === "running" ? "now" : "skip"}${r.n === t.best ? " best" : ""}`,
+      title: `#${r.n} ${r.label}: ${r.status}${r.reason ? " · " + r.reason : ""}`, onclick: () => atRunDetails(r) }))),
+    h("div", { class: "at-key muted" }, h("span", { class: "ok" }, "counted"), h("span", { class: "bad" }, "killed"), h("span", { class: "now" }, "now"), h("span", { class: "skip" }, "skipped")),
+    t.error ? h("p", { class: "hint warn" }, t.error) : null,
+    t.plan && t.plan.notes ? h("p", { class: "hint" }, "Assistant: ", t.plan.notes) : null);
+  // middle: what the run is doing right now
+  fill($("#atCur"), atCurrent(t, L));
+  const out = $("#atCur .at-out");
+  if (out) out.scrollTop = out.scrollHeight;
+  // right: best so far against the default, and the newest runs
+  const def = runs.find((r) => r.stage === "default" && r.status === "ok"), best = runs.find((r) => r.n === t.best);
+  const vs = (label, key, unit, digits) => {
+    const a = best && best.metrics[key], b = def && def.metrics[key];
+    if (a == null) return null;
+    const top = Math.max(a, b || 0) || 1;
+    return h("div", { class: "at-vs" }, h("span", {}, label),
+      h("div", {}, atBar(a / top * 100, `${num(a, digits)} ${unit}`), b != null && best !== def ? atBar(b / top * 100, `default ${num(b, digits)}`, "dim") : null));
+  };
+  fill($("#atBest"),
+    h("h3", { class: "sub-h" }, t.running ? "Best so far" : "Best"),
+    best ? [h("div", { class: "at-big" }, best.score != null ? `${num(best.score, 2)}×` : DASH, h("small", {}, " the default")),
+      h("div", { class: "at-hl", title: best.desc }, `#${best.n} · ${best.label}`),
+      vs("Writing", "decode", "t/s", 1), vs("Reading", "prefill", "t/s", 0), vs("First token", "ttft_ms", "ms", 0), vs("Context", "ctx", "", 0), vs("Checklists", "quality", "%", 0)]
+      : h("div", { class: "empty" }, "No run has counted yet."),
+    h("h3", { class: "sub-h", style: "margin-top:14px" }, "Newest runs"),
+    runs.slice(-8).reverse().map((r) => h("div", { class: `at-run${r.status === "running" ? " on" : ""}`, title: r.reason || r.desc, onclick: () => atRunDetails(r) },
+      h("span", { class: `mk ${r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : ""}` }, r.status === "ok" ? "✓" : r.status === "failed" ? "✗" : r.status === "running" ? "▸" : "–"),
+      h("span", { class: "muted" }, `#${r.n}`), h("span", { class: "l" }, r.label),
+      h("span", { class: `s${r.status === "failed" ? " bad" : ""}` }, r.status === "ok" ? `${num(r.score, 2)}×` : r.status === "running" ? "now" : (r.reason || r.status)))));
+}
+function atCurrent(t, L) {
+  if (!L.n) return h("div", { class: "empty" }, t.running ? (t.step || "Starting…") : "Nothing ran yet.");
+  const ended = L.status && L.status !== "running";
+  const el = (ended ? L.ended : Date.now() / 1000) - L.started;
+  let big = null, unit = "", sm = "", body = [];
+  if (ended) {
+    const m = L.metrics || {};
+    if (L.status === "ok") { big = num(L.score, 2); unit = "× default"; }
+    body.push(h("div", { class: `at-verdict ${L.status === "ok" ? "ok" : "bad"}` }, L.status === "ok" ? "✓ Counted" : L.status === "failed" ? "✗ Killed" : L.status));
+    if (L.reason) body.push(h("p", { class: "hint warn" }, L.reason));
+    if (L.status === "ok") body.push(h("table", { class: "dense" }, h("tbody", {}, [["Writing", m.decode, "t/s", 1], ["Reading", m.prefill, "t/s", 0], ["First token", m.ttft_ms, "ms", 0],
+      ["Context per chat", m.ctx, "", 0], ["Checklists", m.quality, "%", 0], ["Load time", m.load_s, "s", 1]].filter((x) => x[1] != null)
+      .map(([k, v, u, d]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, `${num(v, d)} ${u}`))))));
+  } else if (L.phase === "loading" || L.phase === "starting") {
+    sm = "loading the model";
+    body.push(h("pre", { class: "pre log at-log" }, (L.lines || []).join("\n") || "Waiting for the server's first log line…"));
+  } else if (L.phase === "answer") {
+    big = L.tok_s != null ? num(L.tok_s, 1) : null; unit = "t/s"; sm = L.ttft_ms != null ? `first token ${num(L.ttft_ms, 0)} ms` : "waiting for the first token";
+    body.push(h("div", { class: "at-out md" }, markdown(L.text || ""), h("span", { class: "at-cursor" })));
+  } else if (L.phase === "speed") {
+    const last = (L.speeds || []).slice(-1)[0];
+    big = last ? num(last.decode, 1) : null; unit = "t/s"; sm = `speed test ${(L.speed_of || [1])[0]} of ${(L.speed_of || [1, 1])[1]}`;
+    body.push(h("table", { class: "dense" }, h("thead", {}, h("tr", {}, h("th", {}, "Test"), h("th", {}, "Reading"), h("th", {}, "Writing"))),
+      h("tbody", {}, (L.speeds || []).map((x) => h("tr", {}, h("td", {}, x.test), h("td", { class: "num" }, `${num(x.prefill, 0)} t/s`), h("td", { class: "num" }, `${num(x.decode, 1)} t/s`))),
+        h("tr", {}, h("td", { colspan: 3, class: "muted" }, "▸ running…")))));
+  } else if (L.phase === "checklist") {
+    const p = (L.checks || []).reduce((a, x) => a + x.passed, 0), n = (L.checks || []).reduce((a, x) => a + x.total, 0);
+    if (n) { big = String(p); unit = `/ ${n} passed`; }
+    sm = `checklist ${L.checklist || ""}`;
+    body.push(h("table", { class: "dense" }, h("tbody", {}, (L.checks || []).map((x) => h("tr", {}, h("td", {}, h("span", { class: x.ok ? "ok-text" : "bad-text" }, x.ok ? "✓ " : "✗ "), x.name), h("td", { class: "num" }, `${x.passed} / ${x.total}`))),
+      h("tr", {}, h("td", { colspan: 2, class: "muted" }, `▸ ${L.checklist || ""} running…`)))));
+  }
+  if (L.text && !["answer", "loading", "starting"].includes(L.phase))
+    body.push(h("h3", { class: "sub-h", style: "margin-top:12px" }, `First answer${L.ttft_ms != null ? ` · first token ${num(L.ttft_ms, 0)} ms` : ""}${L.tok_s ? ` · ${num(L.tok_s, 1)} t/s` : ""}`),
+      h("div", { class: "at-out md dim" }, markdown(L.text)));
+  // a killed run is replaced in a second: keep it in view for 30 s
+  const k = (t.runs || []).filter((r) => r.status === "failed" && r.n !== L.n && Date.now() / 1000 - (r.ended_at || 0) < 30).slice(-1)[0];
+  return [h("div", { class: "at-cur-head" },
+      h("div", { class: "q" }, h("h3", { class: "sub-h" }, `Run ${L.n} · ${L.stage} · ${atClock(el)}`), h("div", { class: "at-hl" }, L.label || ""),
+        h("div", { class: "muted mono-sm" }, L.desc || ""), !ended && L.what ? h("div", { class: "muted mono-sm" }, L.what) : null),
+      h("div", { class: "big" }, big != null ? h("div", { class: "at-big" }, big, h("small", {}, ` ${unit}`)) : null, h("div", { class: "muted mono-sm" }, sm))),
+    k ? h("div", { class: "at-killed", title: k.reason }, h("b", {}, `✗ Killed #${k.n}`), ` ${k.label}: ${k.reason}`) : null, ...body];
 }
 function renderAtRuns() {
   const t = AT.tune;
@@ -3028,8 +3217,8 @@ async function pollAt() {
   }
 }
 setInterval(() => {
-  if (atPane() && AT.tune && AT.tune.running) pollAt();
-}, 2000);
+  if (atPane() && AT.tune && AT.tune.running) { atGpus(); pollAt(); }
+}, 1000);
 function renderBench() {
   const r = BN.run;
   $("#bnStop").disabled = !(r && r.running);
@@ -6738,6 +6927,7 @@ function runnerCard(r) {
   const rocm = r.device === "rocm";
   const remote = r.remote || "";  // "url" or "server": nothing is installed in Argos
   const extra = remote ? [r.kind === "whisper" && remote === "server" ? opt("args", "Extra arguments (optional)", "--threads 8 --beam-size 5", "Added to every whisper-server Argos starts there.") : null]
+    : r.kind === "blender" ? []
     : r.addon ? [opt("program", "Use your own ffmpeg instead", "/opt/ffmpeg/bin/ffmpeg", "blank = the one installed here, else ffmpeg on PATH")]
     : r.kind === "kokoro" ? [opt("repo", "Git repository (optional)", "https://github.com/someone/Kokoro-FastAPI-fork", "blank = the official Kokoro-FastAPI"),
       rocm ? torchPicker(r) : null,
@@ -6808,7 +6998,8 @@ function runnerCard(r) {
 }
 // whisper, Kokoro and sd-server can run in a container of their own, so rebuilding Argos does not rebuild them
 const RUNS_ELSEWHERE = { whisper: { ssh: true, prog: "/app/whisper-server", url: "http://whisper:8080" },
-  kokoro: { ssh: false, url: "http://kokoro:8880" }, sdcpp: { ssh: true, prog: "/app/sd-server", url: "http://sdcpp:1234" } };
+  kokoro: { ssh: false, url: "http://kokoro:8880" }, sdcpp: { ssh: true, prog: "/app/sd-server", url: "http://sdcpp:1234" },
+  blender: { ssh: false, url: "http://argos-blender:8161", cpu: true } };
 function whereFields(r) {
   const o = r.opts || {}, R = RUNS_ELSEWHERE[r.kind], servers = LC.data.servers || [];
   const cur = o.where === "url" || (o.where === "server" && R.ssh) ? o.where : "here";
@@ -6828,6 +7019,10 @@ function whereFields(r) {
     out.push(h("label", { class: "field wide" }, h("span", {}, "Server (from the Servers page)"), pick,
       h("small", { class: "hint" }, "Argos starts and stops it there per model over SSH, the same way as llama-server, so VRAM is freed when it unloads. That container needs sshd with Argos's key, and the models folder mounted at the same path as in Argos.")),
       text("remote_program", "Program in that container", R.prog, `blank = ${r.kind === "whisper" ? "whisper-server" : "sd-server"} on its PATH`));
+  } else if (cur === "url" && R.cpu) {
+    out.push(text("url", "Service URL (as Argos reaches it)", R.url,
+      "An argos-blender container (docker/blender in the Argos repo). Argos sends it each batch and gets the models back; it keeps nothing. Set the same ARGOS_BLENDER_TOKEN on both containers."));
+    return h("div", { class: "fields" }, out);
   } else if (cur === "url") {
     const mon = h("select", {}, h("option", { value: "" }, "none: find it among the GPU processes"),
       servers.map((x) => h("option", { value: String(x.id), selected: String(x.id) === String(o.monitor_server || "") }, `${x.name} (${x.host})`)));
@@ -7240,12 +7435,32 @@ function ndDefaultCard(d, names) {
       loadNodes();
     } catch (e) { fail(e); }
   });
+  // a rank per PC: Any PC tries the highest rank that has room first
+  const prio = d.priority || {};
+  const levels = [[2, "First"], [1, "High"], [0, "Neutral"], [-1, "Low"], [-2, "Last"]];
+  const prioRow = h("div", { class: "row", style: "gap:12px;flex-wrap:wrap;margin-top:8px" },
+    ["local", ...names].map((pc) => {
+      const ps = h("select", { "aria-label": `Any PC priority for ${machineName(pc)}` });
+      levels.forEach(([v, l]) => ps.append(h("option", { value: String(v) }, l)));
+      ps.value = String(Math.max(-2, Math.min(2, prio[pc] || 0)));
+      ps.addEventListener("change", async () => {
+        const next = { ...prio, [pc]: Number(ps.value) };
+        try {
+          await api("PUT", "/api/nodes/priority", { priority: next });
+          toast(`${machineName(pc)}: ${levels.find(([v]) => String(v) === ps.value)[1]} for Any PC. It applies on the next load.`, "ok");
+          loadNodes();
+        } catch (e) { fail(e); }
+      });
+      return h("label", { class: "row", style: "gap:6px" }, h("span", {}, machineName(pc)), ps);
+    }));
   return h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Default for profiles"), h("span", { class: "spacer" }), h("label", { class: "row", style: "gap:8px" }, h("span", {}, "Profiles with no pick run on"), sel)),
     h("p", { class: "hint" }, "Any PC: each time a profile loads, Argos looks at every PC with its file and room for it, and picks the one where it writes "
       + "fastest (measured from its real answers), sharing that speed with the requests already running there. Speeds within 10% count as a tie: "
       + "then the PC running fewer models wins, then the one with the most free VRAM. A PC it never ran on counts as average, so it gets tried. "
-      + "A loaded model stays where it is until it unloads."));
+      + "A loaded model stays where it is until it unloads."),
+    h("p", { class: "hint", style: "margin-bottom:0" }, "Priority: Any PC tries the highest-ranked PCs that have room first; speed, load and free VRAM only choose between PCs of the same rank. All neutral by default."),
+    prioRow);
 }
 
 /** How the other PCs are used: one pool (argos-node, Argos picks the PC) or peers (each PC its own Argos, picked by
@@ -9502,6 +9717,8 @@ function initTabs() {
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "gateway") loadGateway();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "mcp") loadMcp();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "providers") loadProviders();
+    else if (bar.dataset.tabs === "settings" && b.dataset.pane === "addons") loadAddons();
+    else if (bar.dataset.tabs === "images" && b.dataset.pane === "draw") loadDraw();
   }));
 }
 
@@ -9613,7 +9830,8 @@ function boot() {
   tick();
 }
 
-boot();
+// after every page script (images.js adds its view and icons) has run
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 
 
 // ── Profiles → Temperature: each profile's sampling (no reload) and temperature sweeps (temps.py) ──

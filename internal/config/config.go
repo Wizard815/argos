@@ -198,7 +198,16 @@ type Config struct {
 	// SavedContextsFile lists the chat contexts saved by name (POST
 	// /api/ctx/save) so they survive an Argos restart. Empty keeps the list in
 	// memory only; the cache files themselves are llama-server's.
-	SavedContextsFile  string            `yaml:"savedContextsFile"`
+	SavedContextsFile string `yaml:"savedContextsFile"`
+	// SlotSavePath adds --slot-save-path PATH to every llama-server model
+	// that does not set its own, so each model can save and load chat
+	// contexts. The folder must exist and be writable inside the llama.cpp
+	// container. Empty leaves commands as written.
+	SlotSavePath string `yaml:"slotSavePath"`
+	// ImageGalleryDir keeps what the Images page makes (one file per result
+	// and a JSON file with its prompt, seed, settings and stars). Empty uses
+	// an "images" folder next to ARGOS_DB (/data/images in the image).
+	ImageGalleryDir    string            `yaml:"imageGalleryDir"`
 	LogRequests        bool              `yaml:"logRequests"`
 	LogLevel           string            `yaml:"logLevel"`
 	LogTimeFormat      string            `yaml:"logTimeFormat"`

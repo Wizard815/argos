@@ -6,7 +6,7 @@ import time
 
 from flask import Blueprint, request
 
-from ..autotune import FRAMES, LIMITS, Rig, Session, Tune, TuneError, describe, normalize, weights_for
+from ..autotune import FRAMES, LABELS, LIMITS, SUGGESTED_EXTRAS, Rig, Session, Tune, TuneError, describe, normalize, weights_for
 from ..command import parse_command
 from ..integrations import engine_api
 from ..web import body, ctx, err, ok
@@ -175,13 +175,16 @@ def options():
     for m in library(c):
         fam = _family(m["name"], m.get("quant") or "")
         g = groups.setdefault(fam, {"family": fam, "quants": []})
+        from ..gguf import read_moe
         g["quants"].append({"id": m["id"], "name": m["name"], "quant": m.get("quant") or "", "size": m.get("total_size") or m.get("size") or 0,
+                            "moe": bool(read_moe(m["path"])),
                             "vision": bool(m.get("mmproj")), "mtp": bool(m.get("mtp_head") or m.get("kind") == "mtp"),
                             "kind": m.get("kind")})
     for g in groups.values():
         g["quants"].sort(key=lambda q: q["size"])
         g["vision"] = any(q["vision"] for q in g["quants"])
         g["mtp"] = any(q["mtp"] for q in g["quants"])
+        g["moe"] = any(q["moe"] for q in g["quants"])
     try:
         gpus = cards(c)
     except Exception:  # noqa: BLE001
@@ -190,7 +193,7 @@ def options():
                   for x in c.checklists.library.list() if not x.error]
     a = c.settings.get("assistant")
     return ok(models=sorted(groups.values(), key=lambda g: g["family"].lower()), gpus=gpus, checklists=checklists,
-              frames=[{"id": k, "label": f["label"]} for k, f in FRAMES.items()], limits=LIMITS,
+              frames=[{"id": k, "label": f["label"]} for k, f in FRAMES.items()], limits=LIMITS, extras=SUGGESTED_EXTRAS,
               profiles=[{"profile_id": p["profile_id"], "name": p["name"]} for p in c.store.list_profiles()],
               assistant=bool(a.get("model") or a.get("endpoint") or a.get("profile_id")))
 
@@ -209,10 +212,11 @@ def preview():
         s.load_models()
         start = s.start_config(req["models"][0])
         fit, why, gib = s.fits(start)
-        dims = [{"setting": k, "values": v} for k, v in s.dims(start)]
+        dims = [{"setting": k, "label": s.extras[int(k[1:])]["text"] if k.startswith("x") else LABELS[k], "values": v}
+                for k, v in s.dims(start)]
     except Exception as exc:  # noqa: BLE001 - shown on the form
         return err(str(exc))
-    return ok(request=req, weights=tune.weights, start={"config": start, "desc": describe(start, s.models), "fits": fit, "why": why,
+    return ok(request=req, weights=tune.weights, start={"config": start, "desc": describe(start, s.models, s.extras), "fits": fit, "why": why,
                                                          "gib": gib, "command": s.command(start).to_string()},
               dims=dims, cards=s.cards())
 
@@ -250,7 +254,9 @@ def get(tune_id):
         t = ctx().autotune.get(tune_id)
     except TuneError as exc:
         return err(str(exc))
-    return ok(tune=t) if t else err("no such tune", 404)
+    if not t:
+        return err("no such tune", 404)
+    return ok(tune=t)
 
 
 @bp.post("/api/autotune/<tune_id>/stop")

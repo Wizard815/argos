@@ -1,0 +1,112 @@
+{
+  "kind": "mesh",
+  "label": "3D from a picture",
+  "description": "Picture of one object or character -> textured GLB (TripoSG mesh, Hunyuan3D-2.1 Paint PBR texture). Send the picture as image.",
+  "defaults": {
+    "bg_model": "birefnet.safetensors",
+    "mesh_steps": 25,
+    "guidance": 7.0,
+    "octree_depth": 8,
+    "views": 6,
+    "view_resolution": "512",
+    "texture_size": "2048"
+  },
+  "output_node": "36",
+  "workflow": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{image}}"
+      }
+    },
+    "30": {
+      "class_type": "LoadBackgroundRemovalModel",
+      "inputs": {
+        "bg_removal_name": "{{bg_model}}"
+      }
+    },
+    "31": {
+      "class_type": "RemoveBackground",
+      "inputs": {
+        "bg_removal_model": [
+          "30",
+          0
+        ],
+        "image": [
+          "1",
+          0
+        ]
+      }
+    },
+    "32": {
+      "class_type": "TripoSGLoaderROCm",
+      "inputs": {
+        "precision": "fp16"
+      }
+    },
+    "33": {
+      "class_type": "TripoSGImageToMeshROCm",
+      "inputs": {
+        "model": [
+          "32",
+          0
+        ],
+        "image": [
+          "1",
+          0
+        ],
+        "mask": [
+          "31",
+          0
+        ],
+        "steps": "{{mesh_steps}}",
+        "guidance": "{{guidance}}",
+        "seed": "{{seed}}",
+        "octree_depth": "{{octree_depth}}",
+        "attention": "auto",
+        "keep_loaded": false
+      }
+    },
+    "34": {
+      "class_type": "Hunyuan3DPaintLoaderROCm",
+      "inputs": {
+        "views": "{{views}}",
+        "view_resolution": "{{view_resolution}}",
+        "texture_size": "{{texture_size}}"
+      }
+    },
+    "35": {
+      "class_type": "Hunyuan3DPaintROCm",
+      "inputs": {
+        "paint": [
+          "34",
+          0
+        ],
+        "mesh": [
+          "33",
+          0
+        ],
+        "image": [
+          "1",
+          0
+        ],
+        "mask": [
+          "31",
+          0
+        ],
+        "attention": "auto",
+        "keep_loaded": false
+      }
+    },
+    "36": {
+      "class_type": "SaveGLB",
+      "inputs": {
+        "mesh": [
+          "35",
+          0
+        ],
+        "filename_prefix": "3d/argos/painted"
+      }
+    }
+  }
+}

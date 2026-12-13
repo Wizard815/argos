@@ -87,11 +87,15 @@ type autoOption struct {
 	free    float64  // GiB free on the machine's cards now
 	models  int      // models already running there
 	busy    int      // requests those models are answering
+	prio    int      // the rank set on the Cluster page: higher goes first
 }
 
 // option sizes up machine m for fits: its free room and how busy it is.
 func (p *poolSwapper) option(m string, ids, others []string, cards []poolCard, free func(poolCard) float64) autoOption {
 	o := autoOption{machine: m, ids: ids}
+	if p.nodes != nil {
+		o.prio = p.nodes.Priority()[m]
+	}
 	for _, c := range cards {
 		o.free += max(free(c), 0)
 	}
@@ -119,7 +123,9 @@ func (p *poolSwapper) machineOf(id string) string {
 // winning outright and the quieter one gets the model instead.
 const speedTie = 0.10
 
-// bestOption picks where an "auto" model goes. Each machine's speed is the
+// bestOption picks where an "auto" model goes. Only the machines of the
+// highest priority that it fits on count (all are 0, neutral, by default).
+// Among those, each machine's speed is the
 // model's measured writing speed there (a machine it never ran on counts as
 // the middle of the others, so it gets tried), shared by the requests its
 // other models are already answering. The fastest wins; within 10% the one
@@ -127,6 +133,11 @@ const speedTie = 0.10
 // speeds known it comes down to load and room, and the list order (this
 // machine first) breaks a full tie.
 func bestOption(target string, opts []autoOption) autoOption {
+	top := opts[0].prio
+	for _, o := range opts {
+		top = max(top, o.prio)
+	}
+	opts = slices.DeleteFunc(slices.Clone(opts), func(o autoOption) bool { return o.prio < top })
 	speed := make([]float64, len(opts))
 	var known []float64
 	for i, o := range opts {

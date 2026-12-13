@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wizard815/Argos/internal/gallery"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,6 +39,13 @@ type Server struct {
 	reload func()
 
 	cfg config.Config
+
+	// the Images page's gallery (imageGalleryDir)
+	galleryMu sync.Mutex
+	gallery   *gallery.Store
+
+	// the Images page's "From a drawing" panel (draw.go)
+	draw drawPanel
 
 	// handedOver: running models given to a replacement server (hot reload)
 	handedMu   sync.Mutex
@@ -188,6 +196,8 @@ var modelPostJSONRoutes = []string{
 	"/v1/audio/speech",
 	"/v1/audio/voices",
 	"/v1/images/generations",
+	// 3D models (GLB) from ComfyUI workflows through cmd/argos-comfy
+	"/v1/meshes/generations",
 	"/sdapi/v1/txt2img",
 
 	// llama.cpp decision models (Julia-1, Laya, Kev, lev, OpenJev, Clef):
@@ -535,9 +545,24 @@ func (s *Server) routes() {
 	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
 	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
+	mux.Handle("PUT /api/nodes/priority", apiChain.ThenFunc(s.handleAPINodePriority))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))
+	mux.Handle("/api/draw/", apiChain.ThenFunc(s.handleDraw))
+	mux.Handle("GET /api/images/workflows", apiChain.ThenFunc(s.handleImageWorkflows))
+	mux.Handle("POST /api/images/generate", apiChain.ThenFunc(s.handleImageGenerate))
+	mux.Handle("GET /api/images", apiChain.ThenFunc(s.handleImageList))
+	mux.Handle("POST /api/images/upload", apiChain.ThenFunc(s.handleImageUpload))
+	mux.Handle("POST /api/images/bulk", apiChain.ThenFunc(s.handleImageBulk))
+	mux.Handle("GET /api/images/zip", apiChain.ThenFunc(s.handleImageZip))
+	mux.Handle("GET /api/images/settings", apiChain.ThenFunc(s.handleImageSettings))
+	mux.Handle("POST /api/images/settings", apiChain.ThenFunc(s.handleImageSettings))
+	mux.Handle("POST /api/images/cleanup", apiChain.ThenFunc(s.handleImageCleanup))
+	mux.Handle("POST /api/images/refine", apiChain.ThenFunc(s.handleImageRefine))
+	mux.Handle("GET /api/images/{id}/{which}", apiChain.ThenFunc(s.handleImageFile))
+	mux.Handle("POST /api/images/{id}", apiChain.ThenFunc(s.handleImageRate))
+	mux.Handle("DELETE /api/images/{id}", apiChain.ThenFunc(s.handleImageDelete))
 	mux.Handle("GET /api/ctx", apiChain.ThenFunc(s.handleAPICtx))
 	mux.Handle("POST /api/ctx/{action}", apiChain.ThenFunc(s.handleAPICtx))
 	mux.Handle("DELETE /api/ctx/{name}", apiChain.ThenFunc(s.handleAPICtx))

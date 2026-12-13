@@ -172,6 +172,8 @@ def create_app(config: dict | None = None) -> Flask:
         pass
     memory = Memory(store, settings.all, event)
     memory.extra_sources.append(odysseus_hub.brain_source(settings.all))
+    from .routes.images import memory_source as images_memory_source
+    memory.extra_sources.append(images_memory_source(settings.all))  # the Images gallery: prompts, stars, notes
 
     bursts = EmbedBursts()
 
@@ -420,6 +422,8 @@ def create_app(config: dict | None = None) -> Flask:
     tune_dir = cfg.get("AUTOTUNE_DIR") or os.path.join(os.path.dirname(os.path.abspath(cfg["RUNS_DIR"])), "autotune")
     app.extensions["pb"].autotune = Tuner(tune_dir, lambda: make_rig(app.extensions["pb"]), on_done=tune_done,
                                           context=app.app_context)
+    from .autotune import memory_source as tune_memory
+    memory.extra_sources.append(tune_memory(app.extensions["pb"].autotune))  # what each tune found, for the assistant
     from . import gputools
     gputools.configure(settings.get("gpu"))
     app.config["GPU_TOOLS_DIR"] = gpu_tools_dir = cfg.get("GPU_TOOLS_DIR") or os.path.join(
@@ -507,7 +511,7 @@ def create_app(config: dict | None = None) -> Flask:
         threading.Thread(target=_power, name="gpu-power", daemon=True).start()
 
     # who may use Argos: the web page password and API keys (Settings -> Security), checked before anything else
-    from .security import MODEL_API_PREFIXES, OPEN_PATHS, SESSION_DAYS, Security, key_from
+    from .security import MODEL_API_PREFIXES, OPEN_PATHS, SESSION_DAYS, Security, cross_site_refusal, key_from, login_only_write
     from datetime import timedelta
     security = Security(store)
     app.extensions["security"] = security
@@ -546,6 +550,10 @@ def create_app(config: dict | None = None) -> Flask:
             request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP") or request.headers.get("Forwarded"))
         if path in OPEN_PATHS or path.startswith("/static/") or inside:
             return None
+        # a page on another web site must not drive this browser's Argos (cross-site request forgery)
+        why = cross_site_refusal(request.method, path, request.headers, request.host, _is_model_api(path))
+        if why:
+            return app.response_class(json.dumps({"ok": False, "error": why}), status=403, mimetype="application/json")
         need_login, need_key = security.password_set(), security.require_key()
         if not need_login and not need_key:
             return None
@@ -565,10 +573,14 @@ def create_app(config: dict | None = None) -> Flask:
         key = key_from(request.headers)
         row = (g.api_key if sent else security.check_key(key)) if key else None
         if row:
+            if login_only_write(path, request.method):
+                return app.response_class(json.dumps({"ok": False, "error": "an API key may not change launches, runners, "
+                                                      "servers, MCP servers, providers or security; log in to Argos"}),
+                                          status=403, mimetype="application/json")
             if not model_api:
                 # outside the model API a key reads (or, with control, changes) Argos's live state: gateway.py
                 from .gateway import scheduler_refusal
-                why = scheduler_refusal(row.get("rules"), request.method)
+                why = scheduler_refusal(row.get("rules"), request.method, path)
                 if why:
                     return app.response_class(json.dumps({"ok": False, "error": why}), status=403, mimetype="application/json")
                 g.api_key = row
@@ -584,9 +596,9 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes, images as images_routes, addons as addons_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp, images_routes.bp, addons_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)
@@ -611,7 +623,7 @@ def create_app(config: dict | None = None) -> Flask:
         with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
             html = f.read()
         v = ui_version()
-        for asset in ("app.js", "style.css", "theme.js"):
+        for asset in ("app.js", "images.js", "draw.js", "addons.js", "style.css", "theme.js"):
             html = html.replace(f'/static/{asset}"', f'/static/{asset}?v={v}"')
         resp = app.response_class(html, mimetype="text/html")
         resp.headers["Cache-Control"] = "no-cache"

@@ -98,6 +98,16 @@ def test_Autotune_whole_tune_kills_bad_runs_and_saves_profiles(client, app, monk
     assert listed["tunes"][0]["tune_id"] == t["tune_id"] and listed["current"] is None
     saved = client.post(f"/api/autotune/{t['tune_id']}/save", json={"run": best["n"], "name": "by hand"}).get_json()
     assert saved["ok"] and saved["profile"]["name"] == "by hand"
+    # the live board in the tab: the last run as it ended
+    live = t["live"]
+    assert live["n"] == runs[-1]["n"] and live["status"] == "ok" and live["text"] and live["speeds"]
+    # what it found goes to the assistant's memory: the tune, and each run that counted or was killed
+    app.extensions["pb"].memory.sync(embed=False)
+    hits = client.post("/api/assistant/memory/search", json={"q": "auto-tune killed out of memory", "k": 20}).get_json()["results"]
+    by = {h["source"] for h in hits}
+    assert "autotune" in by and "autotune-run" in by, hits
+    tune_rec = next(h for h in hits if h["source"] == "autotune")
+    assert "Best" in tune_rec["text"] and "Killed" in tune_rec["text"] and "Saved profiles" in tune_rec["text"]
 
 
 def test_Autotune_hung_answer_is_killed(client, monkeypatch):
@@ -147,7 +157,7 @@ def test_Autotune_library_model_two_quants_with_assistant(client, app, tmp_path,
             return {"weights": {"decode": 3, "ctx": 0}, "order": ["ub", "model"], "notes": "speed first"}
         if "review" in system:
             return {"ideas": [{"change": {"ub": 1024, "ctk": "f16"}, "why": "try both"}, {"change": {"rm -rf": 1}}]}
-        return {"names": {"best": "Tiny for code", "fastest": "x" * 200}, "summary": "Use Tiny for code."}
+        return {"names": {"Q4_K_M": "Tiny for code", "Q8_0": "Tiny for code", "best": "x" * 200}, "summary": "Use Tiny for code."}
     monkeypatch.setattr(app.extensions["pb"].assistant, "ask_json", lambda s, u, n=700: fake_ask(s, u))
     pv = client.post("/api/autotune/preview", json={"models": ids, "cache_gib": 2}).get_json()
     assert pv["ok"], pv
@@ -160,8 +170,10 @@ def test_Autotune_library_model_two_quants_with_assistant(client, app, tmp_path,
     assert t["plan"]["from"] == "assistant" and t["weights"]["decode"] > 1.5
     assert any(x.get("by") == "assistant" for x in t["runs"])
     assert {x["config"]["model"] for x in t["runs"] if x["stage"] == "search"} == set(ids)
-    assert t["profiles"][0]["name"] == "Tiny for code"
-    assert all(len(p["name"]) <= 60 for p in t["profiles"])  # the 200-letter name was refused
+    # two quants are two models: one profile each, the quant in its name (added when the assistant left it out)
+    assert sorted(p["quant"] for p in t["profiles"]) == ["Q4_K_M", "Q8_0"]
+    assert {p["name"] for p in t["profiles"]} == {"Tiny for code Q4_K_M", "Tiny for code Q8_0"}
+    assert all(len(p["name"]) <= 60 for p in t["profiles"])
     assert t["summary"] == "Use Tiny for code."
     kv = [x for x in t["runs"] if x["status"] == "skipped"]
     assert all("KV cache" in x["reason"] or "failed twice" in x["reason"] or "flash" in x["reason"] for x in kv)
@@ -195,3 +207,37 @@ def test_Autotune_assistant_can_propose_a_tune(app, tmp_path):
         "I can tune it for you.\nACTION tune Tiny-7B-Q4_K_M a fast coding helper\nACTION tune made-up-model x")
     assert text == "I can tune it for you."
     assert actions == [{"verb": "tune", "model": "tiny-7b-q4_k_m", "value": "a fast coding helper"}]
+
+
+def test_Autotune_more_things_to_try():
+    from types import SimpleNamespace
+
+    from src.command import parse_command
+    r = normalize({"models": ["a"], "mtp": "both", "ngram": True, "moe": True,
+                   "extras": ["HSA_ENABLE_SDMA=0", "--no-mmap", "rm -rf /", "BAD=$(x)", "--port 9", "--mlock"]})
+    assert r["mtp"] == "both" and normalize({"models": ["a"], "mtp": True})["mtp"] == "on"
+    assert [e["text"] for e in r["extras"]] == ["HSA_ENABLE_SDMA=0", "--no-mmap", "--mlock"]  # the rest is dropped
+    base = parse_command("LLAMA_ENABLE_MTP_OPT=1 llama-server -m /m/a.gguf --spec-type draft-mtp --spec-draft-n-max 3 --port 1")
+    moe = {"moe_layers": list(range(40))}
+    model = {"path": "/m/a.gguf", "_moe": moe}
+    cfg = {"draft": "ngram-simple", "cpu_moe": 50, "x0": True, "x1": False, "x2": True}
+    s = autotune.apply(base, cfg, model, r["extras"]).to_string()
+    assert "--spec-type ngram-simple" in s and "LLAMA_ENABLE_MTP_OPT" not in s and "--spec-draft-n-max 64" in s
+    assert "HSA_ENABLE_SDMA=0" in s and "--mlock" in s and "--no-mmap" not in s
+    from src.moe import layers_for
+    n, _ = layers_for(moe, 50)
+    assert f"--n-cpu-moe {n}" in s
+    off = autotune.apply(base, {"draft": "off", "cpu_moe": 0}, model).to_string()
+    assert "spec-type" not in off and "LLAMA_ENABLE_MTP_OPT" not in off and "cpu-moe" not in off
+    assert "--cpu-moe" in autotune.apply(base, {"cpu_moe": 100}, model).to_string()
+    two = autotune.apply(base, {"gpus": [0, 1], "split": "tensor"}, model).to_string()
+    assert "--split-mode tensor" in two
+
+    fake = SimpleNamespace(req=r | {"models": ["a"], "gpus": "2"}, models={"a": model}, extras=r["extras"],
+                           keys=autotune.keys_for(r["extras"]), cards=lambda: [],
+                           has_mtp=lambda mid: True, ctx_options=lambda mid, cfg: [8192],
+                           t=SimpleNamespace(weights={}, plan={}))
+    dims = dict(autotune.Session.dims(fake, {"model": "a", "gpus": [0, 1]}))
+    assert dims["split"] == ["layer", "row", "tensor"] and dims["cpu_moe"] == [0, 25, 50, 75, 100]
+    assert dims["draft"] == [2, 3, 4, "off", "ngram-simple", "ngram-mod"]
+    assert dims["x0"] == [False, True] and "x2" in dims

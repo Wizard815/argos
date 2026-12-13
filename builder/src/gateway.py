@@ -33,7 +33,12 @@ RULE_FIELDS = ("models", "mcps", "mcp_mode", "expires_at", "blocked", "rpm", "tp
 SCHEDULER_LEVELS = ("none", "read", "control")
 
 
-def scheduler_refusal(rules: Optional[dict], method: str) -> str:
+# Writes a key with scheduler access "read" may still make: handing Argos a picture for the Images tray (an app such
+# as drawtoasset sending a drawing). It only adds a file to the gallery; it starts nothing.
+READ_KEY_WRITES = {("POST", "/api/images/upload")}
+
+
+def scheduler_refusal(rules: Optional[dict], method: str, path: str = "") -> str:
     """Why a key with these rules may not make this request outside the model API, or "" when it may.
 
     The settings that hold secrets (keys, password, providers, MCP servers) check for a login themselves and never
@@ -41,6 +46,8 @@ def scheduler_refusal(rules: Optional[dict], method: str) -> str:
     level = (rules or {}).get("scheduler") or "read"
     if level == "none":
         return "this API key may only use the model API (its scheduler access is none)"
+    if level == "read" and (method.upper(), path) in READ_KEY_WRITES:
+        return ""
     if level == "read" and method.upper() not in ("GET", "HEAD"):
         return ("this API key may only read Argos's state; give it scheduler access \"control\" "
                 "(Settings -> Security -> the key) to change things")

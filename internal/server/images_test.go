@@ -1,0 +1,359 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Wizard815/Argos/internal/config"
+)
+
+const testPixel = `{"kind":"image","defaults":{"style":"pixel art"},"output_node":"9","workflow":{
+ "6":{"class_type":"CLIPTextEncode","inputs":{"text":"{{style}}, {{prompt}}"}},
+ "9":{"class_type":"SaveImage","inputs":{"images":["6",0]}}}}`
+
+const testMesh = `{"kind":"mesh","defaults":{},"workflow":{
+ "1":{"class_type":"LoadImage","inputs":{"image":"{{image}}"}},
+ "9":{"class_type":"SaveGLB","inputs":{"mesh":["1",0],"filename_prefix":"3d/x"}}}}`
+
+func imagesServer(t *testing.T) (*Server, *stubRouter, *[]map[string]any, string) {
+	t.Helper()
+	wfDir, galDir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(wfDir, "img-pixel.json"), []byte(testPixel), 0o644)
+	os.WriteFile(filepath.Join(wfDir, "mesh-image.json"), []byte(testMesh), 0o644)
+	os.WriteFile(filepath.Join(wfDir, "not-routed.json"), []byte(testPixel), 0o644)
+	cfg := config.Config{ImageGalleryDir: galDir, Models: map[string]config.ModelConfig{
+		"comfyui": {Cmd: "argos-comfy serve --listen :${PORT} --comfy http://127.0.0.1:1 --workflows " + wfDir,
+			Aliases: []string{"img-pixel", "mesh-image"}},
+		"qwen": {Cmd: "llama-server -m x.gguf"},
+	}}
+	var calls []map[string]any
+	local := newStubRouter([]string{"comfyui", "img-pixel", "mesh-image", "qwen"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var got map[string]any
+		json.Unmarshal(body, &got)
+		if got == nil {
+			got = map[string]any{}
+		}
+		got["_path"] = r.URL.Path
+		calls = append(calls, got)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/chat/completions" {
+			io.WriteString(w, `{"choices":[{"message":{"content":"<think>hm</think>Sure:\n`+"```json\\n"+`{\"prompt\": \"old dwarf, blue cloak\", \"negative_prompt\": \"helmet\"}`+"\\n```"+`"}}]}`)
+			return
+		}
+		if r.URL.Path == "/v1/meshes/generations" {
+			io.WriteString(w, `{"data":[{"b64_data":"`+base64.StdEncoding.EncodeToString([]byte("glTF"))+`","mime_type":"model/gltf-binary","seed":9,"preview_b64":"`+base64.StdEncoding.EncodeToString([]byte("prev"))+`"}]}`)
+			return
+		}
+		io.WriteString(w, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString([]byte("png1"))+`","seed":5},{"b64_json":"`+base64.StdEncoding.EncodeToString([]byte("png2"))+`","seed":6}]}`)
+	}
+	return newTestServerWithConfig(cfg, local), local, &calls, galDir
+}
+
+func doJSON(t *testing.T, s *Server, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = strings.NewReader(string(b))
+	}
+	req := httptest.NewRequest(method, path, r)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	var out map[string]any
+	json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+func TestImages_WorkflowsListOnlyRoutableOnes(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	code, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	if code != 200 {
+		t.Fatalf("code %d", code)
+	}
+	var ids []string
+	for _, w := range out["workflows"].([]any) {
+		ids = append(ids, w.(map[string]any)["id"].(string))
+	}
+	if strings.Join(ids, ",") != "img-pixel,mesh-image" {
+		t.Fatalf("ids = %v", ids)
+	}
+	probs, _ := json.Marshal(out["problems"])
+	if !strings.Contains(string(probs), "not-routed is not an alias") {
+		t.Fatalf("problems = %s", probs)
+	}
+	mesh := out["workflows"].([]any)[1].(map[string]any)
+	if mesh["needs_image"] != true || mesh["kind"] != "mesh" {
+		t.Fatalf("mesh = %v", mesh)
+	}
+}
+
+func TestImages_GenerateSavesRateListDelete(t *testing.T) {
+	s, _, calls, galDir := imagesServer(t)
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{
+		"model": "img-pixel", "prompt": "a dwarf", "n": 2, "size": "512x512", "vars": map[string]any{"style": "16-bit"}})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, out)
+	}
+	if (*calls)[0]["_path"] != "/v1/images/generations" || (*calls)[0]["n"] != float64(2) {
+		t.Fatalf("call = %v", (*calls)[0])
+	}
+	entries := out["entries"].([]any)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %v", entries)
+	}
+	first := entries[0].(map[string]any)
+	id := first["id"].(string)
+	if first["seed"] != float64(5) || first["prompt"] != "a dwarf" || first["batch"] == "" {
+		t.Fatalf("entry = %v", first)
+	}
+	if b, _ := os.ReadFile(filepath.Join(galDir, first["file"].(string))); string(b) != "png1" {
+		t.Fatalf("file = %q", b)
+	}
+
+	code, out = doJSON(t, s, http.MethodPost, "/api/images/"+id, map[string]any{"stars": 4, "note": "nice beard"})
+	if code != 200 || out["stars"] != float64(4) {
+		t.Fatalf("rate %d %v", code, out)
+	}
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/"+id, map[string]any{"stars": 9}); code != 400 {
+		t.Fatalf("9 stars accepted: %d", code)
+	}
+	_, out = doJSON(t, s, http.MethodGet, "/api/images?min_stars=3", nil)
+	if out["total"] != float64(1) {
+		t.Fatalf("starred list = %v", out)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/images/"+id+"/file", nil)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 200 || w.Body.String() != "png1" || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("file %d %q %s", w.Code, w.Body.String(), w.Header().Get("Content-Type"))
+	}
+
+	if code, _ := doJSON(t, s, http.MethodDelete, "/api/images/"+id, nil); code != 200 {
+		t.Fatalf("delete %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(galDir, first["file"].(string))); !os.IsNotExist(err) {
+		t.Fatal("file left behind")
+	}
+	_, out = doJSON(t, s, http.MethodGet, "/api/images", nil)
+	if out["total"] != float64(1) {
+		t.Fatalf("after delete = %v", out["total"])
+	}
+}
+
+func TestImages_SendPictureTo3D(t *testing.T) {
+	s, _, calls, _ := imagesServer(t)
+	_, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "img-pixel", "prompt": "a dwarf"})
+	src := out["entries"].([]any)[0].(map[string]any)["id"].(string)
+
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image"})
+	if code != 400 || !strings.Contains(out["error"].(string), "needs a picture") {
+		t.Fatalf("no picture: %d %v", code, out)
+	}
+	code, out = doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image", "source": src})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, out)
+	}
+	call := (*calls)[len(*calls)-1]
+	if call["_path"] != "/v1/meshes/generations" {
+		t.Fatalf("path %v", call["_path"])
+	}
+	if img, _ := base64.StdEncoding.DecodeString(call["image"].(string)); string(img) != "png1" {
+		t.Fatalf("image sent = %q", img)
+	}
+	e := out["entries"].([]any)[0].(map[string]any)
+	if e["mime"] != "model/gltf-binary" || !strings.HasSuffix(e["file"].(string), ".glb") || e["preview"] == "" || e["source"] != src {
+		t.Fatalf("mesh entry = %v", e)
+	}
+}
+
+func TestImages_PathsCannotLeaveTheGallery(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	for _, p := range []string{"/api/images/..%2F..%2Fetc%2Fpasswd/file", "/api/images/20261212-000000-zzzzzzzz/file", "/api/images/20261212-000000-0000abcd/secret"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code == 200 {
+			t.Errorf("%s served", p)
+		}
+	}
+	code, _ := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image", "source": "../../x"})
+	if code != 400 {
+		t.Fatalf("bad source: %d", code)
+	}
+	code, _ = doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "qwen", "prompt": "x"})
+	if code != 404 {
+		t.Fatalf("a chat model is not an image workflow: %d", code)
+	}
+}
+
+func TestImages_ErrorsPassThrough(t *testing.T) {
+	s, local, _, _ := imagesServer(t)
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(422)
+		io.WriteString(w, `{"error":{"message":"ComfyUI refused the workflow: node 4 (CheckpointLoaderSimple): Value not in list"}}`)
+	}
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "img-pixel", "prompt": "x"})
+	if code != 422 || !strings.Contains(out["error"].(string), "Value not in list") {
+		t.Fatalf("%d %v", code, out)
+	}
+}
+
+func TestImages_LabelsComeFromTheTemplate(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	_, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	w := out["workflows"].([]any)[0].(map[string]any)
+	if w["label"] != "img-pixel" {
+		t.Fatalf("no label falls back to the id, got %v", w["label"])
+	}
+}
+
+func TestImages_BulkRateDeleteAndZip(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	_, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "img-pixel", "prompt": "red soldier", "n": 2})
+	var ids []string
+	for _, e := range out["entries"].([]any) {
+		ids = append(ids, e.(map[string]any)["id"].(string))
+	}
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/bulk", map[string]any{"ids": ids, "action": "rate", "stars": 2})
+	if code != 200 || res["done"] != float64(2) {
+		t.Fatalf("rate %d %v", code, res)
+	}
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/bulk", map[string]any{"ids": []string{"../x"}, "action": "delete"}); code != 400 {
+		t.Fatalf("bad id should be refused, got %d", code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/images/zip?ids="+strings.Join(ids, ","), nil)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("zip %d %s", w.Code, w.Body)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	if len(names) != 4 || !strings.HasPrefix(names[0], "red-soldier-") {
+		t.Fatalf("zip files = %v", names)
+	}
+
+	code, res = doJSON(t, s, http.MethodPost, "/api/images/bulk", map[string]any{"ids": ids, "action": "delete"})
+	if code != 200 || res["done"] != float64(2) {
+		t.Fatalf("delete %d %v", code, res)
+	}
+	_, list := doJSON(t, s, http.MethodGet, "/api/images", nil)
+	if list["total"] != float64(0) {
+		t.Fatalf("left = %v", list)
+	}
+}
+
+func TestImages_CleanupSettings(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/settings", map[string]any{"cleanup_stars": 9}); code != 400 {
+		t.Fatalf("9 stars should be refused, got %d", code)
+	}
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/cleanup", map[string]any{}); code != 400 {
+		t.Fatalf("clean-up while off should say so, got %d", code)
+	}
+	_, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "img-pixel", "prompt": "x", "n": 2})
+	id := out["entries"].([]any)[0].(map[string]any)["id"].(string)
+	doJSON(t, s, http.MethodPost, "/api/images/"+id, map[string]any{"stars": 1})
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/settings", map[string]any{"cleanup_stars": 2, "cleanup_days": 0})
+	if code != 200 || res["would_prune"] != float64(1) {
+		t.Fatalf("settings %d %v", code, res)
+	}
+	code, res = doJSON(t, s, http.MethodPost, "/api/images/cleanup", map[string]any{})
+	if code != 200 || res["pruned"] != float64(1) {
+		t.Fatalf("cleanup %d %v", code, res)
+	}
+	_, list := doJSON(t, s, http.MethodGet, "/api/images", nil)
+	if list["total"] != float64(1) {
+		t.Fatalf("the unrated one stays, the 1-star one goes: %v", list)
+	}
+}
+
+func TestImages_RefineUsesTheChatModel(t *testing.T) {
+	s, _, calls, _ := imagesServer(t)
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/refine", map[string]any{"model": "qwen", "prompt": "dwarf"}); code != 400 {
+		t.Fatalf("no note should be refused, got %d", code)
+	}
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/refine", map[string]any{"model": "qwen", "prompt": "dwarf", "note": "older, blue cloak, no helmet"})
+	if code != 200 || out["prompt"] != "old dwarf, blue cloak" || out["negative_prompt"] != "helmet" {
+		t.Fatalf("refine %d %v", code, out)
+	}
+	last := (*calls)[len(*calls)-1]
+	msgs, _ := json.Marshal(last["messages"])
+	if last["model"] != "qwen" || !strings.Contains(string(msgs), "blue cloak") {
+		t.Fatalf("chat call = %v", last)
+	}
+}
+
+func TestImages_UploadIsAnInputForGenerate(t *testing.T) {
+	s, _, calls, _ := imagesServer(t)
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16)...)
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": base64.StdEncoding.EncodeToString([]byte("hello"))}); code != 400 {
+		t.Fatalf("not a picture should be refused, got %d", code)
+	}
+	code, up := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), "title": "my knight.png"})
+	if code != 200 || up["model"] != "upload" || up["title"] != "my knight" {
+		t.Fatalf("upload %d %v", code, up)
+	}
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image", "source": up["id"]})
+	if code != 200 {
+		t.Fatalf("generate %d %v", code, out)
+	}
+	if (*calls)[len(*calls)-1]["_path"] != "/v1/meshes/generations" {
+		t.Fatalf("calls = %v", *calls)
+	}
+	if out["entries"].([]any)[0].(map[string]any)["title"] != "my knight" {
+		t.Fatalf("mesh keeps the picture's name: %v", out)
+	}
+}
+
+func TestImages_ParseRefine(t *testing.T) {
+	if _, ok := parseRefine("no json here"); ok {
+		t.Fatal("no JSON should fail")
+	}
+	if out, ok := parseRefine(`{"prompt": " a "}`); !ok || out.Prompt != "a" {
+		t.Fatalf("got %v %v", out, ok)
+	}
+}
+
+func TestImages_UploadFromAnAppCarriesToResults(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16)...))
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "from": "draw to asset"}); code != 400 {
+		t.Fatalf("from must be an app name, got %d", code)
+	}
+	if code, _ := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "from": "drawtoasset", "ref": "a\nb"}); code != 400 {
+		t.Fatalf("ref must be one line, got %d", code)
+	}
+	code, up := doJSON(t, s, http.MethodPost, "/api/images/upload", map[string]any{"image": png, "title": "goblin", "from": "drawtoasset", "ref": "goblins/v12"})
+	if code != 200 || up["from"] != "drawtoasset" || up["ref"] != "goblins/v12" {
+		t.Fatalf("upload %d %v", code, up)
+	}
+	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{"model": "mesh-image", "source": up["id"]})
+	if code != 200 {
+		t.Fatalf("generate %d %v", code, out)
+	}
+	e := out["entries"].([]any)[0].(map[string]any)
+	if e["from"] != "drawtoasset" || e["ref"] != "goblins/v12" || e["source"] != up["id"] {
+		t.Fatalf("the mesh says where its picture came from: %v", e)
+	}
+}

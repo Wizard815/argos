@@ -130,6 +130,16 @@ room for it, and picks:
 2. within 10% of each other: the PC running fewer models;
 3. then the PC with the most free VRAM.
 
+**Priority.** Under Default for profiles, each PC has a rank: First, High,
+Neutral (the default), Low, Last (saved as `"priority"` in the prefs file).
+Any PC only looks at the highest-ranked PCs that have the file and room;
+the steps above choose between PCs of the same rank. A model too big for a
+first-ranked PC goes to the next rank down.
+
+Placement is per PC first, then per GPU: once a PC wins, the model goes on
+its card with the fewest models and the most room, or over several of its
+cards when it is too big for one.
+
 A PC the profile never ran on counts as the middle of the others, so it gets
 tried. Speeds show in the Cluster table's **Speed** column. What goes wrong:
 speeds live in memory, so a restart learns them again; a loaded model stays

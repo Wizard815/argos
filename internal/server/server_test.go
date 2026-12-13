@@ -339,6 +339,28 @@ func TestServer_AudioAPIRewritesUpstreamPath(t *testing.T) {
 	}
 }
 
+func TestServer_MeshGenerationsRouteByModel(t *testing.T) {
+	var gotPath string
+	local := newStubRouter([]string{"mesh-dnd"}, "")
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+	}
+	s := newTestServer(local)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/meshes/generations", strings.NewReader(`{"model":"mesh-dnd","prompt":"a dwarf"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK || gotPath != "/v1/meshes/generations" {
+		t.Fatalf("status=%d path=%q body=%q", w.Code, gotPath, w.Body.String())
+	}
+	if got := captureFieldsFor("/v1/meshes/generations"); got != captureReqAll|captureRespHeaders {
+		t.Errorf("a GLB answer should not be captured: %v", got)
+	}
+}
+
 func TestServer_UnknownPathReturns404(t *testing.T) {
 	s := newTestServer(newStubRouter(nil, ""))
 
@@ -442,26 +464,49 @@ func TestServer_Running(t *testing.T) {
 	}
 }
 
+// TestServer_Preload verifies preload success follows the model's process
+// state rather than the upstream's response to GET /.
 func TestServer_Preload(t *testing.T) {
-	local := newStubRouter([]string{"m1"}, "ok")
-	s := newTestServer(local)
-	s.cfg = config.Config{Hooks: config.HooksConfig{
-		OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
-	}}
+	tests := []struct {
+		name    string
+		status  int
+		state   process.ProcessState
+		success bool
+	}{
+		{"ready, upstream has no route for /", http.StatusNotFound, process.StateReady, true},
+		{"ready, upstream serves /", http.StatusOK, process.StateReady, true},
+		{"failed to start", http.StatusBadGateway, "", false},
+		{"not ready", http.StatusOK, process.StateStarting, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			local := newStubRouter([]string{"m1"}, "")
+			local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+				if tt.state != "" {
+					local.running = map[string]process.ProcessState{"m1": tt.state}
+				}
+				w.WriteHeader(tt.status)
+			}
+			s := newTestServer(local)
+			s.cfg = config.Config{Hooks: config.HooksConfig{
+				OnStartup: config.HookOnStartup{Preload: []string{"m1"}},
+			}}
 
-	got := make(chan swaputil.ModelPreloadedEvent, 1)
-	cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
-	defer cancel()
+			got := make(chan swaputil.ModelPreloadedEvent, 1)
+			cancel := event.On(func(e swaputil.ModelPreloadedEvent) { got <- e })
+			defer cancel()
 
-	s.startPreload()
+			s.startPreload()
 
-	select {
-	case e := <-got:
-		if e.ModelName != "m1" || !e.Success {
-			t.Errorf("event=%+v want {ModelName:m1 Success:true}", e)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("preload event not received")
+			select {
+			case e := <-got:
+				if e.ModelName != "m1" || e.Success != tt.success {
+					t.Errorf("event=%+v want {ModelName:m1 Success:%v}", e, tt.success)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("preload event not received")
+			}
+		})
 	}
 }
 

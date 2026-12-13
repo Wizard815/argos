@@ -21,6 +21,8 @@ COPY . .
 RUN make linux-amd64
 # argos-node: runs a model on another PC when the pool places it there (see docker/node)
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o build/argos-node ./cmd/argos-node
+# argos-comfy: serves ComfyUI workflows as image and 3D models (docker/comfyui)
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o build/argos-comfy ./cmd/argos-comfy
 
 # ---- runtime: your llama.cpp image plus Argos ----
 FROM ${BASE_IMAGE}:${BASE_TAG}
@@ -34,6 +36,16 @@ RUN command -v curl >/dev/null 2>&1 || (apt-get update \
 RUN command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 || (apt-get update \
     && apt-get install -y --no-install-recommends openssh-client \
     && rm -rf /var/lib/apt/lists/*)
+
+# The libraries Blender needs for Images -> From a drawing (headless, Mesa on the CPU, ~60 MB). Blender itself
+# (~400 MB) is installed from Engines -> Others into /data/runners/blender, so it survives rebuilds; these
+# libraries are what it needs from the image. ARGOS_BLENDER_LIBS=0 leaves them out (Blender then runs in an
+# argos-blender container, docker/blender).
+ARG ARGOS_BLENDER_LIBS=1
+RUN if [ "$ARGOS_BLENDER_LIBS" = "1" ]; then apt-get update \
+    && apt-get install -y --no-install-recommends libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon0 \
+       libxi6 libxrender1 libxxf86vm1 libxfixes3 libsm6 libx11-6 libxext6 xz-utils \
+    && rm -rf /var/lib/apt/lists/*; fi
 
 # uv brings its own Python, so the base image does not need one
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -62,6 +74,9 @@ ENV PATH="/opt/venv/bin:/app/bin:$PATH"
 
 COPY --from=engine /src/build/argos-linux-amd64 /app/argos
 COPY --from=engine /src/build/argos-node /app/bin/argos-node
+COPY --from=engine /src/build/argos-comfy /app/bin/argos-comfy
+# the shipped ComfyUI workflow templates; copy them to /data/comfy/workflows to change them
+COPY docker/comfyui/workflows /app/comfy-workflows
 # The remote-llama wrapper ships in the image so /app/bin/remote-llama always
 # exists and is executable. A host mount can still shadow it -- that is how it
 # stays editable without a rebuild -- and the entrypoint re-asserts the mode on

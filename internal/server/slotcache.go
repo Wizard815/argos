@@ -30,6 +30,11 @@ type savedSlot struct {
 	file string
 	sig  string
 	at   time.Time
+	// a saved context queued for the model's start (savedctx.go): the
+	// conversation it holds, pointed at the slot once loaded
+	key   uint64
+	first string
+	name  string
 }
 
 var slotCache = struct {
@@ -150,6 +155,10 @@ func restoreSlots(model, proxy, cmd string) {
 			continue
 		}
 		log.Infof("slot cache: %s slot %d restored from %s in %s", model, s.slot, s.file, time.Since(t0).Round(time.Millisecond))
+		if s.name != "" {
+			sharedAffinity.pointAt(model, s.slot, s.key)
+			sharedAffinity.noteSlot(model, s.slot, s.key, s.first)
+		}
 	}
 }
 
