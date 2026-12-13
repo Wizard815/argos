@@ -798,7 +798,7 @@ button.chip.on .muted { color: inherit; opacity: .75; }
 .seg.cluster-mode button { text-align: left; padding: 10px 12px; min-height: 44px; font-size: 13px; }
 .seg.cluster-mode button .muted { margin-top: 3px; white-space: normal; }
 
-/* Auto-tune live board: benchboard's layout in Argos's cards */
+/* Auto-tune live board: L.A.B's (Live Argos Board) layout in Argos's cards */
 .at-live .card-head h2 { font-size: 15px; }
 .at-gpus { display: grid; gap: 6px; margin-bottom: 12px; }
 .at-gpus:empty { display: none; }
