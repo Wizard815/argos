@@ -26,6 +26,7 @@
     <button class="nav-item" data-view="models"><i data-icon="package"></i>Models<span class="meta" id="navModels"></span></button>
     <button class="nav-item" data-view="profiles"><i data-icon="bookmark"></i>Profiles<span class="meta" id="navProfiles"></span></button>
     <button class="nav-item" data-view="playground"><i data-icon="play"></i>Playground<span class="meta" id="navPlayground">idle <span class="dot"></span></span></button>
+    <button class="nav-item" data-view="images"><i data-icon="images"></i>Images</button>
     <button class="nav-item" data-view="perf"><i data-icon="chart"></i>Benchmarks<span class="meta" id="navPerf"></span></button>
     <button class="nav-item" data-view="inventory"><i data-icon="database"></i>Inventory<span class="meta" id="navInventory"></span></button>
     <button class="nav-item" data-view="schedule"><i data-icon="layers"></i>Schedule<span class="meta" id="navSchedule"></span></button>
@@ -581,6 +582,17 @@
       </div>
     </section>
 
+    <!-- IMAGES -->
+    <section class="view" id="view-images">
+      <div class="view-head">
+        <div><h1>Images</h1><p class="sub">Pictures, pixel art and 3D models from ComfyUI. Everything you make is kept in the gallery with its prompt, seed and your stars.</p></div>
+      </div>
+      <div class="img-layout">
+        <div class="img-form stack" id="imgForm" aria-label="Make pictures and 3D models"></div>
+        <div class="img-results stack" id="imgGallery" aria-label="Results and gallery"></div>
+      </div>
+    </section>
+
     <!-- ENV FLAGS -->
     <section class="view" id="view-env">
       <div class="view-head">
@@ -680,5 +692,6 @@
 <datalist id="list-loadmode"><option value="dio"></option><option value="mmap"></option></datalist>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/static/app.js"></script>
+<script src="/static/images.js"></script>
 </body>
 </html>
