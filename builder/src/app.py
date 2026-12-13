@@ -420,6 +420,8 @@ def create_app(config: dict | None = None) -> Flask:
     tune_dir = cfg.get("AUTOTUNE_DIR") or os.path.join(os.path.dirname(os.path.abspath(cfg["RUNS_DIR"])), "autotune")
     app.extensions["pb"].autotune = Tuner(tune_dir, lambda: make_rig(app.extensions["pb"]), on_done=tune_done,
                                           context=app.app_context)
+    from .autotune import memory_source as tune_memory
+    memory.extra_sources.append(tune_memory(app.extensions["pb"].autotune))  # what each tune found, for the assistant
     from . import gputools
     gputools.configure(settings.get("gpu"))
     app.config["GPU_TOOLS_DIR"] = gpu_tools_dir = cfg.get("GPU_TOOLS_DIR") or os.path.join(

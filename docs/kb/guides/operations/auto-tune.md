@@ -64,13 +64,23 @@ details.
 
 ## Live board
 
-**Live board ↗** beside the tune's title opens `/autotune/board` in a new
-tab: a full-screen view in the benchboard style. It shows the GPUs (VRAM,
-temperature, power, busy), the stages with a square per run, what the run
-is doing now (the model's log while it loads, the answer as it streams with
-its speed, each speed test and checklist), a killed run and why for 30 s,
-and the best run so far against the default. The GPU band uses the same readings as the
-Usage view; with no readings it is left out.
+The top of the Auto-tune tab is the tune's live board, laid out like the
+labs benchboard. While a tune runs it shows the GPUs (VRAM, temperature,
+power, busy; the cards the run uses are marked), the stages with a square
+per run, what the run is doing now (the model's log while it loads, the
+answer as it streams with its speed, each speed test and checklist), a
+killed run and why for 30 s, the best run so far against the default, and
+the newest runs. Click a square or a run for its details.
+
+## What the assistant remembers
+
+Every finished tune goes into the assistant's memory: one record for the
+tune (what you asked for, the default, the best, each change's score, what
+was killed and why, the profiles) and one per run. They are embedded like
+checklist runs, so "what's the best ubatch for Qwen3-14B on two cards" or
+"why did the q4_0 cache fail" finds them. The speed tests are also in
+Benchmarks and the checklist runs in Checklists, which the memory already
+holds.
 
 ## Tests
 

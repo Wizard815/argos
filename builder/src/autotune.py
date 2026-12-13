@@ -1451,3 +1451,82 @@ def shell_quote(s: str) -> str:
 
 __all__ = ["FRAMES", "Rig", "RunFailed", "Session", "Tune", "TuneError", "Tuner", "apply", "describe", "frames_from_text",
            "normalize", "repeats_itself", "score", "stream_chat", "weights_for"]
+
+
+# ----- memory: what each tune found, for the assistant ---------------------------------------------------------
+def memory_records(t: dict) -> list[tuple[str, str, float, str]]:
+    """A finished tune as memory records: one for the tune (request, default, best, what helped, what broke, the
+    profiles), and one per run that counted or was killed, so "what's the best ubatch for qwen on two MI50s" or
+    "why did q4_0 cache fail" finds it."""
+    from datetime import datetime
+    tid, req, runs = t.get("tune_id") or "", t.get("request") or {}, t.get("runs") or []
+    when = datetime.fromtimestamp(t.get("started_at") or 0).strftime("%Y-%m-%d")
+    ended = float(t.get("ended_at") or t.get("started_at") or 0)
+    bubbles = ", ".join(k + ("+" if v == 2 else "") for k, v in (req.get("frames") or {}).items() if v)
+
+    def nums(m: dict) -> str:
+        bits = []
+        if m.get("decode") is not None:
+            bits.append(f"writes {m['decode']:.1f} t/s")
+        if m.get("prefill") is not None:
+            bits.append(f"reads {m['prefill']:.0f} t/s")
+        if m.get("ttft_ms") is not None:
+            bits.append(f"first token {m['ttft_ms']:.0f} ms")
+        if m.get("ctx"):
+            bits.append(f"{m['ctx']} context per chat")
+        if m.get("quality") is not None:
+            bits.append(f"checklists {m['quality']:.0f}%")
+        if m.get("load_s") is not None:
+            bits.append(f"loads in {m['load_s']:.0f} s")
+        return ", ".join(bits)
+
+    out = []
+    done = [r for r in runs if r.get("status") in ("ok", "failed")]
+    default = next((r for r in done if r.get("stage") == "default" and r.get("status") == "ok"), None)
+    best = next((r for r in done if r.get("n") == t.get("best")), None)
+    helped = sorted((r for r in done if r.get("stage") == "search" and r.get("status") == "ok" and r.get("score") is not None),
+                    key=lambda r: -r["score"])
+    killed = [r for r in done if r.get("status") == "failed"]
+    text = (f"Auto-tune {when} of {', '.join(req.get('models') or []) or 'a custom command'}"
+            + (f" for “{req['text'][:200]}”" if req.get("text") else "") + (f" ({bubbles})" if bubbles else "")
+            + f": {t.get('state')}, {len(done)} runs, {len(killed)} killed."
+            + (f" Default: {default['desc']}, {nums(default.get('metrics') or {})}." if default else "")
+            + (f" Best (score {best.get('score')} x the default): {best['desc']}, {nums(best.get('metrics') or {})}." if best else "")
+            + (" Changes by score: " + "; ".join(f"{r['label']} {r['score']:.2f}" for r in helped[:6]) + "." if helped else "")
+            + (" Worst changes: " + "; ".join(f"{r['label']} {r['score']:.2f}" for r in helped[-3:]) + "." if len(helped) > 6 else "")
+            + (" Killed: " + "; ".join(f"{r['label']}: {(r.get('reason') or '')[:120]}" for r in killed[:6]) + "." if killed else "")
+            + (" Saved profiles: " + "; ".join(f"{p.get('name')} ({p.get('desc')})" for p in t.get("profiles") or []) + "." if t.get("profiles") else "")
+            + (f" Error: {t['error']}" if t.get("error") else ""))
+    out.append(("autotune", tid, ended, text))
+    for r in done:
+        m = r.get("metrics") or {}
+        rt = (f"Auto-tune run {when} #{r.get('n')} ({r.get('stage')}, {r.get('label')}): {r.get('desc')}. "
+              + (f"Counted: {nums(m)}, score {r.get('score')} x the default" + (f"; misses: {'; '.join(r['misses'])}" if r.get("misses") else "")
+                 if r.get("status") == "ok" else f"Killed: {r.get('reason')}")
+              + f". Command: {(r.get('command') or '')[:300]}")
+        out.append(("autotune-run", f"{tid}|{r.get('n')}", float(r.get("ended_at") or ended), rt))
+    return out
+
+
+def memory_source(tuner: "Tuner") -> Callable[[], list]:
+    """Finished tunes as memory records. A finished tune's file never changes, so each is read once."""
+    seen: dict[str, list] = {}
+
+    def tunes() -> list:
+        try:
+            names = {n[:-5] for n in os.listdir(tuner.folder) if n.endswith(".json")}
+        except OSError:
+            return []
+        for gone in set(seen) - names:
+            seen.pop(gone, None)
+        cur = tuner.current()
+        for tid in names - set(seen):
+            if cur is not None and cur.tune_id == tid:
+                continue
+            t = tuner.get(tid)
+            if not t or t.get("state") == "running":
+                continue
+            seen[tid] = memory_records(t)
+        return [rec for recs in seen.values() for rec in recs]
+
+    return tunes

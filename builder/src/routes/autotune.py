@@ -1,11 +1,10 @@
 """Playground -> Auto-tune: the form's choices, starting and watching a tune, and saving a run as a profile."""
 from __future__ import annotations
 
-import os
 import re
 import time
 
-from flask import Blueprint, request, send_from_directory
+from flask import Blueprint, request
 
 from ..autotune import FRAMES, LABELS, LIMITS, SUGGESTED_EXTRAS, Rig, Session, Tune, TuneError, describe, normalize, weights_for
 from ..command import parse_command
@@ -237,22 +236,7 @@ def get(tune_id):
         return err(str(exc))
     if not t:
         return err("no such tune", 404)
-    if request.args.get("view") == "board":  # the live board polls every second: only what it shows
-        t = dict(t)
-        t["runs"] = [{k: r.get(k) for k in ("n", "stage", "status", "score", "label", "desc", "reason", "metrics",
-                                            "misses", "started_at", "ended_at")} | {"gpus": (r.get("config") or {}).get("gpus")}
-                     for r in t.get("runs") or []]
-        t["log"] = (t.get("log") or [])[-12:]
     return ok(tune=t)
-
-
-@bp.get("/autotune/board")
-def board_page():
-    """Playground -> Auto-tune -> Live board: a full-screen view of a tune as it runs (?id=<tune>)."""
-    ui = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui")
-    resp = send_from_directory(ui, "autotune-board.html")
-    resp.headers["Cache-Control"] = "no-cache"
-    return resp
 
 
 @bp.post("/api/autotune/<tune_id>/stop")

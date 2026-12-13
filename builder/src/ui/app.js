@@ -3013,16 +3013,9 @@ function renderAt() {
   $("#atState").textContent = t && t.running ? "a tune is running" : "";
   if (!t) return;
   $("#atTitle").textContent = t.title;
-  $("#atBoard").href = `/autotune/board?id=${encodeURIComponent(t.tune_id)}`;
   fill($("#atPill"), h("span", { class: `pill ${t.running ? "warn" : t.state === "done" ? "ok" : "bad"}` }, t.running ? "running" : t.state));
-  const c = t.counts, req = t.request;
-  const best = t.runs.find((r) => r.n === t.best);
-  fill($("#atNow"), h("div", { class: "stack", style: "gap:6px" },
-    t.running ? h("div", {}, h("b", {}, AT_STAGE[t.stage] || t.stage), t.step ? ` · ${t.step}` : "") : h("div", {}, h("b", {}, t.state === "done" ? "Finished" : t.state === "stopped" ? "Stopped" : "Failed"), t.ended_at ? ` ${ago(t.ended_at)}, took ${Math.max(1, Math.round((t.ended_at - t.started_at) / 60))} min` : ""),
-    h("div", { class: "muted" }, `Search: ${c.search.ok} of ${req.search_runs} worked, ${c.search.failed} failed, ${c.search.skipped} skipped · Final: ${c.final.ok} of ${req.final_runs}`),
-    best ? h("div", {}, h("b", {}, t.running ? "Best so far: " : "Best: "), `#${best.n} ${best.desc} · writes ${num(best.metrics.decode)} t/s, reads ${num(best.metrics.prefill, 0)} t/s, first token ${num(best.metrics.ttft_ms, 0)} ms`) : null,
-    t.error ? h("p", { class: "hint warn" }, t.error) : null,
-    t.plan && t.plan.notes ? h("p", { class: "hint" }, "Assistant: ", t.plan.notes) : null));
+  $("#atBoard").hidden = false;
+  renderAtLive(t);
   fill($("#atProfiles"), t.profiles.length ? h("div", { class: "stack", style: "gap:8px" },
     t.summary ? h("p", { style: "margin:0" }, t.summary) : null,
     t.profiles.map((p) => h("div", { class: "launch" },
@@ -3036,6 +3029,132 @@ function renderAt() {
     t.log.slice(-60).reverse().map((l) => h("div", { class: "mono-sm" }, h("span", { class: "muted" }, new Date(l.t * 1000).toLocaleTimeString(), " "),
       l.level !== "info" ? h("span", { class: `pill ${l.level === "error" ? "bad" : "warn"}` }, l.level === "error" ? "error" : "killed / warn") : null, " ", l.text)))
     : h("div", { class: "empty" }, "Nothing yet."));
+}
+/* The live board (the labs benchboard's layout, in Argos's own cards): GPUs, stages, the run now, best so far. */
+const AT_GPU = { at: 0, rows: [] };
+async function atGpus() {
+  if (Date.now() - AT_GPU.at < 2000) return;
+  AT_GPU.at = Date.now();
+  try {
+    const d = await api("GET", "/api/gpu/latest");
+    const names = d.names || {};
+    AT_GPU.rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
+      .map((g) => ({ ...g, label: names[String(g.gpu)] || g.name || `GPU${g.gpu}` }));
+  } catch (e) { AT_GPU.rows = []; }
+}
+function atClock(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const hh = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, "0");
+  return hh ? `${hh}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+}
+function atBar(pct, text, cls = "") {
+  return h("div", { class: `at-bar ${cls}` }, h("i", { style: `width:${Math.max(0, Math.min(100, pct || 0)).toFixed(1)}%` }), h("span", {}, text));
+}
+function renderAtLive(t) {
+  const L = t.live || {}, runs = t.runs || [], req = t.request || {}, c = t.counts || {};
+  $("#atClock").textContent = `${atClock((t.ended_at || Date.now() / 1000) - t.started_at)} ${t.running ? "into the tune" : "in all"}`;
+  $("#atNow").textContent = t.running ? (t.step || "") : t.state === "done" ? `finished ${ago(t.ended_at)}` : t.state;
+  // GPUs: the same readings as the header, with the cards this run uses marked
+  const cur = runs.find((r) => r.n === L.n);
+  const using = new Set(((cur && cur.config && cur.config.gpus) || []).map(String));
+  fill($("#atGpus"), t.running && AT_GPU.rows.length ? AT_GPU.rows.map((g) => {
+    const used = (g.mem_used_mb || 0) / 1024, tot = (g.mem_total_mb || 1) / 1024;
+    return h("div", { class: `at-gpu${using.has(String(g.gpu)) ? " on" : ""}` },
+      h("div", { class: "lab" }, h("b", {}, g.label), h("span", { class: "muted" }, `GPU${g.gpu}${using.has(String(g.gpu)) ? " · this run" : ""}`)),
+      atBar(used / tot * 100, `${used.toFixed(1)} / ${tot.toFixed(0)} GB`),
+      h("span", { class: "v" }, g.temp_c != null ? `${Math.round(g.temp_c)}°C` : DASH),
+      h("span", { class: "v" }, g.power_w != null ? `${Math.round(g.power_w)} W` : DASH),
+      h("span", { class: "v" }, g.util != null ? `${Math.round(g.util)}% busy` : DASH));
+  }) : []);
+  // left: the stages, then a square per run
+  const order = ["default", "search", "final", "naming"], on = t.running ? order.indexOf(t.stage) : -1;
+  const goal = { default: 1, search: req.search_runs, final: req.final_runs };
+  const stageRow = ([k, label], i) => {
+    const cc = c[k] || { ok: 0, failed: 0 };
+    const done = on > i || (!t.running && (k === "naming" ? t.profiles.length : cc.ok + cc.failed));
+    const side = k === "naming" ? (t.profiles.length ? `${t.profiles.length} saved` : "") : `${cc.ok} / ${goal[k] || "?"}${cc.failed ? ` · ${cc.failed} killed` : ""}`;
+    return h("div", { class: `at-step${i === on ? " on" : done ? " done" : ""}` },
+      h("span", { class: "mk" }, i === on ? "▸" : done ? "✓" : "○"), h("span", {}, label), h("span", { class: "s" }, side));
+  };
+  const ok = runs.filter((r) => r.status === "ok").length, bad = runs.filter((r) => r.status === "failed").length;
+  fill($("#atStages"),
+    h("h3", { class: "sub-h" }, "Stages"),
+    [["default", "Default launch"], ["search", "Search"], ["final", "Final test"], ["naming", "Name and save"]].map(stageRow),
+    h("h3", { class: "sub-h", style: "margin-top:14px" }, "Runs"),
+    h("div", { class: "at-big" }, String(ok), h("small", {}, ` counted${bad ? ` · ${bad} killed` : ""}`)),
+    h("div", { class: "at-dots" }, runs.map((r) => h("i", {
+      class: `${r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : r.status === "running" ? "now" : "skip"}${r.n === t.best ? " best" : ""}`,
+      title: `#${r.n} ${r.label}: ${r.status}${r.reason ? " · " + r.reason : ""}`, onclick: () => atRunDetails(r) }))),
+    h("div", { class: "at-key muted" }, h("span", { class: "ok" }, "counted"), h("span", { class: "bad" }, "killed"), h("span", { class: "now" }, "now"), h("span", { class: "skip" }, "skipped")),
+    t.error ? h("p", { class: "hint warn" }, t.error) : null,
+    t.plan && t.plan.notes ? h("p", { class: "hint" }, "Assistant: ", t.plan.notes) : null);
+  // middle: what the run is doing right now
+  fill($("#atCur"), atCurrent(t, L));
+  const out = $("#atCur .at-out");
+  if (out) out.scrollTop = out.scrollHeight;
+  // right: best so far against the default, and the newest runs
+  const def = runs.find((r) => r.stage === "default" && r.status === "ok"), best = runs.find((r) => r.n === t.best);
+  const vs = (label, key, unit, digits) => {
+    const a = best && best.metrics[key], b = def && def.metrics[key];
+    if (a == null) return null;
+    const top = Math.max(a, b || 0) || 1;
+    return h("div", { class: "at-vs" }, h("span", {}, label),
+      h("div", {}, atBar(a / top * 100, `${num(a, digits)} ${unit}`), b != null && best !== def ? atBar(b / top * 100, `default ${num(b, digits)}`, "dim") : null));
+  };
+  fill($("#atBest"),
+    h("h3", { class: "sub-h" }, t.running ? "Best so far" : "Best"),
+    best ? [h("div", { class: "at-big" }, best.score != null ? `${num(best.score, 2)}×` : DASH, h("small", {}, " the default")),
+      h("div", { class: "at-hl", title: best.desc }, `#${best.n} · ${best.label}`),
+      vs("Writing", "decode", "t/s", 1), vs("Reading", "prefill", "t/s", 0), vs("First token", "ttft_ms", "ms", 0), vs("Context", "ctx", "", 0), vs("Checklists", "quality", "%", 0)]
+      : h("div", { class: "empty" }, "No run has counted yet."),
+    h("h3", { class: "sub-h", style: "margin-top:14px" }, "Newest runs"),
+    runs.slice(-8).reverse().map((r) => h("div", { class: `at-run${r.status === "running" ? " on" : ""}`, title: r.reason || r.desc, onclick: () => atRunDetails(r) },
+      h("span", { class: `mk ${r.status === "ok" ? "ok" : r.status === "failed" ? "bad" : ""}` }, r.status === "ok" ? "✓" : r.status === "failed" ? "✗" : r.status === "running" ? "▸" : "–"),
+      h("span", { class: "muted" }, `#${r.n}`), h("span", { class: "l" }, r.label),
+      h("span", { class: `s${r.status === "failed" ? " bad" : ""}` }, r.status === "ok" ? `${num(r.score, 2)}×` : r.status === "running" ? "now" : (r.reason || r.status)))));
+}
+function atCurrent(t, L) {
+  if (!L.n) return h("div", { class: "empty" }, t.running ? (t.step || "Starting…") : "Nothing ran yet.");
+  const ended = L.status && L.status !== "running";
+  const el = (ended ? L.ended : Date.now() / 1000) - L.started;
+  let big = null, unit = "", sm = "", body = [];
+  if (ended) {
+    const m = L.metrics || {};
+    if (L.status === "ok") { big = num(L.score, 2); unit = "× default"; }
+    body.push(h("div", { class: `at-verdict ${L.status === "ok" ? "ok" : "bad"}` }, L.status === "ok" ? "✓ Counted" : L.status === "failed" ? "✗ Killed" : L.status));
+    if (L.reason) body.push(h("p", { class: "hint warn" }, L.reason));
+    if (L.status === "ok") body.push(h("table", { class: "dense" }, h("tbody", {}, [["Writing", m.decode, "t/s", 1], ["Reading", m.prefill, "t/s", 0], ["First token", m.ttft_ms, "ms", 0],
+      ["Context per chat", m.ctx, "", 0], ["Checklists", m.quality, "%", 0], ["Load time", m.load_s, "s", 1]].filter((x) => x[1] != null)
+      .map(([k, v, u, d]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, `${num(v, d)} ${u}`))))));
+  } else if (L.phase === "loading" || L.phase === "starting") {
+    sm = "loading the model";
+    body.push(h("pre", { class: "pre log at-log" }, (L.lines || []).join("\n") || "Waiting for the server's first log line…"));
+  } else if (L.phase === "answer") {
+    big = L.tok_s != null ? num(L.tok_s, 1) : null; unit = "t/s"; sm = L.ttft_ms != null ? `first token ${num(L.ttft_ms, 0)} ms` : "waiting for the first token";
+    body.push(h("div", { class: "at-out md" }, markdown(L.text || ""), h("span", { class: "at-cursor" })));
+  } else if (L.phase === "speed") {
+    const last = (L.speeds || []).slice(-1)[0];
+    big = last ? num(last.decode, 1) : null; unit = "t/s"; sm = `speed test ${(L.speed_of || [1])[0]} of ${(L.speed_of || [1, 1])[1]}`;
+    body.push(h("table", { class: "dense" }, h("thead", {}, h("tr", {}, h("th", {}, "Test"), h("th", {}, "Reading"), h("th", {}, "Writing"))),
+      h("tbody", {}, (L.speeds || []).map((x) => h("tr", {}, h("td", {}, x.test), h("td", { class: "num" }, `${num(x.prefill, 0)} t/s`), h("td", { class: "num" }, `${num(x.decode, 1)} t/s`))),
+        h("tr", {}, h("td", { colspan: 3, class: "muted" }, "▸ running…")))));
+  } else if (L.phase === "checklist") {
+    const p = (L.checks || []).reduce((a, x) => a + x.passed, 0), n = (L.checks || []).reduce((a, x) => a + x.total, 0);
+    if (n) { big = String(p); unit = `/ ${n} passed`; }
+    sm = `checklist ${L.checklist || ""}`;
+    body.push(h("table", { class: "dense" }, h("tbody", {}, (L.checks || []).map((x) => h("tr", {}, h("td", {}, h("span", { class: x.ok ? "ok-text" : "bad-text" }, x.ok ? "✓ " : "✗ "), x.name), h("td", { class: "num" }, `${x.passed} / ${x.total}`))),
+      h("tr", {}, h("td", { colspan: 2, class: "muted" }, `▸ ${L.checklist || ""} running…`)))));
+  }
+  if (L.text && !["answer", "loading", "starting"].includes(L.phase))
+    body.push(h("h3", { class: "sub-h", style: "margin-top:12px" }, `First answer${L.ttft_ms != null ? ` · first token ${num(L.ttft_ms, 0)} ms` : ""}${L.tok_s ? ` · ${num(L.tok_s, 1)} t/s` : ""}`),
+      h("div", { class: "at-out md dim" }, markdown(L.text)));
+  // a killed run is replaced in a second: keep it in view for 30 s
+  const k = (t.runs || []).filter((r) => r.status === "failed" && r.n !== L.n && Date.now() / 1000 - (r.ended_at || 0) < 30).slice(-1)[0];
+  return [h("div", { class: "at-cur-head" },
+      h("div", { class: "q" }, h("h3", { class: "sub-h" }, `Run ${L.n} · ${L.stage} · ${atClock(el)}`), h("div", { class: "at-hl" }, L.label || ""),
+        h("div", { class: "muted mono-sm" }, L.desc || ""), !ended && L.what ? h("div", { class: "muted mono-sm" }, L.what) : null),
+      h("div", { class: "big" }, big != null ? h("div", { class: "at-big" }, big, h("small", {}, ` ${unit}`)) : null, h("div", { class: "muted mono-sm" }, sm))),
+    k ? h("div", { class: "at-killed", title: k.reason }, h("b", {}, `✗ Killed #${k.n}`), ` ${k.label}: ${k.reason}`) : null, ...body];
 }
 function renderAtRuns() {
   const t = AT.tune;
@@ -3093,8 +3212,8 @@ async function pollAt() {
   }
 }
 setInterval(() => {
-  if (atPane() && AT.tune && AT.tune.running) pollAt();
-}, 2000);
+  if (atPane() && AT.tune && AT.tune.running) { atGpus(); pollAt(); }
+}, 1000);
 function renderBench() {
   const r = BN.run;
   $("#bnStop").disabled = !(r && r.running);
