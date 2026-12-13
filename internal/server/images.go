@@ -339,7 +339,7 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 			preview, _ = base64.StdEncoding.DecodeString(d.Preview)
 		}
 		e := &gallery.Entry{Kind: string(wf.Kind), Model: wf.ID, Title: title, Prompt: req.Prompt, Negative: req.NegativePrompt,
-			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, From: from, Ref: ref, Batch: batch, Mime: mime,
+			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, From: from, Ref: ref, MadeBy: "ai", Batch: batch, Mime: mime,
 			Duration: took.Milliseconds() / int64(max(1, len(resp.Data)))}
 		if err := store.Save(e, data, preview); err != nil {
 			saveErr = "made, but not kept in the gallery: " + err.Error()
@@ -454,7 +454,8 @@ func upstreamMessage(b []byte) string {
 
 func (s *Server) handleImageList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := gallery.Filter{Kind: q.Get("kind"), Model: q.Get("model"), Batch: q.Get("batch"), Before: q.Get("before"), Limit: 60}
+	f := gallery.Filter{Kind: q.Get("kind"), Model: q.Get("model"), Batch: q.Get("batch"), Before: q.Get("before"), Limit: 60,
+		SteamSafe: q.Get("steam_safe") == "1"}
 	f.MinStars, _ = strconv.Atoi(q.Get("min_stars"))
 	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 && n <= 500 {
 		f.Limit = n
@@ -473,6 +474,9 @@ func (s *Server) handleImageList(w http.ResponseWriter, r *http.Request) {
 	}
 	if list == nil {
 		list = []gallery.Entry{}
+	}
+	for i := range list {
+		list[i].MadeBy = list[i].Maker()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": list, "total": total})
 }
@@ -843,7 +847,7 @@ func (s *Server) handleImageUpload(w http.ResponseWriter, r *http.Request) {
 		imgError(w, http.StatusBadRequest, "ref is one line of up to 200 characters")
 		return
 	}
-	e := &gallery.Entry{Kind: "image", Model: "upload", Title: title, From: from, Ref: ref, Mime: mime, Batch: gallery.NewID(time.Now())}
+	e := &gallery.Entry{Kind: "image", Model: "upload", Title: title, From: from, Ref: ref, MadeBy: "you", Mime: mime, Batch: gallery.NewID(time.Now())}
 	if err := store.Save(e, data, nil); err != nil {
 		imgError(w, http.StatusInternalServerError, err.Error())
 		return

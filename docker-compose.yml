@@ -8,6 +8,7 @@ services:
         BASE_TAG: ${BASE_TAG:-24.04}
         # 1: ffmpeg built into the image, so the ffmpeg add-on survives rebuilds
         ARGOS_FFMPEG: ${ARGOS_FFMPEG:-0}
+        ARGOS_BLENDER_LIBS: ${ARGOS_BLENDER_LIBS:-1}
     container_name: argos
     restart: unless-stopped
     ports:
@@ -27,6 +28,8 @@ services:
       # starting values for the Schedule page (setup.sh writes them to .env); the page can change them later
       - ARGOS_SCHEDULE_POOL=${ARGOS_SCHEDULE_POOL:-}
       - ARGOS_SCHEDULE_CARDS=${ARGOS_SCHEDULE_CARDS:-}
+      # only for Blender in its own container (docker/blender): the same token on both
+      - ARGOS_BLENDER_TOKEN=${ARGOS_BLENDER_TOKEN:-}
       # The database. LEAVE THIS UNSET to keep using the SQLite files under /data.
       #
       # It has no default on purpose. An earlier version defaulted it to the

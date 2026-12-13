@@ -41,6 +41,13 @@ type Entry struct {
 	// name for it (project/variant). Both carry over to results made from it.
 	From string `json:"from,omitempty"`
 	Ref  string `json:"ref,omitempty"`
+	// MadeBy is who made what's in the file, for Steam's AI disclosure:
+	// "ai" (a ComfyUI workflow), "blender" (the drawing panel: no AI) or
+	// "you" (an upload). Argos sets it from the route that saved the entry,
+	// never from what a caller sends. Empty on older entries: see Maker.
+	MadeBy string `json:"made_by,omitempty"`
+	// Rigged: the GLB has bones and weights (drawing panel models).
+	Rigged bool `json:"rigged,omitempty"`
 	// Batch groups the results of one request.
 	Batch   string `json:"batch"`
 	File    string `json:"file"`
@@ -212,13 +219,31 @@ func (s *Store) writeEntry(e *Entry) error {
 }
 
 // Filter narrows a listing.
+// Maker is MadeBy, worked out for entries saved before it existed: an upload
+// is yours, everything else came from a ComfyUI workflow.
+func (e Entry) Maker() string {
+	switch {
+	case e.MadeBy != "":
+		return e.MadeBy
+	case e.Model == "upload":
+		return "you"
+	default:
+		return "ai"
+	}
+}
+
+// SteamSafe: no generative AI made it (Blender or your own picture).
+func (e Entry) SteamSafe() bool { return e.Maker() != "ai" }
+
 type Filter struct {
-	Kind     string
-	Model    string
-	MinStars int
-	Batch    string
-	Limit    int
-	Before   string // ids older than this one (paging)
+	// SteamSafe keeps only entries no AI made.
+	SteamSafe bool
+	Kind      string
+	Model     string
+	MinStars  int
+	Batch     string
+	Limit     int
+	Before    string // ids older than this one (paging)
 }
 
 // List returns entries, newest first.
@@ -233,7 +258,7 @@ func (s *Store) List(f Filter) ([]Entry, int, error) {
 		if e.Pruned {
 			continue
 		}
-		if (f.Kind != "" && e.Kind != f.Kind) || (f.Model != "" && e.Model != f.Model) ||
+		if (f.SteamSafe && !e.SteamSafe()) || (f.Kind != "" && e.Kind != f.Kind) || (f.Model != "" && e.Model != f.Model) ||
 			e.Stars < f.MinStars || (f.Batch != "" && e.Batch != f.Batch) ||
 			(f.Before != "" && e.ID >= f.Before) {
 			continue

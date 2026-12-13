@@ -98,7 +98,18 @@ TYPES: dict[str, dict] = {
 ADDONS: dict[str, dict] = {
     "ffmpeg": {"label": "ffmpeg", "about": "Converts uploaded audio (m4a, mp3, ogg, webm, ...) to the 16 kHz WAV whisper reads, "
                                           "before Argos passes it on. CPU is all audio needs; GPU builds only help video."},
+    "blender": {"label": "Blender", "about": "Makes the 3D models of Images -> From a drawing: your drawing into a rigged, coloured "
+                                            "model with fixed algorithms, no AI. CPU only (about a second a model); about 400 MB."},
 }
+# Blender for the drawing panel: an LTS build, checked against its published sha256
+BLENDER_VERSION = "4.5.17"
+BLENDER_SHA256 = "b7d09d1aa7c346fed1e56390e815dbf1589d47324734fbad9e2007fe75ca0b8d"
+BLENDER_URL = f"https://download.blender.org/release/Blender{BLENDER_VERSION.rsplit('.', 1)[0]}/blender-{BLENDER_VERSION}-linux-x64.tar.xz"
+# the libraries Blender's headless renderer needs (Mesa on the CPU); the image has them when built with ARGOS_BLENDER_LIBS=1
+BLENDER_LIBS = ("libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon0 libxi6 libxrender1 libxxf86vm1 libxfixes3 "
+                "libsm6 libx11-6 libxext6 xz-utils")
+# add-ons that can also run in a container of their own: the path Argos checks there
+REMOTE_URL_ADDONS = {"blender": "/health"}
 
 
 def _find(root: str, names: tuple[str, ...], limit: int = 4000) -> str:
@@ -145,6 +156,11 @@ def detect(kind: str, folder: str) -> dict:
             return {"installed": False, "program": "", "detail": "no Python environment yet"}
         voices = len([f for f in os.listdir(os.path.join(folder, "api", "src", "voices", "v1_0"))]) if os.path.isdir(os.path.join(folder, "api", "src", "voices", "v1_0")) else 0
         return {"installed": model, "program": py, "detail": f"{voices} voices" + ("" if model else ", model not downloaded")}
+    if kind == "blender":
+        exe = os.path.join(folder, "blender" + EXE)
+        if not os.path.isfile(exe):
+            return {"installed": False, "program": "", "detail": "not installed"}
+        return {"installed": True, "program": exe, "detail": f"Blender in runners/blender"}
     if kind == "ffmpeg":
         exe = _find(folder, ("ffmpeg" + EXE,)) or shutil.which("ffmpeg") or ""
         return {"installed": bool(exe), "program": exe, "detail": "on PATH" if exe and not exe.startswith(folder) else ""}
@@ -205,6 +221,14 @@ def install_steps(kind: str, folder: str, device: str, opts: dict) -> list[dict]
         # the image deletes apt's package lists to stay small, so install alone finds no ffmpeg: update first.
         # This one lives in the container and is gone after a rebuild; ARGOS_FFMPEG=1 in .env builds it into the image.
         return [{"run": "(apt-get update && apt-get install -y --no-install-recommends ffmpeg) || echo 'install ffmpeg with your package manager'"}]
+    if kind == "blender":
+        if WINDOWS:
+            return []
+        libs = ("(command -v apt-get >/dev/null && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
+                f"--no-install-recommends {BLENDER_LIBS}) || echo 'install the GL libraries Blender needs with your package manager'")
+        get = (f'curl -fL --retry 3 -o blender.tar.xz "{BLENDER_URL}" && echo "{BLENDER_SHA256}  blender.tar.xz" | sha256sum -c - '
+               '&& tar -xJf blender.tar.xz --strip-components=1 && rm -f blender.tar.xz && ./blender --version | head -1')
+        return [{"run": libs}, {"run": get}]
     if kind == "custom":
         steps = [] if not repo or os.path.isdir(os.path.join(folder, ".git")) else [{"run": f'git clone --depth 1 "{repo}" "{folder}"', "cwd": os.path.dirname(folder)}]
         return steps + [{"run": line} for line in (opts.get("install") or "").splitlines() if line.strip()]
@@ -524,6 +548,21 @@ class Runners:
 
     def save(self, rec: dict) -> None:
         self.store.set_setting(RUNNERS_KEY, rec)
+        self.write_blender(rec.get("blender"))
+
+    def write_blender(self, r: Optional[dict]) -> None:
+        """runners/blender.json: where the engine's drawing panel sends Blender jobs ({"where": "url", "url"}
+        for an argos-blender container, else "here"). The token stays an env var (ARGOS_BLENDER_TOKEN)."""
+        if not r or not self.root():
+            return
+        where = self.where(r)
+        try:
+            os.makedirs(self.root(), exist_ok=True)
+            with open(os.path.join(self.root(), "blender.json"), "w", encoding="utf-8") as f:
+                json.dump({"where": where if r.get("enabled", True) else "off",
+                           "url": (r.get("opts") or {}).get("url", "").strip() if where == "url" else ""}, f)
+        except OSError:
+            pass
 
     # ----- where a runner runs: here, in another container over SSH, or a service already running -----
     servers = None  # the Servers registry, set by the app; needed for "another container over SSH"
@@ -533,7 +572,7 @@ class Runners:
         """"here" (installed in Argos), "server" (another container over SSH) or "url" (already running)."""
         o = r.get("opts") or {}
         w = str(o.get("where") or "").strip()
-        if w == "url" and r["kind"] in REMOTE_URL and str(o.get("url") or "").strip():
+        if w == "url" and (r["kind"] in REMOTE_URL or r["kind"] in REMOTE_URL_ADDONS) and str(o.get("url") or "").strip():
             return "url"
         if w == "server" and r["kind"] in REMOTE_SSH and str(o.get("server") or "").strip():
             return "server"

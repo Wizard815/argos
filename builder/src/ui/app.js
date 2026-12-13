@@ -6854,6 +6854,7 @@ function runnerCard(r) {
   const rocm = r.device === "rocm";
   const remote = r.remote || "";  // "url" or "server": nothing is installed in Argos
   const extra = remote ? [r.kind === "whisper" && remote === "server" ? opt("args", "Extra arguments (optional)", "--threads 8 --beam-size 5", "Added to every whisper-server Argos starts there.") : null]
+    : r.kind === "blender" ? []
     : r.addon ? [opt("program", "Use your own ffmpeg instead", "/opt/ffmpeg/bin/ffmpeg", "blank = the one installed here, else ffmpeg on PATH")]
     : r.kind === "kokoro" ? [opt("repo", "Git repository (optional)", "https://github.com/someone/Kokoro-FastAPI-fork", "blank = the official Kokoro-FastAPI"),
       rocm ? torchPicker(r) : null,
@@ -6924,7 +6925,8 @@ function runnerCard(r) {
 }
 // whisper, Kokoro and sd-server can run in a container of their own, so rebuilding Argos does not rebuild them
 const RUNS_ELSEWHERE = { whisper: { ssh: true, prog: "/app/whisper-server", url: "http://whisper:8080" },
-  kokoro: { ssh: false, url: "http://kokoro:8880" }, sdcpp: { ssh: true, prog: "/app/sd-server", url: "http://sdcpp:1234" } };
+  kokoro: { ssh: false, url: "http://kokoro:8880" }, sdcpp: { ssh: true, prog: "/app/sd-server", url: "http://sdcpp:1234" },
+  blender: { ssh: false, url: "http://argos-blender:8161", cpu: true } };
 function whereFields(r) {
   const o = r.opts || {}, R = RUNS_ELSEWHERE[r.kind], servers = LC.data.servers || [];
   const cur = o.where === "url" || (o.where === "server" && R.ssh) ? o.where : "here";
@@ -6944,6 +6946,10 @@ function whereFields(r) {
     out.push(h("label", { class: "field wide" }, h("span", {}, "Server (from the Servers page)"), pick,
       h("small", { class: "hint" }, "Argos starts and stops it there per model over SSH, the same way as llama-server, so VRAM is freed when it unloads. That container needs sshd with Argos's key, and the models folder mounted at the same path as in Argos.")),
       text("remote_program", "Program in that container", R.prog, `blank = ${r.kind === "whisper" ? "whisper-server" : "sd-server"} on its PATH`));
+  } else if (cur === "url" && R.cpu) {
+    out.push(text("url", "Service URL (as Argos reaches it)", R.url,
+      "An argos-blender container (docker/blender in the Argos repo). Argos sends it each batch and gets the models back; it keeps nothing. Set the same ARGOS_BLENDER_TOKEN on both containers."));
+    return h("div", { class: "fields" }, out);
   } else if (cur === "url") {
     const mon = h("select", {}, h("option", { value: "" }, "none: find it among the GPU processes"),
       servers.map((x) => h("option", { value: String(x.id), selected: String(x.id) === String(o.monitor_server || "") }, `${x.name} (${x.host})`)));
@@ -9635,6 +9641,7 @@ function initTabs() {
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "mcp") loadMcp();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "providers") loadProviders();
     else if (bar.dataset.tabs === "settings" && b.dataset.pane === "addons") loadAddons();
+    else if (bar.dataset.tabs === "images" && b.dataset.pane === "draw") loadDraw();
   }));
 }
 

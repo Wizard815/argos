@@ -24,7 +24,7 @@ link in the sidebar, under Assistant, with a dot:
 Any answer below 500 except 404 counts as up, so a login answer (401) is
 fine. A red dot says why on hover: no answer, or the code it got. Argos asks
 only the health path; it never sends an add-on anything else. One-click
-suggestions: drawtoasset (`/api/me`), L.A.B (Live Argos Board, once called
+suggestions: L.A.B (Live Argos Board, once called
 benchboard; its container is still `benchboard`, `:9740`), Workshop (`:8175`).
 A suggestion you already added under its old name or address isn't offered again. Change the addresses if your container names differ.
 
@@ -54,7 +54,10 @@ curl -s http://<argos>:8081/v1/chat/completions -H "Authorization: Bearer $ARGOS
   -H "X-Argos-Priority: low" -d '{"model":"assistant","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-## Pictures from drawtoasset into Images
+## Pictures from another app into Images
+
+The drawing panel is now built in (see the guide on Images -> From a
+drawing). This route stays for other apps.
 
 drawtoasset can send a drawing (or its render) to Images, one way only:
 

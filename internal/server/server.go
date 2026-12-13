@@ -44,6 +44,9 @@ type Server struct {
 	galleryMu sync.Mutex
 	gallery   *gallery.Store
 
+	// the Images page's "From a drawing" panel (draw.go)
+	draw drawPanel
+
 	// handedOver: running models given to a replacement server (hot reload)
 	handedMu   sync.Mutex
 	handedOver map[string]process.ProcessState
@@ -546,6 +549,7 @@ func (s *Server) routes() {
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))
 	mux.Handle("GET /api/slots/live", apiChain.ThenFunc(s.handleAPISlotsLive))
+	mux.Handle("/api/draw/", apiChain.ThenFunc(s.handleDraw))
 	mux.Handle("GET /api/images/workflows", apiChain.ThenFunc(s.handleImageWorkflows))
 	mux.Handle("POST /api/images/generate", apiChain.ThenFunc(s.handleImageGenerate))
 	mux.Handle("GET /api/images", apiChain.ThenFunc(s.handleImageList))

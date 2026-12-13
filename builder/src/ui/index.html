@@ -591,12 +591,18 @@
     <!-- IMAGES -->
     <section class="view" id="view-images">
       <div class="view-head">
-        <div><h1>Images</h1><p class="sub">Pictures, pixel art and 3D models from ComfyUI. Everything you make is kept in the gallery with its prompt, seed and your stars.</p></div>
+        <div><h1>Images</h1><p class="sub">Pictures, pixel art and 3D models from ComfyUI (AI), and rigged 3D models from your own drawings with Blender (no AI). Everything you keep is in the gallery with your stars, marked by what made it.</p></div>
       </div>
-      <div class="img-layout">
-        <div class="img-form stack" id="imgForm" aria-label="Make pictures and 3D models"></div>
-        <div class="img-results stack" id="imgGallery" aria-label="Results and gallery"></div>
+      <div class="tabs" data-tabs="images">
+        <button data-pane="make" class="on">Make with ComfyUI (AI)</button><button data-pane="draw">From a drawing (Blender, no AI)</button>
       </div>
+      <div class="pane on" data-pane="make">
+        <div class="img-layout">
+          <div class="img-form stack" id="imgForm" aria-label="Make pictures and 3D models"></div>
+          <div class="img-results stack" id="imgGallery" aria-label="Results and gallery"></div>
+        </div>
+      </div>
+      <div class="pane" data-pane="draw"><div id="drawPanel" aria-label="3D models from your drawing"></div></div>
     </section>
 
     <!-- ENV FLAGS -->
@@ -700,6 +706,7 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/static/app.js"></script>
 <script src="/static/images.js"></script>
+<script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
 </body>
 </html>

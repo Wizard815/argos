@@ -1,0 +1,20 @@
+# Blender in its own container, for Argos's Images -> From a drawing.
+# Then in Argos: Engines -> Others -> Blender -> Where it runs: "a service that
+# is already running", URL http://argos-blender:8161. Put the same
+# ARGOS_BLENDER_TOKEN in Argos's .env. Without this container, press Install
+# on that card instead and Blender runs inside Argos.
+services:
+  argos-blender:
+    build:
+      context: ../..
+      dockerfile: docker/blender/Dockerfile
+    container_name: argos-blender
+    restart: unless-stopped
+    environment:
+      - ARGOS_BLENDER_TOKEN=${ARGOS_BLENDER_TOKEN:?set ARGOS_BLENDER_TOKEN, the same as in Argos}
+    networks: [ai_net]
+    # nothing to keep: every job comes with its drawing and goes back whole
+    tmpfs: [/tmp]
+networks:
+  ai_net:
+    external: true

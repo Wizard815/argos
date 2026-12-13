@@ -37,6 +37,16 @@ RUN command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 || (
     && apt-get install -y --no-install-recommends openssh-client \
     && rm -rf /var/lib/apt/lists/*)
 
+# The libraries Blender needs for Images -> From a drawing (headless, Mesa on the CPU, ~60 MB). Blender itself
+# (~400 MB) is installed from Engines -> Others into /data/runners/blender, so it survives rebuilds; these
+# libraries are what it needs from the image. ARGOS_BLENDER_LIBS=0 leaves them out (Blender then runs in an
+# argos-blender container, docker/blender).
+ARG ARGOS_BLENDER_LIBS=1
+RUN if [ "$ARGOS_BLENDER_LIBS" = "1" ]; then apt-get update \
+    && apt-get install -y --no-install-recommends libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libxkbcommon0 \
+       libxi6 libxrender1 libxxf86vm1 libxfixes3 libsm6 libx11-6 libxext6 xz-utils \
+    && rm -rf /var/lib/apt/lists/*; fi
+
 # uv brings its own Python, so the base image does not need one
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY builder/requirements.txt /tmp/requirements.txt

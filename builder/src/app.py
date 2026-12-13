@@ -621,7 +621,7 @@ def create_app(config: dict | None = None) -> Flask:
         with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
             html = f.read()
         v = ui_version()
-        for asset in ("app.js", "images.js", "addons.js", "style.css", "theme.js"):
+        for asset in ("app.js", "images.js", "draw.js", "addons.js", "style.css", "theme.js"):
             html = html.replace(f'/static/{asset}"', f'/static/{asset}?v={v}"')
         resp = app.response_class(html, mimetype="text/html")
         resp.headers["Cache-Control"] = "no-cache"

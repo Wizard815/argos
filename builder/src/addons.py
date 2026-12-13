@@ -19,8 +19,6 @@ TIMEOUT_S = 2.5
 
 # One click to add the ones Wizard's homelab runs; the URL is how the Argos container reaches it (compose names).
 SUGGESTED = [
-    {"name": "drawtoasset", "url": "http://drawtoasset:8160", "health": "/api/me",
-     "about": "Your drawings into rigged 3D models in Blender"},
     # L.A.B was called benchboard; its container keeps that name, so the address does too.
     {"name": "L.A.B", "url": "http://benchboard:9740", "health": "/", "was": ["benchboard"],
      "about": "Live Argos Board: live benchmarks for the Argos PCs"},

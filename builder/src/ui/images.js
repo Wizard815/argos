@@ -137,6 +137,7 @@ async function imgRefresh(more = false) {
   if (IMG.fKind) q.set("kind", IMG.fKind);
   if (IMG.fModel) q.set("model", IMG.fModel);
   if (IMG.fStars) q.set("min_stars", String(IMG.fStars));
+  if (IMG.fSafe) q.set("steam_safe", "1");
   if (more && IMG.gallery.length) q.set("before", IMG.gallery[IMG.gallery.length - 1].id);
   try {
     const r = await api("GET", `/api/images?${q}`);
@@ -444,9 +445,10 @@ function imgCard(e, list) {
       onclick: () => (IMG.selecting ? imgToggle(e.id) : imgOpen(e, list)) },
     thumb ? h("img", { src: thumb, alt: "", loading: "lazy", class: e.model.includes("pixel") ? "pixelated" : "" }) : icon("box")),
     e.kind === "mesh" ? h("span", { class: "img-badge" }, "3D") : null,
-    e.from ? h("span", { class: "img-badge from", title: e.ref ? `${e.from}: ${e.ref}` : e.from }, `from ${e.from}`) : null,
+    e.made_by === "blender" ? h("span", { class: "img-badge from safe", title: "Made by Blender from your drawing: no AI, no Steam disclosure" }, e.rigged ? "No AI · rigged" : "No AI")
+      : e.from ? h("span", { class: "img-badge from", title: e.ref ? `${e.from}: ${e.ref}` : e.from }, `from ${e.from}`) : null,
     IMG.selecting ? h("span", { class: "img-check", "aria-hidden": "true" }, sel ? icon("check") : null) : null,
-    h("div", { class: "img-foot" }, imgStars(e.stars, (n) => imgRate(e, n)), h("span", { class: "muted mono-sm ellipsis" }, e.model === IMG_UPLOAD ? "yours" : imgLabel(e.model))));
+    h("div", { class: "img-foot" }, imgStars(e.stars, (n) => imgRate(e, n)), h("span", { class: "muted mono-sm ellipsis" }, e.model === IMG_UPLOAD ? "yours" : e.model === "blender" ? "your drawing" : imgLabel(e.model))));
 }
 
 function imgStars(value, onrate, big = false) {
@@ -468,7 +470,9 @@ function renderImgGallery() {
     h("span", { class: "muted mono-sm" }, "Show"), h("div", { class: "seg", role: "group", "aria-label": "Show" }, [["", "All"], ["image", "Pictures"], ["mesh", "3D"]].map(([k, t]) =>
       h("button", { class: IMG.fKind === k ? "on" : "", "aria-pressed": String(IMG.fKind === k), onclick: () => { IMG.fKind = k; imgRefresh(); } }, t))),
     imgSelect(String(IMG.fStars), [0, 1, 2, 3, 4, 5].map((n) => [String(n), n ? `${n}+ stars` : "Any stars"]), (v) => { IMG.fStars = Number(v); imgRefresh(); }, "Fewest stars"),
-    imgSelect(IMG.fModel || "*", [["*", "Every kind"], ...IMG.workflows.map((w) => [w.id, w.label || w.id]), [IMG_UPLOAD, "Your pictures"]], (v) => { IMG.fModel = v === "*" ? "" : v; imgRefresh(); }, "Kind filter"),
+    imgSelect(IMG.fModel || "*", [["*", "Every kind"], ...IMG.workflows.map((w) => [w.id, w.label || w.id]), ["blender", "From a drawing (Blender)"], [IMG_UPLOAD, "Your pictures"]], (v) => { IMG.fModel = v === "*" ? "" : v; imgRefresh(); }, "Kind filter"),
+    h("label", { class: "check", title: "Only what no AI made: Blender models from your drawings and your own pictures" },
+      h("input", { type: "checkbox", checked: !!IMG.fSafe, onchange: (ev) => { IMG.fSafe = ev.target.checked; imgRefresh(); } }), "Steam-safe only"),
     h("span", { class: "spacer" }),
     h("button", { class: `btn sm${IMG.selecting ? " on" : ""}`, "aria-pressed": String(IMG.selecting),
       onclick: () => { IMG.selecting = !IMG.selecting; IMG.selected = new Set(); IMG.bulkStatus = ""; IMG.confirmBulk = false; renderImgGallery(); } }, icon("check"), IMG.selecting ? "Done selecting" : "Select"),
@@ -596,7 +600,8 @@ function imgOpen(e, list) {
     if (v.duration_ms) row("Took", `${(v.duration_ms / 1000).toFixed(1)} s`);
     row("Made", new Date(v.created).toLocaleString());
     if (v.from) row("From", v.ref ? `${v.from} (${v.ref})` : v.from);
-    if (v.from && v.kind === "mesh") row("Steam", "AI 3D: ComfyUI made this mesh. Disclose it as AI content if it ships.");
+    row("Made by", v.made_by === "blender" ? "Blender, from your drawing" + (v.rigged ? " (rigged)" : "") : v.made_by === "you" ? "you (your own picture)" : "a ComfyUI workflow (AI)");
+    row("Steam", v.made_by === "ai" ? "AI content: disclose it on Steam if it ships." : v.made_by === "blender" ? "No AI: no disclosure needed." : "Yours, as far as Argos knows.");
     if (!own) row("Seed", String(v.seed));
 
     const meshWfs = IMG.workflows.filter((w) => w.kind === "mesh" && w.needs_image);
@@ -669,6 +674,7 @@ function imgLoadSettings(e) {
 
 VIEWS.images = "Images";
 onShow.images = () => {
+  if ($(".tabs[data-tabs=images] button.on")?.dataset.pane === "draw" && typeof loadDraw === "function") loadDraw();
   const args = S.viewArgs || new URLSearchParams();
   S.viewArgs = null;
   const ready = !IMG.loaded ? loadImages() : (renderImgForm(), imgRefresh());
