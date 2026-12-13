@@ -392,6 +392,18 @@ def models():
 ENGINE_PREFIX = "engine:"
 
 
+def card_machine(cards: list) -> str:
+    """The PC a model's cards are in: "" for this one, a node's name for "pc2:0", and "local + pc2" for a model
+    split over both."""
+    on = []
+    for card in cards:
+        node, sep, _ = str(card).partition(":")
+        name = node if sep and node else "local"
+        if name not in on:
+            on.append(name)
+    return "" if on in ([], ["local"]) else " + ".join(on)
+
+
 def _engine_running(c) -> list[dict]:
     """Models the engine runs, as launches: the Playground benchmarks and reads them like its own."""
     url = c.settings.get("integrations").get("engine_url")
@@ -405,10 +417,12 @@ def _engine_running(c) -> list[dict]:
     out = []
     # a model that failed to start, or crashed, stays listed with why, instead of just vanishing
     failed = {}
+    where = {}  # model -> the PC it runs on: "" here, else the GPU node's name ("pc2", or "local + pc2" split)
     try:
         for m in (engine_api.pool_state(url, timeout=1.5) or {}).get("models") or []:
             if m.get("crash") and m.get("state") == "stopped":
                 failed[m["id"]] = m["crash"]
+            where[m["id"]] = card_machine(m.get("cards") or [])
     except Exception:  # noqa: BLE001 - another router, or the engine is busy: nothing to add
         pass
     for m in running:
@@ -417,7 +431,7 @@ def _engine_running(c) -> list[dict]:
                     "profile_name": "", "host": "engine", "port": None,
                     "started_at": (seen.get(mid) or {}).get("started_at") or time.time(),
                     "running": state in ("ready", "starting"), "ready": state == "ready", "exit_code": None,
-                    "stopped": False, "engine": True, "state": state})
+                    "stopped": False, "engine": True, "state": state, "machine": where.get(mid, "")})
     for mid, cr in failed.items():
         if any(x["base_model"] == mid for x in out):
             continue

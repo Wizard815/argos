@@ -269,3 +269,19 @@ with `{"enabled": false}`.
 
 The node token lets the holder start `llama-server` with any flags on the
 node, so treat it like a password and keep the node's port on your LAN.
+
+## Seeing each PC's GPUs
+
+The builder reads every online node's cards (and, in peers mode, each peer's
+own Argos at `<peer url without /v1>/api/performance`, with its key) on each
+telemetry reading and keeps them in `node_gpu_samples` and `node_gpu_hourly`.
+
+- The header shows a group per PC: its cards, its GPU watts, and `Σ all` for
+  every PC together. Click a card's name to rename it (`pc2:0`).
+- Usage → GPU has a PC picker (Every PC, This PC, each node), a power and VRAM
+  tile per PC, and PC names on every line and table row.
+- Logs groups the running models by the PC they run on and has a PC picker.
+
+What goes wrong: a node that is offline, or a peer that does not answer, drops
+out of the header after 30 seconds. A peer is retried a minute after it fails.
+CPU and RAM charts are still this PC's only.

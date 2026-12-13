@@ -507,7 +507,8 @@
       </div>
       <div class="logs-layout">
         <div class="card logs-sources">
-          <div class="card-head"><h2>Servers</h2></div>
+          <div class="card-head"><h2>Servers</h2><span class="spacer"></span>
+            <select id="slPc" hidden style="width:auto" aria-label="Which PC" title="Show the models one PC runs"></select></div>
           <div id="slSources"></div>
         </div>
         <div>
@@ -559,10 +560,12 @@
       <div class="pane on" data-pane="gpu">
         <div class="row" style="margin-bottom:12px">
           <div class="seg" id="gRange" role="group" aria-label="Range"></div>
+          <div class="seg" id="gPc" role="group" aria-label="Which PC" hidden title="Which PC's GPUs to show: each PC in the cluster, or all of them"></div>
           <span class="hint" id="gSource" style="margin:0"></span>
           <span class="spacer"></span>
           <label class="check" title="The newest requests under the charts: what made the GPUs work"><input type="checkbox" id="gReqToggle"> Recent requests</label>
         </div>
+        <div class="stats" id="gPcStats" hidden style="margin-bottom:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"></div>
         <div class="card">
           <div class="legend" id="gLegend"></div>
           <div class="charts" id="gCharts"></div>

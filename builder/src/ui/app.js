@@ -4618,7 +4618,18 @@ async function loadGpuBars() {
   const rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
     .map((g) => { const s = sensors[String(g.gpu)] || {}; return { ...g, power_w: g.power_w ?? s.power_w ?? null, sensors: s }; });
   const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
-  box.replaceChildren(...rows.map((g) => {
+  // the other PCs (GPU nodes, or peers' own Argos): a group each, its name first, with its own watts
+  const others = (d.machines || []).map((m) => ({ name: m.name, gpus: (m.gpus || []).filter((g) => (g.mem_total_mb || 0) > 0) })).filter((m) => m.gpus.length);
+  const otherBars = others.flatMap((m) => [
+    h("span", { class: "gpu-pc", title: `${m.name}: another PC in the cluster` }, m.name),
+    ...m.gpus.map((g) => nodeGpuBar(m.name, g, names)),
+    ...wattsMeter(m.gpus, {}, m.name)]);
+  const allW = [...rows, ...others.flatMap((m) => m.gpus)].filter((g) => g.power_w != null);
+  const total = others.length && allW.length ? [h("span", { class: "gpu-bar watts", title: `Every PC's GPUs together: ${allW.length} cards` },
+    h("span", { class: "gpu-bar-label" }, "Σ all"), h("span", { class: "gpu-bar-num" }, `${Math.round(allW.reduce((a, g) => a + (g.power_w || 0), 0))} W`))] : [];
+  const here = others.length && rows.length ? [h("span", { class: "gpu-pc", title: "The PC this Argos runs on" }, "This PC")] : [];
+  box.classList.toggle("many-pcs", others.length > 0);  // tighter, so every PC fits beside the title
+  box.replaceChildren(...here, ...rows.map((g) => {
     const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
     const pct = Math.max(0, Math.min(100, (used / total) * 100));
     const s = g.sensors;
@@ -4637,24 +4648,43 @@ async function loadGpuBars() {
       h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
       h("span", { class: "gpu-bar-num" }, gb(used)),
       temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}`, title: `${which} ${Math.round(temp)}°C, the hottest sensor` }, `${Math.round(temp)}°`) : null);
-  }), ...wattsMeter(rows, d.cpu || {}));
+  }), ...wattsMeter(rows, d.cpu || {}), ...otherBars, ...total);
 }
 
-/** Your own name for a card in the header (P4, MI50 A...). Empty goes back to GPU<n>. */
+/** One of another PC's cards in the header: its VRAM, hottest reading and use. */
+function nodeGpuBar(pc, g, names) {
+  const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
+  const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
+  const pct = Math.max(0, Math.min(100, (used / total) * 100));
+  const key = `${pc}:${g.gpu}`, label = names[key] || `GPU${g.gpu}`;
+  const title = `${pc} · ${label !== `GPU${g.gpu}` ? label + " · " : ""}GPU${g.gpu} ${g.name || ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+    + (g.util != null ? `\n${Math.round(g.util)}% busy` : "") + (g.temp_c != null ? `\n${Math.round(g.temp_c)}°C` : "")
+    + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "") + `\n(read by ${g.source === "peer" ? "its own Argos" : "argos-node"})\nClick the name to rename this card.`;
+  const temp = g.temp_c;
+  return h("span", { class: "gpu-bar", title },
+    h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(key, label) }, label),
+    h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
+    h("span", { class: "gpu-bar-num" }, gb(used)),
+    temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}` }, `${Math.round(temp)}°`) : null);
+}
+
+/** Your own name for a card in the header (P4, MI50 A...). Empty goes back to GPU<n>. Another PC's card is "pc2:0". */
 async function renameGpu(gpu, current) {
-  const name = prompt(`Name for GPU${gpu} (empty: back to GPU${gpu})`, current === `GPU${gpu}` ? "" : current);
+  const [pc, id] = String(gpu).includes(":") ? String(gpu).split(/:(.*)/s) : ["", String(gpu)];
+  const plain = `GPU${id}`;
+  const name = prompt(`Name for ${pc ? `${pc}'s ` : ""}${plain} (empty: back to ${plain})`, current === plain ? "" : current);
   if (name === null) return;
   try { await api("PUT", "/api/gpu/names", { names: { [gpu]: name.trim() } }); } catch (e) { alert(e.message || e); return; }
   loadGpuBars();
 }
 
-/** The header's power counter: every GPU's draw added up, and the CPU's while a model runs on it. */
-function wattsMeter(gpus, cpu) {
+/** The header's power counter: every GPU's draw added up, and the CPU's while a model runs on it. ``pc`` names another PC. */
+function wattsMeter(gpus, cpu, pc = "") {
   const withW = gpus.filter((g) => g.power_w != null);
   const out = [];
   const gpuW = withW.reduce((a, g) => a + (g.power_w || 0), 0);
   if (withW.length) {
-    out.push(h("span", { class: "gpu-bar watts", title: `GPU power now: ${withW.map((g) => `GPU${g.gpu} ${Math.round(g.power_w)} W`).join(" · ")}${withW.length < gpus.length ? " (some GPUs report none)" : ""}` },
+    out.push(h("span", { class: "gpu-bar watts", title: `${pc ? `${pc}'s ` : ""}GPU power now: ${withW.map((g) => `GPU${g.gpu} ${Math.round(g.power_w)} W`).join(" · ")}${withW.length < gpus.length ? " (some GPUs report none)" : ""}` },
       h("span", { class: "gpu-bar-label" }, "⚡ GPU"), h("span", { class: "gpu-bar-num" }, `${Math.round(gpuW)} W`)));
   }
   if ((cpu.models || []).length) {
@@ -4707,15 +4737,15 @@ function gpuView() {
   const groups = new Map();
   for (const r of G.buf) {
     if (r.t < since) continue;
-    const t = Math.floor(r.t / bucket) * bucket, key = `${t}|${r.gpu}`;
+    const t = Math.floor(r.t / bucket) * bucket, key = `${t}|${r.machine || ""}|${r.gpu}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, g = { t, gpu: r.gpu, name: r.name, n: 0, sum: {}, cnt: {}, util_max: null, temp_max: null, mem_total_mb: null });
+    if (!g) groups.set(key, g = { t, machine: r.machine || "", gpu: r.gpu, name: r.name, n: 0, sum: {}, cnt: {}, util_max: null, temp_max: null, mem_total_mb: null });
     g.n += r.n || 1;
     for (const k of ["util", "mem_used_mb", "temp_c", "power_w"]) if (r[k] != null) { g.sum[k] = (g.sum[k] || 0) + r[k]; g.cnt[k] = (g.cnt[k] || 0) + 1; }
     for (const k of ["util_max", "temp_max", "mem_total_mb"]) if (r[k] != null) g[k] = Math.max(g[k] ?? r[k], r[k]);
   }
-  const rows = [...groups.values()].sort((a, b) => a.t - b.t || a.gpu - b.gpu).map((g) => ({
-    t: g.t, gpu: g.gpu, name: g.name, n: g.n, util_max: g.util_max, temp_max: g.temp_max, mem_total_mb: g.mem_total_mb,
+  const rows = [...groups.values()].sort((a, b) => a.t - b.t || cardCmp(a, b)).map((g) => ({
+    t: g.t, machine: g.machine, gpu: g.gpu, name: g.name, n: g.n, util_max: g.util_max, temp_max: g.temp_max, mem_total_mb: g.mem_total_mb,
     ...Object.fromEntries(Object.keys(g.sum).map((k) => [k, g.sum[k] / g.cnt[k]])) }));
   // the CPU the same way: one row per bucket
   const cg = new Map();
@@ -4733,6 +4763,13 @@ function gpuView() {
   return { ...G.meta, rows, cpu, bucket, source: "raw" };
 }
 const seriesColor = (i) => `var(--series-${(i % 8) + 1})`;
+// a card is (PC, GPU): "" is this PC, else another PC's name; this PC first, then by name, then by card number
+const cardKey = (r) => `${r.machine || ""}|${r.gpu}`;
+const cardCmp = (a, b) => ((a.machine || "") === (b.machine || "") ? String(a.gpu).localeCompare(String(b.gpu), undefined, { numeric: true })
+  : !a.machine ? -1 : !b.machine ? 1 : a.machine.localeCompare(b.machine));
+const pcLabel = (m) => (m ? m : "This PC");
+// which PC's cards the Usage charts show: "*" every PC, "" this one, else a PC's name; remembered per browser
+const G_PC_KEY = "gpuPc";
 
 /** Round tick step for roughly four intervals up to ``max``. */
 function niceStep(max) {
@@ -4821,7 +4858,7 @@ function lineChart(box, { title, unit, xs, series, yMax, digits = 0, bucket }) {
 }
 
 function renderGpu() {
-  const d = G.data;
+  let d = G.data;
   fill($("#gRange"), RANGES.map(([v, l]) => h("button", { class: G.range === v ? "on" : "", onclick: () => {
     G.range = v;
     try { localStorage.setItem("gpuRange", v); } catch (e) { /* private window */ }
@@ -4837,7 +4874,20 @@ function renderGpu() {
     : "") + (usageLive() ? " · live: read every second while this page is open"
       : (every > 5 ? ` · readings come every ${every}s; turn on Live, or set Settings → Telemetry → Every to 2 s` : "")
         + (SHORT_RANGES.has(G.range) ? " · live" : ""));
-  const gpus = [...new Map(d.rows.map((r) => [r.gpu, r.name])).entries()].sort((a, b) => a[0] - b[0]);
+  // the PCs in this range; with more than one, a pick: every PC, or one
+  const pcs = [...new Set(d.rows.map((r) => r.machine || ""))].sort((a, b) => (a === b ? 0 : !a ? -1 : !b ? 1 : a.localeCompare(b)));
+  let pc = (() => { try { return localStorage.getItem(G_PC_KEY) ?? "*"; } catch (e) { return "*"; } })();
+  if (pc !== "*" && !pcs.includes(pc)) pc = "*";
+  const many = pcs.length > 1;
+  fill($("#gPc"), many ? [["*", "Every PC"], ...pcs.map((m) => [m, pcLabel(m)])].map(([v, l]) => h("button", { class: pc === v ? "on" : "", onclick: () => {
+    try { localStorage.setItem(G_PC_KEY, v); } catch (e) { /* private window */ }
+    renderGpu();
+  } }, l)) : null);
+  $("#gPc").hidden = !many;
+  if (pc !== "*") d = { ...d, rows: d.rows.filter((r) => (r.machine || "") === pc), latest: (d.latest || []).filter((r) => (r.machine || "") === pc) };
+  const showPc = many && pc === "*";
+  const cardName = (r) => `${showPc ? `${pcLabel(r.machine)} · ` : ""}GPU${r.gpu} ${r.name || ""}`.trim();
+  const gpus = [...new Map(d.rows.map((r) => [cardKey(r), r])).values()].sort(cardCmp).map((r) => [cardKey(r), cardName(r), r.machine || ""]);
   if (!d.rows.length) {
     fill($("#gLegend"));
     fill($("#gCharts"), h("div", { class: "empty", style: "grid-column:1/-1" },
@@ -4848,12 +4898,12 @@ function renderGpu() {
   }
   const xs = [...new Set(d.rows.map((r) => r.t))].sort((a, b) => a - b);
   const idx = new Map(xs.map((t, i) => [t, i]));
-  const pick = (key, scale = 1) => gpus.map(([g, name]) => {
+  const pick = (key, scale = 1) => gpus.map(([k, name]) => {
     const values = new Array(xs.length).fill(null);
-    d.rows.filter((r) => r.gpu === g && r[key] != null).forEach((r) => { values[idx.get(r.t)] = r[key] * scale; });
-    return { name: `GPU${g} ${name}`, values };
+    d.rows.filter((r) => cardKey(r) === k && r[key] != null).forEach((r) => { values[idx.get(r.t)] = r[key] * scale; });
+    return { name, values };
   });
-  fill($("#gLegend"), gpus.map(([g, name], i) => h("span", {}, h("span", { class: "key", style: `background:${seriesColor(i)}` }), `GPU${g} ${name}`)));
+  fill($("#gLegend"), gpus.map(([, name], i) => h("span", {}, h("span", { class: "key", style: `background:${seriesColor(i)}` }), name)));
   const vramTop = Math.max(...d.rows.map((r) => (r.mem_total_mb || 0) / 1024));
   const charts = [
     { title: "Utilization", unit: "%", key: "util", yMax: 100 },
@@ -4863,10 +4913,10 @@ function renderGpu() {
   ];
   const boxes = charts.map(() => h("div", { class: "chart" }));
   // the CPU and RAM, beside the GPUs: the whole machine's, with the models that run on the CPU named
-  const cpuOn = (d.cpu || []).length > 0;
+  const cpuOn = (d.cpu || []).length > 0 && (pc === "*" || pc === "");  // this PC's own: the other PCs send none yet
   const cpuBoxes = cpuOn ? [h("div", { class: "chart" }), h("div", { class: "chart" })] : [];
   fill($("#gCharts"), boxes, cpuOn ? h("div", { class: "hint", style: "grid-column:1/-1;margin:6px 0 0" },
-    h("b", {}, "CPU and RAM"), (d.cpu_models || []).length ? ` · running on the CPU: ${d.cpu_models.join(", ")}` : " · no model runs on the CPU now",
+    h("b", {}, many ? "This PC's CPU and RAM" : "CPU and RAM"), (d.cpu_models || []).length ? ` · running on the CPU: ${d.cpu_models.join(", ")}` : " · no model runs on the CPU now",
     " · the whole machine's readings; Schedule → Live shows each CPU model's own") : null, cpuBoxes);
   charts.forEach((c, i) => lineChart(boxes[i], { ...c, xs, series: pick(c.key, c.scale), bucket: d.bucket }));
   if (cpuOn) {
@@ -4876,9 +4926,23 @@ function renderGpu() {
     lineChart(cpuBoxes[1], { title: "RAM used", unit: "GiB", yMax: ramTop || undefined, digits: 1, xs: cxs,
       series: [{ name: "RAM", values: d.cpu.map((r) => (r.mem_used_mb == null ? null : r.mem_used_mb / 1024)) }], bucket: d.bucket });
   }
-  const stat = (g, key, f) => { const v = d.rows.filter((r) => r.gpu === g && r[key] != null).map((r) => r[key]); return v.length ? f(v) : null; };
+  const stat = (g, key, f) => { const v = d.rows.filter((r) => cardKey(r) === g && r[key] != null).map((r) => r[key]); return v.length ? f(v) : null; };
   const avg = (v) => v.reduce((a, b) => a + b, 0) / v.length, max = (v) => Math.max(...v);
-  const latest = new Map((d.latest || []).map((r) => [r.gpu, r]));
+  const latest = new Map((d.latest || []).map((r) => [cardKey(r), r]));
+  // with more than one PC: each PC's cards added up, power and VRAM now
+  if (many) {
+    const per = (pc === "*" ? pcs : [pc]).map((m) => {
+      const now = (d.latest || []).filter((r) => (r.machine || "") === m);
+      const w = now.filter((r) => r.power_w != null);
+      return { m, cards: now.length, w: w.length ? w.reduce((a, r) => a + r.power_w, 0) : null,
+        used: now.reduce((a, r) => a + (r.mem_used_mb || 0), 0), total: now.reduce((a, r) => a + (r.mem_total_mb || 0), 0),
+        busy: now.filter((r) => r.util != null).length ? avg(now.filter((r) => r.util != null).map((r) => r.util)) : null };
+    });
+    $("#gPcStats").hidden = false;
+    fill($("#gPcStats"), per.map((p) => h("div", { class: "stat" }, h("div", { class: "k" }, pcLabel(p.m), h("small", {}, ` · ${p.cards} GPU${p.cards === 1 ? "" : "s"} now`)),
+      h("div", { class: "v" }, p.w != null ? `${num(p.w, 0)}` : DASH, p.w != null ? h("small", {}, " W") : null,
+        h("small", {}, ` · ${num(p.used / 1024, 1)} / ${num(p.total / 1024, 0)} GiB${p.busy != null ? ` · ${num(p.busy, 0)}% busy` : ""}`)))));
+  } else { $("#gPcStats").hidden = true; fill($("#gPcStats")); }
   renderTable($("#gTable"), [
     { label: "GPU", cell: (r) => h("span", {}, h("span", { class: "key", style: `background:${seriesColor(r.i)};margin-right:8px;vertical-align:middle` }), h("span", { class: "strong" }, r.label)) },
     { label: "Now", num: true, cell: (r) => (r.now ? `${num(r.now.util, 0)}% · ${num((r.now.mem_used_mb || 0) / 1024, 1)} GiB · ${num(r.now.temp_c, 0)}°C` : DASH) },
@@ -4886,7 +4950,7 @@ function renderGpu() {
     { label: "VRAM peak", num: true, cell: (r) => (r.vm != null ? `${num(r.vm / 1024, 1)} / ${num(r.vt / 1024, 1)} GiB` : DASH) },
     { label: "Temp max", num: true, cell: (r) => (r.tm != null ? `${num(r.tm, 0)}°C` : DASH) },
     { label: "Power avg", num: true, cell: (r) => (r.pa != null ? `${num(r.pa, 0)} W` : DASH) },
-  ], gpus.map(([g, name], i) => ({ i, label: `GPU${g} ${name}`, now: latest.get(g),
+  ], gpus.map(([g, name], i) => ({ i, label: name, now: latest.get(g),
     ua: stat(g, "util", avg), um: stat(g, "util_max", max) ?? stat(g, "util", max), vm: stat(g, "mem_used_mb", max),
     vt: stat(g, "mem_total_mb", max), tm: stat(g, "temp_max", max) ?? stat(g, "temp_c", max), pa: stat(g, "power_w", avg) })),
   { key: null, asc: false }, "");
@@ -5225,7 +5289,7 @@ async function loadGpuProcs() {
 }
 
 // ── Logs: every llama-server's own output ───────────────────
-const SL = { sel: null, len: -1, auto: true, slot: "", slots: [] };
+const SL = { sel: null, len: -1, auto: true, slot: "", slots: [], pc: "*" };
 try { SL.perSlot = localStorage.getItem("argos.logs.perSlot") === "1"; } catch (e) { SL.perSlot = false; }
 function slSources() {
   const engine = S.launches.filter((l) => l.engine), local = S.launches.filter((l) => !l.engine);
@@ -5245,9 +5309,29 @@ function renderServerLogSources() {
     return h("div", { class: `src${l.launch_id === SL.sel ? " sel" : ""}`, onclick: () => { SL.sel = l.launch_id; SL.auto = false; SL.len = -1; renderServerLogSources(); loadServerLogs(true); } },
       h("span", { class: `dot ${dot}` }), h("div", { style: "min-width:0" }, h("div", { class: "t", title: l.base_model }, l.profile_name || mname(l.base_model) || l.launch_id), h("div", { class: "s" }, sub)));
   };
+  // one group per PC when models run on more than one (GPU nodes): this PC first, then by name
+  const pcs = [...new Set(engine.map((l) => l.machine || ""))].sort((a, b) => (a === b ? 0 : !a ? -1 : !b ? 1 : a.localeCompare(b)));
+  const pcPick = $("#slPc");
+  if (pcPick) {
+    const keep = SL.pc && pcs.includes(SL.pc) ? SL.pc : "*";
+    SL.pc = keep;
+    const sig = pcs.join("|");  // refilled only when the PCs change: a poll must not close the open list
+    if (pcPick.dataset.sig !== sig) {
+      pcPick.dataset.sig = sig;
+      fill(pcPick, [["*", "Every PC"], ...pcs.map((m) => [m, m ? m : "This PC"])].map(([v, l]) => h("option", { value: v }, l)));
+    }
+    pcPick.value = keep;
+    pcPick.hidden = pcs.length < 2;
+    if (!pcPick.dataset.wired) { pcPick.dataset.wired = "1"; pcPick.addEventListener("change", () => { SL.pc = pcPick.value; renderServerLogSources(); }); }
+  }
+  const shown = pcs.filter((m) => !SL.pc || SL.pc === "*" || SL.pc === m);
+  const engineItems = (list) => list.map((l) => item(l, `${launchState(l)[1]} · ${uptime(l.started_at)}`));
   fill($("#slSources"),
     h("div", { class: "grp" }, "Running in the engine"),
-    engine.length ? engine.map((l) => item(l, `${launchState(l)[1]} · ${uptime(l.started_at)}`)) : h("div", { class: "hint", style: "margin:0 8px" }, "No model loaded."),
+    !engine.length ? h("div", { class: "hint", style: "margin:0 8px" }, "No model loaded.")
+      : pcs.length < 2 ? engineItems(engine)
+        : shown.map((m) => [h("div", { class: "grp pc", title: m ? `Models the engine runs on ${m}` : "Models the engine runs on this PC" }, `On ${m || "this PC"}`),
+          engineItems(engine.filter((l) => (l.machine || "") === m))]),
     local.length ? [h("div", { class: "grp" }, "Launched here"), local.map((l) => item(l, `:${l.port} · ${launchState(l)[1]}`))] : null,
     h("div", { class: "grp" }, "Engine"), all.filter((x) => x.special).map((l) => item(l, l.launch_id)));
   fill($("#navServerLogs"), engine.length ? String(engine.length) : null);
@@ -5270,7 +5354,7 @@ async function loadServerLogs(force) {
     if (id !== SL.sel || (!force && text.length === SL.len)) return;
     SL.len = text.length;
     const src = slSources().all.find((x) => x.launch_id === id);
-    $("#slTitle").textContent = src ? (src.profile_name || src.base_model || id) : id;
+    $("#slTitle").textContent = (src ? (src.profile_name || src.base_model || id) : id) + (src && src.machine ? ` · on ${src.machine}` : "");
     const q = $("#slFilter").value.trim().toLowerCase(), errOnly = $("#slErrors").checked;
     const cpu = runsOnCpu(src) || /(HIP|CUDA|ROCR)_VISIBLE_DEVICES=-1\b/.test(text);
     const slotRe = SL.perSlot && SL.slot !== "" ? new RegExp(`\\bid\\s+${SL.slot}\\s*\\|`) : null;

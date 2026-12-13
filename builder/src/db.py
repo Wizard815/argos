@@ -187,6 +187,20 @@ CREATE TABLE IF NOT EXISTS gpu_hourly (
     PRIMARY KEY (hour, gpu)
 );
 
+-- the other PCs' cards (argos-node in pool mode, a peer's Argos in peers mode), by PC name; this PC's stay in gpu_samples
+CREATE TABLE IF NOT EXISTS node_gpu_samples (
+    ts REAL NOT NULL, machine TEXT NOT NULL, gpu TEXT NOT NULL, name TEXT, util REAL, mem_used_mb REAL,
+    mem_total_mb REAL, temp_c REAL, power_w REAL, source TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_node_gpu_samples_ts ON node_gpu_samples (ts);
+
+CREATE TABLE IF NOT EXISTS node_gpu_hourly (
+    hour REAL NOT NULL, machine TEXT NOT NULL, gpu TEXT NOT NULL, name TEXT, samples INTEGER,
+    util_avg REAL, util_max REAL, mem_avg_mb REAL, mem_max_mb REAL, mem_total_mb REAL,
+    temp_avg REAL, temp_max REAL, power_avg REAL, power_max REAL,
+    PRIMARY KEY (hour, machine, gpu)
+);
+
 CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER, ts REAL NOT NULL, model TEXT, src TEXT, client TEXT, path TEXT, status INTEGER,
@@ -314,6 +328,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 PROFILE_FIELDS = ("name", "base_model", "model_id", "source", "launch_command", "notes")
 GPU_FIELDS = ("ts", "gpu", "name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w", "source")
+NODE_GPU_FIELDS = ("ts", "machine", "gpu", "name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w", "source")
 REQUEST_FIELDS = ("source_id", "ts", "model", "src", "client", "path", "status", "input_tokens", "output_tokens",
                   "cache_tokens", "draft_tokens", "draft_acc_tokens", "prompt_per_second",
                   "tokens_per_second", "duration_ms", "error", "prefill_high_tps", "prefill_low_tps", "loop_guard")
@@ -367,7 +382,7 @@ class Store:
     # re-reads its statistics; on a table of 150,000 rows that is 15,000 rows. After a crash or a killed
     # container it also forgets how much changed, and may not re-read them for days. Meanwhile the planner
     # works from old row counts and can pass over the indexes.
-    BUSY_TABLES = ("requests", "gpu_samples", "cpu_samples", "memory_records", "memory_vectors", "memory_links", "events")
+    BUSY_TABLES = ("requests", "gpu_samples", "node_gpu_samples", "cpu_samples", "memory_records", "memory_vectors", "memory_links", "events")
     ANALYZE_EVERY_S = 6 * 3600
 
     def _tune_postgres(self) -> None:
@@ -1159,6 +1174,41 @@ class Store:
             "SUM(power_avg * samples) / SUM(samples) AS power_w, SUM(samples) AS n "
             "FROM gpu_hourly WHERE hour>=? GROUP BY t, gpu ORDER BY t, gpu", (bucket, bucket, since))
 
+    # ----- the other PCs' cards ----------------------------------------------
+    def add_node_gpu_samples(self, samples: list[dict]) -> None:
+        if not samples:
+            return
+        with self._lock:
+            self._conn.executemany(
+                f"INSERT INTO node_gpu_samples ({', '.join(NODE_GPU_FIELDS)}) VALUES ({', '.join('?' * len(NODE_GPU_FIELDS))})",
+                [tuple(str(s.get(k)) if k in ("machine", "gpu") else s.get(k) for k in NODE_GPU_FIELDS) for s in samples])
+            self._conn.commit()
+
+    def node_gpu_series(self, since: float, bucket: int) -> list[dict]:
+        """Like gpu_series, for the other PCs' cards: each row has its ``machine``."""
+        return self._q(
+            "SELECT CAST(ts / ? AS INTEGER) * ? AS t, machine, gpu, MAX(name) AS name, AVG(util) AS util, "
+            "MAX(util) AS util_max, AVG(mem_used_mb) AS mem_used_mb, MAX(mem_total_mb) AS mem_total_mb, "
+            "AVG(temp_c) AS temp_c, MAX(temp_c) AS temp_max, AVG(power_w) AS power_w, COUNT(*) AS n "
+            "FROM node_gpu_samples WHERE ts>=? GROUP BY t, machine, gpu ORDER BY t, machine, gpu", (bucket, bucket, since))
+
+    def node_gpu_rollup_series(self, since: float, bucket: int) -> list[dict]:
+        return self._q(
+            "SELECT CAST(hour / ? AS INTEGER) * ? AS t, machine, gpu, MAX(name) AS name, "
+            "SUM(util_avg * samples) / SUM(samples) AS util, MAX(util_max) AS util_max, "
+            "SUM(mem_avg_mb * samples) / SUM(samples) AS mem_used_mb, MAX(mem_total_mb) AS mem_total_mb, "
+            "SUM(temp_avg * samples) / SUM(samples) AS temp_c, MAX(temp_max) AS temp_max, "
+            "SUM(power_avg * samples) / SUM(samples) AS power_w, SUM(samples) AS n "
+            "FROM node_gpu_hourly WHERE hour>=? GROUP BY t, machine, gpu ORDER BY t, machine, gpu", (bucket, bucket, since))
+
+    def node_gpu_latest(self, max_age: float = 30.0, now: Optional[float] = None) -> list[dict]:
+        """Each other PC's newest reading of its cards, if that is newer than ``max_age`` seconds: a PC that went
+        away drops out instead of showing its last numbers for ever."""
+        since = (now or time.time()) - max_age
+        return self._q(
+            "SELECT s.* FROM node_gpu_samples s JOIN (SELECT machine, MAX(ts) AS ts FROM node_gpu_samples "
+            "WHERE ts>=? GROUP BY machine) m ON s.machine=m.machine AND s.ts=m.ts ORDER BY s.machine, s.gpu", (since,))
+
     def gpu_hourly(self, since: float) -> list[dict]:
         return self._q("SELECT * FROM gpu_hourly WHERE hour>=? ORDER BY hour, gpu", (since,))
 
@@ -1190,9 +1240,11 @@ class Store:
         ``hourly_before`` (None keeps them). The summaries are 24 rows a day per card: they are the long history."""
         with self._lock:
             self._conn.execute("DELETE FROM gpu_samples WHERE ts < ?", (before,))
+            self._conn.execute("DELETE FROM node_gpu_samples WHERE ts < ?", (before,))
             self._conn.execute("DELETE FROM cpu_samples WHERE ts < ?", (before,))
             if hourly_before is not None:
                 self._conn.execute("DELETE FROM gpu_hourly WHERE hour < ?", (hourly_before,))
+                self._conn.execute("DELETE FROM node_gpu_hourly WHERE hour < ?", (hourly_before,))
             self._conn.commit()
 
     def rollup_gpu(self, now: Optional[float] = None, keep_raw_s: float = 14 * 86400) -> None:
@@ -1219,6 +1271,21 @@ class Store:
                 "temp_avg=excluded.temp_avg, temp_max=excluded.temp_max, power_avg=excluded.power_avg, "
                 "power_max=excluded.power_max", (floor, current_hour))
             self._conn.execute("DELETE FROM gpu_samples WHERE ts < ?", (now - keep_raw_s,))
+            # the other PCs' cards the same way, from their own last folded hour
+            last = self._conn.execute("SELECT MAX(hour) AS h FROM node_gpu_hourly").fetchone()["h"]
+            floor = float(last) if last is not None else 0.0
+            self._conn.execute(
+                "INSERT INTO node_gpu_hourly (hour, machine, gpu, name, samples, util_avg, util_max, mem_avg_mb, "
+                "mem_max_mb, mem_total_mb, temp_avg, temp_max, power_avg, power_max) "
+                "SELECT CAST(ts / 3600 AS INTEGER) * 3600 AS h, machine, gpu, MAX(name), COUNT(*), AVG(util), "
+                "MAX(util), AVG(mem_used_mb), MAX(mem_used_mb), MAX(mem_total_mb), AVG(temp_c), "
+                "MAX(temp_c), AVG(power_w), MAX(power_w) FROM node_gpu_samples WHERE ts >= ? AND ts < ? "
+                "GROUP BY h, machine, gpu ON CONFLICT(hour, machine, gpu) DO UPDATE SET samples=excluded.samples, "
+                "util_avg=excluded.util_avg, util_max=excluded.util_max, mem_avg_mb=excluded.mem_avg_mb, "
+                "mem_max_mb=excluded.mem_max_mb, mem_total_mb=excluded.mem_total_mb, "
+                "temp_avg=excluded.temp_avg, temp_max=excluded.temp_max, power_avg=excluded.power_avg, "
+                "power_max=excluded.power_max", (floor, current_hour))
+            self._conn.execute("DELETE FROM node_gpu_samples WHERE ts < ?", (now - keep_raw_s,))
             self._conn.commit()
 
     # ----- Argos request history -------------------------------------

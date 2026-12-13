@@ -260,6 +260,54 @@ def read_engine_full(base_url: str) -> tuple[list[dict], Optional[dict]]:
             for gid, g in sorted(latest.items())], cpu
 
 
+def _known(v) -> Optional[float]:
+    """argos-node leaves out a 0 it could not read: a missing number is unknown, not 0."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def node_rows(nodes: list[dict]) -> list[dict]:
+    """The cards of every online GPU node (argos-node, pool mode) as readings, one per card, by PC name."""
+    out = []
+    for n in nodes or []:
+        if not isinstance(n, dict) or not n.get("name") or not n.get("online"):
+            continue
+        for g in n.get("gpus") or []:
+            if not isinstance(g, dict) or g.get("id") in (None, ""):
+                continue
+            temp, power, busy = _known(g.get("temp_c")), _known(g.get("power_w")), _known(g.get("busy_pct"))
+            if busy is None and (temp is not None or power is not None):
+                busy = 0.0  # the node reads its cards, and this one is idle: the 0 was left out of the heartbeat
+            out.append({"machine": str(n["name"]), "gpu": str(g["id"]), "name": g.get("name") or f"GPU {g['id']}",
+                        "util": busy, "mem_used_mb": round((_known(g.get("used_gib")) or 0) * 1024, 1),
+                        "mem_total_mb": round((_known(g.get("total_gib")) or 0) * 1024, 1),
+                        "temp_c": temp, "power_w": power, "source": "argos-node"})
+    return out
+
+
+def peer_base(url: str) -> str:
+    """A peer's Argos from the URL its models are reached at: http://pc2:8080/v1 -> http://pc2:8080."""
+    u = (url or "").rstrip("/")
+    return u[:-3] if u.endswith("/v1") else u
+
+
+def read_peer(p: dict, timeout: float = 2.0) -> list[dict]:
+    """Another PC's own Argos (peers mode): its cards from its /api/performance, with its key."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30))
+    req = urllib.request.Request(peer_base(p["url"]) + "/api/performance?after=" + urllib.parse.quote(since))
+    if p.get("api_key"):
+        req.add_header("Authorization", f"Bearer {p['api_key']}")
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - a URL Wizard added on the Cluster page
+        data = json.loads(r.read().decode("utf-8"))
+    latest: dict = {}
+    for g in (data.get("gpu_stats") or []) if isinstance(data, dict) else []:
+        gid = str(g.get("id", 0))
+        if gid not in latest or _ts(g.get("timestamp")) >= _ts(latest[gid].get("timestamp")):
+            latest[gid] = g
+    return [{"machine": p["name"], "gpu": gid, "name": g.get("name") or f"GPU {gid}", "util": g.get("gpu_util_pct"),
+             "mem_used_mb": g.get("mem_used_mb"), "mem_total_mb": g.get("mem_total_mb"), "temp_c": g.get("temp_c"),
+             "power_w": g.get("power_draw_w"), "source": "peer"} for gid, g in sorted(latest.items())]
+
+
 def read_local_cpu(prev: Optional[tuple] = None) -> tuple[Optional[dict], Optional[tuple]]:
     """CPU and RAM of this machine from /proc (Linux), for when the engine does not report them. CPU busy is
     worked out between two readings, so the first one has none. Returns (reading, the counters to pass next time)."""
@@ -489,6 +537,10 @@ class Collector:
         if cpu and (cpu.get("util") is not None or cpu.get("mem_total_mb")):
             self.store.add_cpu_sample({**cpu, "ts": now})
         note_cards(rows)  # AMD or NVIDIA, for the Builder's GPU pick
+        others = self.sample_others()
+        for r in others:
+            r["ts"] = now
+        self.store.add_node_gpu_samples(others)
         self.sync_activity()
         if now - self._last_rollup > 60:
             minutes = self.settings()["telemetry"].get("keep_minutes") or 120
@@ -504,6 +556,36 @@ class Collector:
             except Exception as exc:  # noqa: BLE001
                 self._report(f"database maintenance: {exc}")
             self._last_rollup = now
+
+    def sample_others(self) -> list[dict]:
+        """The other PCs' cards: GPU nodes from the engine's node list (pool mode), and each peer's own Argos
+        (peers mode). A PC that does not answer is skipped for a minute, so one that is off cannot slow the
+        readings of this one."""
+        out: list[dict] = []
+        url = self.settings()["integrations"].get("engine_url") or ""
+        if url:
+            from .integrations import engine_api
+            try:
+                out += node_rows(engine_api.nodes(url, timeout=1.5).get("nodes") or [])
+            except Exception:  # noqa: BLE001 - another router, or no nodes: nothing to add
+                pass
+        try:
+            from . import providers
+            peers = [p for p in providers.served(self.store) if p.get("peer") and p.get("enabled")]
+        except Exception:  # noqa: BLE001
+            peers = []
+        skip = getattr(self, "_peer_skip", None)
+        if skip is None:
+            skip = self._peer_skip = {}
+        seen = {r["machine"] for r in out}
+        for p in peers:
+            if p["name"] in seen or time.time() < skip.get(p["name"], 0):
+                continue
+            try:
+                out += read_peer(p)
+            except Exception:  # noqa: BLE001 - off, or an Argos too old to say: try again in a minute
+                skip[p["name"]] = time.time() + 60
+        return out
 
     def sync_activity(self) -> int:
         url = self.settings()["integrations"].get("engine_url") or ""

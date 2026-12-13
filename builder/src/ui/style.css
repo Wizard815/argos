@@ -554,7 +554,15 @@ tr.diff-added .after, tr.diff-changed .after { color: var(--green); }
 .icon-btn.on { color: var(--red); }
 
 /* ── Per-GPU VRAM in the top bar ─────────────────────────── */
-.gpu-bars { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+.gpu-bars { display: flex; align-items: center; gap: 12px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.gpu-bars::-webkit-scrollbar { display: none; }
+/* the PC a group of cards is in, when there is more than one */
+.gpu-pc { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--fg); white-space: nowrap;
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.gpu-pc:not(:first-child) { margin-left: 6px; }
+.gpu-bars.many-pcs { gap: 8px; }
+.gpu-bars.many-pcs .gpu-bar { gap: 3px; }
+.gpu-bars.many-pcs .gpu-bar-track { width: 30px; }
 .gpu-bar { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .gpu-bar-label { font-weight: 600; }
 .gpu-bar-track { display: inline-block; width: 52px; height: 6px; border-radius: 3px; background: var(--hl-bg); border: 1px solid var(--line); overflow: hidden; }
