@@ -10,6 +10,8 @@ Object.assign(ICONS, {
   "image-plus": '<path d="M16 5h6M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/><circle cx="9" cy="9" r="2"/>',
   "chevron-left": '<path d="m15 18-6-6 6-6"/>',
   "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
 });
 
 const IMG_UPLOAD = "upload";
@@ -116,6 +118,7 @@ async function loadImages() {
     const r = await api("GET", "/api/images/workflows");
     IMG.workflows = r.workflows || [];
     IMG.problems = r.problems || [];
+    IMG.comfy = r.comfy || [];
     if (!IMG.workflows.find((w) => w.id === IMG.wf) && IMG.workflows.length) IMG.wf = IMG.workflows[0].id;
     IMG.loadError = "";
   } catch (e) {
@@ -166,44 +169,98 @@ function renderImgForm() {
   keepFocus(() => fill(box, imgFormKids()));
 }
 
+/** The address of ComfyUI's own page for this browser. Argos reaches it as e.g. http://comfyui:8188 inside Docker,
+    which a browser can't open, so by default it's this page's host on ComfyUI's port. Changeable under More options. */
+function imgComfyLink() {
+  const own = imgLS.get("comfyLink", "");
+  if (own) return own;
+  const link = (IMG.comfy || [])[0];
+  let port = "8188";
+  if (link) { try { const u = new URL(link.url); port = u.port || port; if (u.hostname.includes(".") && !/^127\.|^localhost$/.test(u.hostname)) return u.origin; } catch (e) { /* keep the default */ } }
+  return `${location.protocol}//${location.hostname}:${port}`;
+}
+
+function imgComfyStatus() {
+  const links = IMG.comfy || [];
+  if (!links.length) return null;
+  const down = links.filter((l) => !l.up);
+  const open = h("a", { class: "btn sm", href: imgComfyLink(), target: "_blank", rel: "noopener", title: "Build and tune workflows in ComfyUI itself" }, icon("external"), "Open ComfyUI");
+  if (!down.length) return h("div", { class: "row img-status" }, h("span", { class: "dot on", "aria-hidden": "true" }), h("span", { class: "muted" }, "ComfyUI connected"), h("span", { class: "spacer" }), open);
+  return h("div", { class: "card img-status-down", role: "alert" },
+    h("div", { class: "row" }, h("span", { class: "dot bad", "aria-hidden": "true" }), h("b", {}, "ComfyUI isn't connected"), h("span", { class: "spacer" }),
+      btn("Try again", () => loadImages(), "sm ghost", "refresh")),
+    h("p", { class: "hint", style: "margin:4px 0 0" }, `Start the comfyui container. Argos looks for it at ${down[0].url}.`),
+    h("details", {}, h("summary", { class: "muted mono-sm" }, "Details"), h("p", { class: "mono-sm muted", style: "margin:4px 0 0;word-break:break-all" }, down[0].error || "")));
+}
+
+function imgKindChips(wf) {
+  const pics = IMG.workflows.filter((w) => w.kind === "image"), meshes = IMG.workflows.filter((w) => w.kind === "mesh");
+  const chip = (w) => h("button", { class: `btn sm${w.id === wf.id ? " on" : ""}`, "aria-pressed": String(w.id === wf.id), title: w.description || "",
+    onclick: () => { IMG.wf = w.id; imgSave(); renderImgForm(); } }, w.label || w.id);
+  const row = (name, list) => list.length ? h("div", { class: "row", style: "gap:6px;align-items:flex-start" },
+    h("span", { class: "muted mono-sm", style: "width:64px;flex:none;padding-top:5px" }, name), h("div", { class: "chips", role: "group", "aria-label": name }, list.map(chip))) : null;
+  return h("div", { class: "field" }, h("span", {}, "Make"), row("Pictures", pics), row("3D", meshes));
+}
+
 function imgFormKids() {
-  if (!IMG.loaded) return h("p", { class: "hint", role: "status" }, "Loading workflows…");
+  if (!IMG.loaded) return h("p", { class: "hint", role: "status" }, "Loading…");
   const out = [];
   if (IMG.loadError) out.push(h("div", { class: "card", role: "alert" }, `Argos couldn't list the workflows: ${IMG.loadError}`));
-  IMG.problems.forEach((p) => out.push(h("p", { class: "hint warn-text" }, p)));
+  const status = imgComfyStatus();
+  if (status) out.push(status);
   const wf = imgWf();
   if (!wf) {
     out.push(h("div", { class: "card" }, h("b", {}, "No image workflows yet. "),
       "Add the ComfyUI model to the engine's config (a model whose cmd runs argos-comfy serve, with the workflows as its aliases). Help: search \"ComfyUI\"."));
     return out;
   }
-  const pics = IMG.workflows.filter((w) => w.kind === "image"), meshes = IMG.workflows.filter((w) => w.kind === "mesh");
-  out.push(imgField("Kind", imgSelect(wf.id, [
-    ...(pics.length ? [{ group: "Pictures", items: pics.map((w) => [w.id, w.label || w.id]) }] : []),
-    ...(meshes.length ? [{ group: "3D models", items: meshes.map((w) => [w.id, w.label || w.id]) }] : []),
-  ], (v) => { IMG.wf = v; imgSave(); renderImgForm(); }, "Kind")));
-  if (wf.description) out.push(h("p", { class: "hint", style: "margin-top:-4px" }, wf.description));
+  out.push(imgKindChips(wf));
 
   if (wf.uses_prompt) {
     out.push(imgField("What to make", h("textarea", { rows: 3, value: IMG.prompt, placeholder: "a dwarf cleric with a lantern", dataset: { fk: "imgPrompt" },
       oninput: (e) => { IMG.prompt = e.target.value; imgSave(); imgUpdatePreview(); },
       onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) imgRun(); } })));
+  }
+  if (wf.needs_image || IMG.tray.length) out.push(imgTrayBox(wf));
+
+  const grid = h("div", { class: "fields" });
+  grid.append(imgField("How many", h("input", { type: "number", min: "1", max: "16", value: IMG.n, dataset: { fk: "imgN" },
+    oninput: (e) => { IMG.n = Math.max(1, Math.min(16, Number(e.target.value) || 1)); imgSave(); imgUpdateMake(); } })));
+  out.push(grid);
+
+  const adv = imgLS.get("advanced", false);
+  const changed = Object.keys(imgChanged(wf)).length + Object.values(IMG.addons).filter(Boolean).length + (IMG.negative.trim() ? 1 : 0) + (IMG.seed.trim() ? 1 : 0);
+  out.push(h("button", { class: "btn ghost sm", style: "align-self:flex-start", "aria-expanded": String(adv),
+    onclick: () => { imgLS.set("advanced", !adv); renderImgForm(); } }, icon(adv ? "chevron-down" : "chevron-right"), "More options",
+    changed ? h("span", { class: "muted" }, ` (${changed} set)`) : null));
+  if (adv) out.push(h("div", { class: "stack img-advanced" }, imgAdvancedKids(wf)));
+
+  out.push(h("div", { class: "row", id: "imgMakeRow" }));
+  out.push(h("p", { class: "sr-only", role: "status", "aria-live": "polite", id: "imgLive" }));
+  if (IMG.runError) out.push(h("p", { class: "warn-text", role: "alert" }, IMG.runError));
+  if (IMG.runWarning) out.push(h("p", { class: "hint", role: "status" }, IMG.runWarning));
+  if (wf.kind === "mesh") out.push(h("p", { class: "hint" }, "Takes a few minutes. No bones: rig it under From a drawing, or in Blender."));
+  queueMicrotask(imgUpdateMake);
+  return out;
+}
+
+/** Everything past "make me a model": presets, add-ons, the assistant, size, seed and the workflow's own settings. */
+function imgAdvancedKids(wf) {
+  const out = [];
+  if (wf.description) out.push(h("p", { class: "hint", style: "margin:0" }, wf.description));
+  IMG.problems.forEach((p) => out.push(h("p", { class: "hint warn-text" }, p)));
+  if (wf.uses_prompt) {
     out.push(imgPresetsBox(), imgAddonsBox(), imgAssistBox());
     if (wf.vars.includes("negative")) {
-      out.push(imgField("Leave out (optional)", h("input", { type: "text", value: IMG.negative, placeholder: String(wf.defaults.negative || ""), dataset: { fk: "imgNeg" },
+      out.push(imgField("Leave out", h("input", { type: "text", value: IMG.negative, placeholder: String(wf.defaults.negative || ""), dataset: { fk: "imgNeg" },
         oninput: (e) => { IMG.negative = e.target.value; imgSave(); } })));
     }
   }
-  out.push(imgTrayBox(wf));
-
   const grid = h("div", { class: "fields" });
-  if (imgUsesSize(wf)) grid.append(h("div", { class: "wide" }, imgField("Size", imgSelect(IMG.size, IMG_SIZES, (v) => { IMG.size = v; imgSave(); }, "Size"))));
-  grid.append(imgField("How many", h("input", { type: "number", min: "1", max: "16", value: IMG.n, dataset: { fk: "imgN" },
-    oninput: (e) => { IMG.n = Math.max(1, Math.min(16, Number(e.target.value) || 1)); imgSave(); imgUpdateMake(); } })));
+  if (imgUsesSize(wf)) grid.append(imgField("Size", imgSelect(IMG.size, IMG_SIZES, (v) => { IMG.size = v; imgSave(); }, "Size")));
   grid.append(imgField("Seed", h("input", { type: "text", inputmode: "numeric", value: IMG.seed, placeholder: "random", dataset: { fk: "imgSeed" },
     oninput: (e) => { IMG.seed = e.target.value; } })));
   out.push(grid);
-
   const extra = imgExtra(wf);
   if (extra.length) {
     const changed = Object.keys(imgChanged(wf)).length;
@@ -236,12 +293,8 @@ function imgFormKids() {
     out.push(more);
   }
 
-  out.push(h("div", { class: "row", id: "imgMakeRow" }));
-  out.push(h("p", { class: "sr-only", role: "status", "aria-live": "polite", id: "imgLive" }));
-  if (IMG.runError) out.push(h("p", { class: "warn-text", role: "alert" }, IMG.runError));
-  if (IMG.runWarning) out.push(h("p", { class: "hint", role: "status" }, IMG.runWarning));
-  if (wf.kind === "mesh") out.push(h("p", { class: "hint" }, "A textured 3D model takes minutes on an MI50, and the first one downloads about 18 GB of models. The model has no bones: rig it in Blender."));
-  queueMicrotask(imgUpdateMake);
+  out.push(imgField("ComfyUI address for your browser", h("input", { type: "text", value: imgLS.get("comfyLink", ""), placeholder: imgComfyLink(), dataset: { fk: "imgComfyLink" },
+    onchange: (e) => { imgLS.set("comfyLink", e.target.value.trim()); renderImgForm(); } })));
   return out;
 }
 
@@ -445,7 +498,7 @@ function imgCard(e, list) {
       onclick: () => (IMG.selecting ? imgToggle(e.id) : imgOpen(e, list)) },
     thumb ? h("img", { src: thumb, alt: "", loading: "lazy", class: e.model.includes("pixel") ? "pixelated" : "" }) : icon("box")),
     e.kind === "mesh" ? h("span", { class: "img-badge" }, "3D") : null,
-    e.made_by === "blender" ? h("span", { class: "img-badge from safe", title: "Made by Blender from your drawing: no AI, no Steam disclosure" }, e.rigged ? "No AI · rigged" : "No AI")
+    e.made_by === "blender" ? h("span", { class: "img-badge from safe", title: "Made by Blender from your drawing" }, e.rigged ? "No AI · rigged" : "No AI")
       : e.from ? h("span", { class: "img-badge from", title: e.ref ? `${e.from}: ${e.ref}` : e.from }, `from ${e.from}`) : null,
     IMG.selecting ? h("span", { class: "img-check", "aria-hidden": "true" }, sel ? icon("check") : null) : null,
     h("div", { class: "img-foot" }, imgStars(e.stars, (n) => imgRate(e, n)), h("span", { class: "muted mono-sm ellipsis" }, e.model === IMG_UPLOAD ? "yours" : e.model === "blender" ? "your drawing" : imgLabel(e.model))));
@@ -600,7 +653,7 @@ function imgOpen(e, list) {
     if (v.duration_ms) row("Took", `${(v.duration_ms / 1000).toFixed(1)} s`);
     row("Made", new Date(v.created).toLocaleString());
     if (v.from) row("From", v.ref ? `${v.from} (${v.ref})` : v.from);
-    row("Made by", v.made_by === "blender" ? "Blender, from your drawing" + (v.rigged ? " (rigged)" : "") : v.made_by === "you" ? "you (your own picture)" : "a ComfyUI workflow (AI)");
+    row("Made by", v.made_by === "blender" ? "Blender, from your drawing" + (v.rigged ? " (rigged)" : "") : v.made_by === "you" ? "you (your own picture)" : "ComfyUI");
     row("Steam", v.made_by === "ai" ? "AI content: disclose it on Steam if it ships." : v.made_by === "blender" ? "No AI: no disclosure needed." : "Yours, as far as Argos knows.");
     if (!own) row("Seed", String(v.seed));
 

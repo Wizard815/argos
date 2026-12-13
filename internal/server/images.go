@@ -151,17 +151,34 @@ func (c *objectInfoCache) get(ctx context.Context, url string) (comfy.ObjectInfo
 // imageWorkflows lists every workflow Argos can route: a template whose name
 // is the model itself (one --workflow) or one of its aliases.
 func (s *Server) imageWorkflows(ctx context.Context) ([]imageWorkflow, []string) {
+	list, problems, _ := s.imageWorkflowsStatus(ctx)
+	return list, problems
+}
+
+// comfyLink says whether Argos reaches one ComfyUI. The page shows it as one
+// short line instead of a raw dial error.
+type comfyLink struct {
+	Model string `json:"model"`
+	URL   string `json:"url"`
+	Up    bool   `json:"up"`
+	Error string `json:"error,omitempty"`
+}
+
+func (s *Server) imageWorkflowsStatus(ctx context.Context) ([]imageWorkflow, []string, []comfyLink) {
 	var list []imageWorkflow
 	var problems []string
+	var links []comfyLink
 	for _, cm := range s.comfyModels() {
 		if cm.err != nil {
 			problems = append(problems, cm.err.Error())
 			continue
 		}
 		info, err := comfyInfo.get(ctx, cm.comfyURL)
+		link := comfyLink{Model: cm.model, URL: cm.comfyURL, Up: err == nil}
 		if err != nil {
-			problems = append(problems, err.Error())
+			link.Error = err.Error()
 		}
+		links = append(links, link)
 		aliases := map[string]bool{}
 		for _, a := range s.cfg.Models[cm.model].Aliases {
 			aliases[a] = true
@@ -189,7 +206,7 @@ func (s *Server) imageWorkflows(ctx context.Context) ([]imageWorkflow, []string)
 			list = append(list, w)
 		}
 	}
-	return list, problems
+	return list, problems, links
 }
 
 func (s *Server) galleryStore() *gallery.Store {
@@ -208,12 +225,15 @@ func (s *Server) galleryStore() *gallery.Store {
 }
 
 func (s *Server) handleImageWorkflows(w http.ResponseWriter, r *http.Request) {
-	list, problems := s.imageWorkflows(r.Context())
+	list, problems, links := s.imageWorkflowsStatus(r.Context())
 	if list == nil {
 		list = []imageWorkflow{}
 	}
+	if links == nil {
+		links = []comfyLink{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workflows": list, "problems": problems, "gallery_dir": s.galleryStore().Dir(),
+		"workflows": list, "problems": problems, "comfy": links, "gallery_dir": s.galleryStore().Dir(),
 	})
 }
 
