@@ -916,3 +916,6 @@ img.pixelated, .img-pic img.pixelated { image-rendering: pixelated; }
 .draw-drawing { max-width: 100%; max-height: 260px; display: block; margin: 0 auto; border-radius: 6px; background: #fff; }
 .draw-bar { height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 .draw-bar > div { height: 100%; background: var(--red); }
+.img-status { gap: 6px; font-size: 12px; }
+.img-status-down { padding: 8px 10px; border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.img-advanced { border-left: 2px solid var(--line); padding-left: 10px; }

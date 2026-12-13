@@ -61,8 +61,8 @@ function renderDrawHome() {
   fill(box,
     DR.err ? h("div", { class: "card" }, h("p", { class: "warn-text", style: "margin:0" }, DR.err)) : null,
     drawBlenderNote(),
-    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "New drawing"), h("span", { class: "pill ok" }, "Blender · no AI")),
-      h("p", { class: "hint", style: "margin-top:0" }, "Draw one character or object, front view, arms away from the body, on plain paper. Blender fills the outline, gives it depth, paints your drawing on and adds bones. No AI makes the shape, colours or rig, so these models need no Steam AI disclosure. Your stars only teach it which settings to try next."),
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "New drawing")),
+      h("p", { class: "hint", style: "margin-top:0" }, "Draw one character or object, front view, arms away from the body, on plain paper. Blender fills the outline, gives it depth, paints your drawing on and adds bones."),
       h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, h("label", { class: "field" }, h("span", {}, "Name"), name),
         h("label", { class: "field" }, h("span", {}, "Drawing (PNG, JPEG or WebP)"), file), up)),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Your drawings")),
@@ -170,7 +170,7 @@ function renderDrawProject() {
     drawBlenderNote(),
     h("div", { class: "card" }, h("div", { class: "row", style: "gap:8px;margin-bottom:8px" },
         btn("All drawings", () => { DR.p = null; clearInterval(DR.poll); loadDraw(); }, "sm ghost", "chevron-left"), switcher),
-      h("div", { class: "card-head" }, h("h2", {}, P.name), h("span", { class: "pill ok" }, "Blender · no AI")),
+      h("div", { class: "card-head" }, h("h2", {}, P.name)),
       h("img", { src: `/api/draw/files/${P.id}/drawing`, alt: "Your drawing", class: "draw-drawing" }),
       h("p", { class: "hint", style: "margin-bottom:0" }, `${live.length} models, ${rated} rated`)),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Next batch")),
@@ -232,7 +232,7 @@ function drawCard(v) {
       btn("3D view", () => drawView(v), "sm ghost", "box"),
       btn("More like this", () => drawMakeBatch({ count: 12, explore: 0.3, wild: 0, anchor: v.id }), "sm ghost", "wand"),
       DR.me?.keep ? btn("Keep in gallery", () => drawKeep(v, "mesh"), "sm", "bookmark") : null,
-      DR.me?.keep ? btn("3D figure (AI)", () => drawToFigure(v), "sm ghost", "image-plus") : null,
+      DR.me?.keep ? btn("3D figure", () => drawToFigure(v), "sm ghost", "image-plus") : null,
       h("a", { class: "btn sm ghost", href: drawFile(P.id, v.id, "model.glb"), download: "" }, icon("download"), "GLB"),
       btn(".blend", async () => { try { const r = await api("POST", `/api/draw/projects/${P.id}/variants/${v.id}/blend`, {}); location.href = r.url; } catch (e) { fail(e); } }, "sm ghost")),
     h("details", {}, h("summary", { class: "hint" }, "Settings"), h("table", { class: "dense" }, DR.space.map((p) => h("tr", {},
@@ -251,7 +251,7 @@ async function drawRate(v, n) {
 async function drawKeep(v, as) {
   try {
     const r = await api("POST", `/api/draw/projects/${DR.p.id}/variants/${v.id}/keep`, { as });
-    toast(`Kept in the gallery as "${DR.p.name} #${v.id}", marked Blender · no AI.`, "ok");
+    toast(`Kept in the gallery as "${DR.p.name} #${v.id}".`, "ok");
     if (typeof imgRefresh === "function") imgRefresh();
     return r.id;
   } catch (e) { fail(e); return ""; }
@@ -268,13 +268,13 @@ async function drawToFigure(v) {
   if (mesh) { IMG.wf = mesh.id; imgSave(); }
   document.querySelector('.tabs[data-tabs="images"] button[data-pane="make"]')?.click();
   renderImgForm();
-  toast("The picture is in Your pictures with 3D figure picked. What ComfyUI makes from it is AI 3D: disclose it on Steam if it ships.", "ok");
+  toast("The picture is in Your pictures with 3D figure picked.", "ok");
 }
 
 function drawView(v) {
   const holder = h("div", { class: "img-mesh", style: "height:60dvh" });
   let dispose = null;
-  modal(`${DR.p.name} #${v.id}`, h("div", { class: "stack" }, holder, h("p", { class: "hint", style: "margin:0" }, "Drag to turn, scroll to zoom. Made by Blender from your drawing: no AI.")),
+  modal(`${DR.p.name} #${v.id}`, h("div", { class: "stack" }, holder, h("p", { class: "hint", style: "margin:0" }, "Drag to turn, scroll to zoom.")),
     [{ label: "Close", run: (c) => c() }], () => { if (dispose) dispose(); });
   import("/static/vendor/meshview.js").then((m) => { dispose = m.showMesh(holder, drawFile(DR.p.id, v.id, "model.glb"), () => fill(holder, h("p", { class: "empty" }, "This GLB didn't load."))); });
 }

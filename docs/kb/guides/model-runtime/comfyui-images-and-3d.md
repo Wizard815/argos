@@ -82,6 +82,14 @@ and shows only that workflow's settings. Checkpoints, LoRAs, samplers and
 other lists come from ComfyUI itself, so a new model file shows up without
 editing anything.
 
+The page starts simple: pick what to make, write it, choose how many, press
+**Make**. A line at the top says whether Argos reaches ComfyUI. When it
+doesn't, it names the address Argos tried (start the `comfyui` container, or
+fix `--comfy` / `COMFYUI_URL`). **Open ComfyUI** opens ComfyUI's own page for
+building workflows; by default it is this page's host on port 8188, and you
+can change it under **More options** (kept in the browser). Everything below
+is under **More options**.
+
 - **Kind** shows each template's `"label"` ("Pixel art"); the id is only a
   fallback.
 - **Starters** add common phrases to the prompt ("One figure, white

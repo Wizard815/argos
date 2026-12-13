@@ -99,6 +99,24 @@ func TestImages_WorkflowsListOnlyRoutableOnes(t *testing.T) {
 	}
 }
 
+// A ComfyUI that doesn't answer is a status line, not a workflow problem.
+func TestImages_ComfyDownIsAStatusNotAProblem(t *testing.T) {
+	s, _, _, _ := imagesServer(t)
+	_, out := doJSON(t, s, http.MethodGet, "/api/images/workflows", nil)
+	probs, _ := json.Marshal(out["problems"])
+	if strings.Contains(string(probs), "isn't answering") {
+		t.Fatalf("dial error in problems: %s", probs)
+	}
+	links := out["comfy"].([]any)
+	if len(links) != 1 {
+		t.Fatalf("comfy = %v", links)
+	}
+	l := links[0].(map[string]any)
+	if l["up"] != false || l["url"] != "http://127.0.0.1:1" || l["model"] != "comfyui" || l["error"] == "" {
+		t.Fatalf("link = %v", l)
+	}
+}
+
 func TestImages_GenerateSavesRateListDelete(t *testing.T) {
 	s, _, calls, galDir := imagesServer(t)
 	code, out := doJSON(t, s, http.MethodPost, "/api/images/generate", map[string]any{
