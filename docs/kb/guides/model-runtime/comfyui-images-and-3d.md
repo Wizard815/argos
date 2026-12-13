@@ -153,6 +153,21 @@ prompt, seed, steps and CFG in the prompt's `<sd_cpp_extra_args>` block. It
 makes pictures from words only; use a ComfyUI kind to start from a picture.
 Saved pictures count as AI in the gallery, like ComfyUI's.
 
+## Text to 3D with LLaMA-Mesh
+
+LLaMA-Mesh is a Llama 3.1 8B chat model that writes a mesh as OBJ text
+(GGUF: `bartowski/LLaMA-Mesh-GGUF`). Run it as a normal llama.cpp profile
+with `-c 8192` or more. Any model with `llama-mesh` in its id, `name` or
+`cmd` (the GGUF file name counts) shows up under 3D on the Images page.
+
+Argos asks it "Create a 3D model of <your words>" through `/v1/chat/completions`,
+reads the `v` and `f` lines, and saves a grey, flat-shaded GLB scaled to one
+unit, with a preview picture. Defaults: temperature 0.9, 4096 tokens (More
+options). What goes wrong: the shapes are simple and low-poly; an answer
+that runs out of tokens is cut off mid-mesh (raise `max_tokens`); an
+answer with no faces fails with "no OBJ faces". It counts as AI in the
+gallery.
+
 ## Your own workflows
 
 1. Build it in ComfyUI (`http://<unraid-ip>:8188`) and use **Export (API)**.
