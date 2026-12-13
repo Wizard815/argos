@@ -422,7 +422,9 @@ const ensureBuilderData = () => Promise.all([
 ]).catch(() => {});
 const onShow = {
   builder: () => { ensureBuilderData(); loadServed(); },
-  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab(); if ($('.tabs[data-tabs=models] button[data-pane="train"]').classList.contains("on")) loadTrainTab(); },
+  models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab();
+    if ($('.tabs[data-tabs=models] button[data-pane="convert"]').classList.contains("on")) loadConvertTab();
+    if ($('.tabs[data-tabs=models] button[data-pane="train"]').classList.contains("on")) loadTrainTab(); },
   profiles: () => { ensureBuilderData(); renderProfiles(); },
   perf: () => loadPerf(),
   schedule: () => { loadSchedule(); loadLive(); },
@@ -4543,6 +4545,9 @@ async function loadRepo(id) {
     h("div", { class: "card-head" }, h("h2", {}, info.id), info.gated ? h("span", { class: "pill warn" }, "gated: needs HF token") : null),
     h("p", { class: "hint" }, `Saves to ${info.dest}. Fit is a rough guide: weights + 15% + 1 GB for cache and buffers.`),
     h("div", { class: "table-wrap" }, quantTable),
+    !info.quants.length && (info.all || []).some((f) => /\.safetensors$/i.test(f.name)) ? h("div", { class: "row", style: "margin-top:10px" },
+      h("span", { class: "hint", style: "flex:1;margin:0" }, "This repo only has safetensors. Argos can download it and convert it to GGUF."),
+      btn("Convert to GGUF…", () => convertRepo(info.id), "sm primary", "refresh")) : null,
     info.mmproj.length ? [h("h2", { style: "font-size:12px;margin:14px 0 6px" }, "Vision projectors"),
       h("div", { class: "stack" }, info.mmproj.map((f) => h("div", { class: "row" },
         h("span", { style: "flex:1" }, f.name), h("span", { class: "muted mono-sm" }, size(f.size)),
@@ -9636,7 +9641,7 @@ function initTabs() {
     if (e.isTrusted) lsSet(`argos.tab.${bar.dataset.tabs}`, b.dataset.pane);
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "models" && b.dataset.pane === "loras") loadLoraTab();
-    else if (bar.dataset.tabs === "models" && b.dataset.pane === "train") loadTrainTab();
+    else if (bar.dataset.tabs === "models" && b.dataset.pane === "convert") loadConvertTab();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }

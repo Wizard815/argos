@@ -412,7 +412,7 @@
         <button class="btn" id="mRescan" title="Look for new and removed model files: the engine rescans its models folder too"><i data-icon="refresh"></i>Rescan</button>
       </div>
       <div class="tabs" data-tabs="models">
-        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="train">Train</button><button data-pane="extra">Extra files</button>
+        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="convert">Convert</button><button data-pane="train">Train</button><button data-pane="extra">Extra files</button>
       </div>
       <div class="pane on" data-pane="library">
         <div class="card">
@@ -444,6 +444,24 @@
             <button class="btn primary sm" id="lFind"><i data-icon="search"></i>Find LoRAs…</button></div>
           <p class="hint">A LoRA is a small add-on file that changes how one kind of model answers: a style, a skill or a character. Every LoRA .gguf anywhere under the models folder is listed here (Rescan after copying one in); they never show up as models of their own. Add one to a profile in the Builder's LoRAs card.</p>
           <div class="table-wrap"><table id="lTable"></table></div>
+        </div>
+      </div>
+      <div class="pane" data-pane="convert">
+        <div class="grid2">
+          <div>
+            <div class="card">
+              <div class="card-head"><h2>From Hugging Face</h2></div>
+              <p class="hint">A model or LoRA that only comes as .safetensors: Argos downloads it, then the converter makes GGUF files in the quants you pick.</p>
+              <div class="row" style="flex-wrap:nowrap;margin-bottom:10px"><input type="search" id="cvRepo" placeholder="org/name, e.g. HuggingFaceTB/SmolLM2-135M-Instruct" style="flex:1" spellcheck="false">
+                <button class="btn primary" id="cvCheck"><i data-icon="search"></i>Check</button></div>
+              <div id="cvPlan"></div>
+            </div>
+            <div class="card" id="cvFolders"></div>
+          </div>
+          <div>
+            <div class="card" id="cvSetup"></div>
+            <div class="card" id="cvJobs"></div>
+          </div>
         </div>
       </div>
       <div class="pane" data-pane="train"><div id="trMain"><div class="empty">Loading…</div></div></div>
@@ -719,6 +737,7 @@
 <script src="/static/app.js"></script>
 <script src="/static/images.js"></script>
 <script src="/static/loras.js"></script>
+<script src="/static/convert.js"></script>
 <script src="/static/train.js"></script>
 <script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
