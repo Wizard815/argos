@@ -143,3 +143,19 @@ def test_reads_open_no_transaction(sql):
                                  "SELECT * FROM t WHERE id=1 FOR UPDATE", "CREATE INDEX i ON t (a)"])
 def test_writes_open_a_transaction(sql):
     assert dialect.is_read(sql) is False
+
+
+def test_split_script_ignores_comments_with_semicolons_and_quotes():
+    sql = """
+CREATE TABLE a (x TEXT); -- one; two
+-- the other PCs' cards, by PC name; this PC's stay in gpu_samples
+CREATE TABLE b (y TEXT DEFAULT 'a;b');
+"""
+    stmts = dialect.split_script(sql)
+    assert [s.split("(")[0].strip() for s in stmts] == ["CREATE TABLE a", "CREATE TABLE b"]
+
+
+def test_the_real_schema_splits_into_ddl_only():
+    from src.db import SCHEMA
+    for stmt in dialect.split_script(dialect.schema_for_postgres(SCHEMA)):
+        assert stmt.strip().split()[0].upper() in {"CREATE", "ALTER", "INSERT", "DROP", "PRAGMA"}, stmt[:80]

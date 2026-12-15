@@ -128,6 +128,14 @@ def translate(sql: str, params: bool = True) -> str:
     return sql
 
 
+def split_script(sql: str) -> list[str]:
+    """The statements of a schema script. `--` comments are dropped first: a
+    `;` or `'` inside one ("by PC name; this PC's ...") must not split or open
+    a statement. The schema keeps no `--` inside string literals."""
+    lines = [line.split("--", 1)[0] for line in sql.splitlines()]
+    return [stmt for stmt in "\n".join(lines).split(";") if stmt.strip()]
+
+
 def schema_for_postgres(sqlite_schema: str) -> str:
     """The schema, as Postgres DDL.
 
@@ -267,9 +275,8 @@ class PgConn:
         """A schema. psycopg has no executescript, so run the statements."""
         self._begin()
         with self._conn.cursor() as cur:
-            for stmt in schema_for_postgres(sql).split(";"):
-                if stmt.strip():
-                    cur.execute(stmt)
+            for stmt in split_script(schema_for_postgres(sql)):
+                cur.execute(stmt)
 
     def commit(self) -> None:
         # psycopg sends COMMIT only when a transaction is open, so this is
