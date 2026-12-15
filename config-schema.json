@@ -580,6 +580,23 @@
                         "default": "",
                         "description": "Override the model name sent to upstream server. Useful if upstream expects a different name."
                     },
+                    "lora": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "A LoRA profile: Argos sets each request's LoRA strengths (replacing any the app sent) and, with host, runs it on the host model's process. Argos writes this for profiles of one model that differ only in their LoRAs.",
+                        "properties": {
+                            "host": {
+                                "type": "string",
+                                "default": "",
+                                "description": "The model whose process serves this profile. Empty for the host itself."
+                            },
+                            "scales": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "description": "Strength of each LoRA the host loads, in its --lora order (0 = off, 1 = as trained)."
+                            }
+                        }
+                    },
                     "filters": {
                         "type": "object",
                         "properties": {

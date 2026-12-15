@@ -139,6 +139,35 @@ type ModelConfig struct {
 
 	// Copy of HealthCheckTimeout from global config
 	HealthCheckTimeout int `yaml:"healthCheckTimeout"`
+
+	// Lora makes this model a LoRA profile: its requests carry its own LoRA
+	// strengths, and, when Host is set, they run on the host model's process
+	// instead of starting one of their own. Argos writes it for profiles of one
+	// model that differ only in their LoRAs (internal/odysseus, shareLoras).
+	Lora LoraShare `yaml:"lora"`
+}
+
+// LoraShare is one profile's LoRA strengths on a process that loaded every
+// LoRA its profiles use, switched off (--lora-init-without-apply).
+type LoraShare struct {
+	// Host is the model whose process serves this profile; empty for the host.
+	Host string `yaml:"host"`
+	// Scales is the strength of each LoRA the host loaded, in its --lora order.
+	Scales []float64 `yaml:"scales"`
+}
+
+// Active reports whether requests for this model get their LoRAs set by Argos.
+func (l LoraShare) Active() bool {
+	return l.Host != "" || len(l.Scales) > 0
+}
+
+// RequestLora is the per-request "lora" field llama-server reads.
+func (l LoraShare) RequestLora() []map[string]any {
+	out := make([]map[string]any, 0, len(l.Scales))
+	for i, s := range l.Scales {
+		out = append(out, map[string]any{"id": i, "scale": s})
+	}
+	return out
 }
 
 func (m *ModelConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {

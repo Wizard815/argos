@@ -257,6 +257,11 @@ async function renderBuilderLoras() {
         h("li", {}, h("b", {}, "above 1"), ": exaggerated. Often makes answers worse."),
         h("li", {}, h("b", {}, "below 0"), ": pushes the other way. Rarely useful.")),
       h("p", { style: "margin:4px 0 0" }, "You can stack several LoRAs. Each one's change adds to the others, so lower them a bit when you use two or more.")),
+    h("details", { class: "hint", style: "margin-top:4px" }, h("summary", {}, "One model, several LoRA profiles"),
+      h("p", { style: "margin:4px 0 0" }, "Save each LoRA mix as its own profile of the same model (and one without LoRAs if you want the plain model too). "
+        + "When profiles only differ in their LoRAs, Argos runs the model once with all of their LoRAs loaded, and each request gets the strengths of the profile it picked. "
+        + "Switching profiles in an app then never reloads the model. Anything else that differs (context size, cache type, GPUs) makes a separate copy."),
+      h("p", { style: "margin:4px 0 0" }, "The profile decides the LoRAs: on these profiles Argos replaces any LoRA setting an app sends.")),
     picks.length ? h("label", { class: "check", style: "margin-top:8px" }, offBox, "Load switched off: apps turn each on per request") : null,
     picks.length && off ? h("p", { class: "hint", style: "margin:4px 0 0" }, "Apps add ", h("code", {}, `"lora": [{"id": 0, "scale": 1.0}]`),
       " to a chat request to turn LoRA #0 on for that answer, at the strength they ask for. Without it the model answers as if no LoRA were loaded.") : null);

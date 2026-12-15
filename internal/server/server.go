@@ -478,6 +478,7 @@ func (s *Server) routes() {
 		CreatePublicModelMiddleware(s),
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
+		CreateLoraShareMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
 		CreateLoopGuardMiddleware(s),
 		CreateInflightMiddleware(s.inflight, s.cfg),
@@ -535,6 +536,7 @@ func (s *Server) routes() {
 	upstreamChain := apiChain.Append(
 		CreateShortNameMiddleware(s),
 		CreateProfileMiddleware(s),
+		CreateLoraShareMiddleware(s),
 		CreateUpstreamInflightMiddleware(s.inflight, s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)

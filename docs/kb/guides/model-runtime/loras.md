@@ -3,8 +3,8 @@ title: LoRA adapters
 summary: Find, sort and describe LoRA GGUFs in the models folder, and add them to a profile with a strength from the Builder's LoRAs card.
 category: guides
 tags: [lora, adapter, lora-scaled, lora-init-without-apply, fine-tune, style, huggingface]
-config_keys: [models.*.cmd]
-updated: 2026-12-13
+config_keys: [models.*.cmd, models.*.lora]
+updated: 2026-12-15
 ---
 
 # LoRA adapters
@@ -62,6 +62,41 @@ models:
 answers as if no LoRA were loaded, and an app turns one on per request with
 `"lora": [{"id": 0, "scale": 1.0}]` in the chat request (ids follow the order
 in the card).
+
+## Several LoRA profiles on one model
+
+Save each LoRA mix as its own profile of the same model, for example
+`qwen--plain`, `qwen--pirate` and `qwen--story`. When profiles of one model
+differ **only** in their LoRAs, Argos runs the model once:
+
+- the first of them is the host; its command loads every LoRA the group
+  uses, switched off (`--lora a.gguf --lora b.gguf --lora-init-without-apply`);
+- every profile gets `lora.scales`, its strength for each of those LoRAs, and
+  the others `lora.host`;
+- a request for `qwen--pirate` runs on the host's process with
+  `"lora": [{"id": 0, "scale": 0.7}, {"id": 1, "scale": 0}]`.
+
+So an app (Hermes Studio, Open WebUI) lists three models, and switching
+between them never unloads the model. Argos writes this itself; the generated
+entries look like:
+
+```yaml
+models:
+  qwen--plain:
+    cmd: llama-server -m qwen.gguf -c 8192 --lora pirate.gguf --lora story.gguf --lora-init-without-apply
+    lora: {scales: [0, 0]}
+  qwen--pirate:
+    cmd: llama-server -m qwen.gguf -c 8192 --lora pirate.gguf --lora story.gguf --lora-init-without-apply
+    lora: {host: qwen--plain, scales: [0.7, 0]}
+```
+
+The profile decides the LoRAs: on these profiles Argos replaces any `lora`
+field an app sends. A profile that differs in anything else (context size,
+cache type, env, GPUs) is a separate process with its own LoRAs. A LoRA
+profile alone (no sibling) keeps its own command.
+
+Different LoRAs in one batch slow llama-server down a little, and a cached
+prompt is not reused across LoRA mixes.
 
 ## What goes wrong
 
