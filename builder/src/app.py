@@ -111,8 +111,6 @@ def _env_config() -> dict:
         "ENGINE_URL": env("ARGOS_ENGINE_URL", ""),
         "HF_ENDPOINT": env("HF_ENDPOINT", ""),
         "HF_TOKEN": env("HF_TOKEN", ""),
-        "CONVERT_URL": env("ARGOS_CONVERT_URL", ""),
-        "CONVERT_TOKEN": env("ARGOS_CONVERT_TOKEN", ""),
         "SSH_DIR": env("ARGOS_SSH_DIR", ""),
         "GPU_TOOLS_DIR": env("ARGOS_GPU_TOOLS_DIR", ""),
         "RUNNERS_DIR": env("ARGOS_RUNNERS_DIR", ""),

@@ -100,7 +100,14 @@ ADDONS: dict[str, dict] = {
                                           "before Argos passes it on. CPU is all audio needs; GPU builds only help video."},
     "blender": {"label": "Blender", "about": "Makes the 3D models of Images -> From a drawing: your drawing into a rigged, coloured "
                                             "model with fixed algorithms, no AI. CPU only (about a second a model); about 400 MB."},
+    "convert": {"label": "GGUF converter", "about": "Turns safetensors models and LoRAs from Hugging Face into GGUF (Models -> Convert): "
+                                                   "llama.cpp's convert scripts and llama-quantize from Wizard's mx-llama.cpp fork. "
+                                                   "CPU only; about 1.5 GB with PyTorch (CPU build)."},
 }
+# the GGUF converter: Wizard815/mx-llama.cpp-Rocm10 at a pinned commit, so the files match the llama-server that runs them
+CONVERT_REPO = "Wizard815/mx-llama.cpp-Rocm10"
+CONVERT_REF = "871cd6b797b2929e72e91b6f3134dfa5e1147fa6"
+CONVERT_PYTHON = "3.12"
 # Blender for the drawing panel: an LTS build, checked against its published sha256
 BLENDER_VERSION = "4.5.17"
 BLENDER_SHA256 = "b7d09d1aa7c346fed1e56390e815dbf1589d47324734fbad9e2007fe75ca0b8d"
@@ -161,6 +168,8 @@ def detect(kind: str, folder: str) -> dict:
         if not os.path.isfile(exe):
             return {"installed": False, "program": "", "detail": "not installed"}
         return {"installed": True, "program": exe, "detail": f"Blender in runners/blender"}
+    if kind == "convert":
+        return convert_parts(folder)
     if kind == "ffmpeg":
         exe = _find(folder, ("ffmpeg" + EXE,)) or shutil.which("ffmpeg") or ""
         return {"installed": bool(exe), "program": exe, "detail": "on PATH" if exe and not exe.startswith(folder) else ""}
@@ -229,10 +238,40 @@ def install_steps(kind: str, folder: str, device: str, opts: dict) -> list[dict]
         get = (f'curl -fL --retry 3 -o blender.tar.xz "{BLENDER_URL}" && echo "{BLENDER_SHA256}  blender.tar.xz" | sha256sum -c - '
                '&& tar -xJf blender.tar.xz --strip-components=1 && rm -f blender.tar.xz && ./blender --version | head -1')
         return [{"run": libs}, {"run": get}]
+    if kind == "convert":
+        if WINDOWS:
+            return []
+        py = os.path.join(".venv", "bin", "python")
+        src = f"https://codeload.github.com/{CONVERT_REPO}/tar.gz/{CONVERT_REF}"
+        return [{"needs": ["cmake", "c++"]},
+                {"run": f'rm -rf llama.cpp && mkdir -p llama.cpp && curl -fL --retry 3 -o src.tar.gz "{src}" '
+                        '&& tar -xzf src.tar.gz --strip-components=1 -C llama.cpp && rm -f src.tar.gz'},
+                # its Python lives in this folder too, so it survives an Argos image rebuild
+                {"run": f'UV_PYTHON_INSTALL_DIR="$PWD/.python" uv venv --clear --python {CONVERT_PYTHON} .venv'},
+                # the fork pins torch (CPU wheels from PyTorch's own index), transformers, sentencepiece, protobuf
+                {"run": f"uv pip install --python {py} --index-strategy unsafe-best-match "
+                        "-r llama.cpp/requirements/requirements-convert_hf_to_gguf.txt ./llama.cpp/gguf-py"},
+                {"run": "cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=OFF "
+                        "-DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF "
+                        "&& cmake --build llama.cpp/build --target llama-quantize -j"},
+                {"run": f"{py} llama.cpp/convert_hf_to_gguf.py --help >/dev/null && llama.cpp/build/bin/llama-quantize --help 2>&1 | head -1"}]
     if kind == "custom":
         steps = [] if not repo or os.path.isdir(os.path.join(folder, ".git")) else [{"run": f'git clone --depth 1 "{repo}" "{folder}"', "cwd": os.path.dirname(folder)}]
         return steps + [{"run": line} for line in (opts.get("install") or "").splitlines() if line.strip()]
     return []
+
+
+def convert_parts(folder: str) -> dict:
+    """The converter add-on's pieces in its folder: Python with torch, the scripts, llama-quantize."""
+    py = _venv_python(folder)
+    llama = os.path.join(folder, "llama.cpp")
+    quantize = os.path.join(llama, "build", "bin", "llama-quantize" + EXE)
+    have = {"python": bool(py), "scripts": os.path.isfile(os.path.join(llama, "convert_hf_to_gguf.py")),
+            "quantize": os.path.isfile(quantize)}
+    missing = [k for k, v in have.items() if not v]
+    return {"installed": not missing, "program": py, "llama_dir": llama, "quantize": quantize, "ref": CONVERT_REF[:7],
+            "detail": f"mx-llama.cpp {CONVERT_REF[:7]}" if not missing else "not installed" if len(missing) == 3
+            else "half installed (missing " + ", ".join(missing) + "): press Install again"}
 
 
 # ROCm's clang for CMake (HIPCXX) and HIP_PATH: from hipconfig when there is one, else from ROCM_PATH (Settings ->

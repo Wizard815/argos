@@ -1,4 +1,4 @@
-"""Models -> Convert: safetensors models and LoRAs to GGUF through argos-convert (src/convert.py)."""
+"""Models -> Convert: safetensors models and LoRAs to GGUF inside Argos (src/convert.py)."""
 from __future__ import annotations
 
 from flask import Blueprint, request
@@ -15,7 +15,12 @@ def manager() -> Conversions:
     c = ctx()
     m = _managers.get(id(c.store))
     if m is None or m.store is not c.store:
-        m = _managers[id(c.store)] = Conversions(c.store, c.settings, c.downloads, c.event)
+        def parts() -> dict:
+            from ..runners import convert_parts
+            rec = c.runners.records().get("convert")
+            return convert_parts(c.runners.folder(rec)) if rec and rec.get("enabled", True) else {"installed": False, "detail": "switched off"}
+
+        m = _managers[id(c.store)] = Conversions(c.store, c.settings, c.downloads, c.event, parts)
     return m
 
 
@@ -34,7 +39,8 @@ def _quants(d: dict):
 def convert_state():
     """The converter's health, the jobs, and the folders here that could be converted."""
     m = manager()
-    return ok(converter=m.health(), jobs=m.list(), folders=folders(ctx().settings.get("paths")["models_dir"]),
+    jobs = m.list()
+    return ok(converter=m.health(), jobs=jobs, folders=folders(ctx().settings.get("paths")["models_dir"], jobs=jobs),
               settings={k: v for k, v in ctx().settings.public()["convert"].items()})
 
 
@@ -71,3 +77,32 @@ def convert_start():
 @bp.post("/api/convert/<job_id>/cancel")
 def convert_cancel(job_id):
     return ok() if manager().cancel(job_id) else err("not running", 404)
+
+
+@bp.post("/api/convert/<job_id>/retry")
+def convert_retry(job_id):
+    """Start a failed job again, reusing its downloads; {"fix": true} first makes the fix the job's help offers."""
+    try:
+        return ok(job=manager().retry(job_id, bool(body().get("fix"))))
+    except DownloadError as exc:
+        return err(str(exc), 502)
+    except ConvertError as exc:
+        return err(str(exc))
+
+
+@bp.delete("/api/convert/<job_id>")
+def convert_clear(job_id):
+    """Forget a job; a failed one's downloaded leftovers in .convert/ go with it."""
+    try:
+        return ok(**manager().clear(job_id))
+    except ConvertError as exc:
+        return err(str(exc))
+
+
+@bp.post("/api/convert/folder/delete")
+def convert_delete_folder():
+    """Delete a safetensors folder that has been converted: {"folder": rel}."""
+    try:
+        return ok(**manager().delete_folder(str(body().get("folder") or "")))
+    except ConvertError as exc:
+        return err(str(exc))

@@ -42,6 +42,12 @@ Builder → **LoRAs**: **Add LoRA**, pick from the drop-down, set the strength
 then ones for the same kind of model. Ones for another kind are greyed out:
 llama-server refuses them.
 
+**Strength** is how much the LoRA changes the answers: 0 is off, 0.5 half the
+change, 1 as trained, above 1 exaggerated (often worse), below 0 the other
+way. The card shows it in words next to the slider and explains it under
+*What does strength do?*. You can **stack** several LoRAs: their changes add
+up and can fight, so start each around 0.5 to 0.8 when you use two or more.
+
 The card writes one flag:
 
 ```yaml

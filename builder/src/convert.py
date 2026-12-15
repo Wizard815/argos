@@ -1,10 +1,12 @@
-"""Safetensors to GGUF: download a Hugging Face repo (or take a folder in the models folder) and have argos-convert
-(docker/convert) turn it into GGUF files: a model in the quants you pick, or a LoRA.
+"""Safetensors to GGUF: download a Hugging Face repo (or take a folder in the models folder) and turn it into GGUF
+files: a model in the quants you pick, or a LoRA.
 
 Argos does the downloading (the same resumable downloads as Models -> Download, into the models folder's hidden
-``.convert/`` folder, which no scan lists), then hands argos-convert paths relative to the models folder. Both
-containers mount the same models folder. Argos never runs the converter scripts itself: they need torch and
-transformers, several GB that the Argos image does not carry.
+``.convert/`` folder, which no scan lists), then runs the conversion itself (src/convert_service.py) with the
+converter add-on: Models -> Convert -> Install puts a Python with torch, llama.cpp's convert scripts and
+llama-quantize in runners/convert. The Argos image itself stays small.
+
+A failed job says why in plain words (``explain``) and, when Argos knows a fix, offers Fix and retry.
 """
 from __future__ import annotations
 
@@ -12,10 +14,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Callable, Optional
 
 from .db import new_id
@@ -54,10 +55,69 @@ def kind_of_files(names: list[str]) -> str:
     return ""
 
 
+BAD_TOKEN = re.compile(r"invalid value for special token type (\w+): (-\d+)")
+FAILS = (  # (pattern in the error or log, plain reason, fix Argos can make or "")
+    (BAD_TOKEN, "The repo's own config gives the {0} token the id {1}, which is not a real token. Many test and "
+                "old repos do this. Argos can drop the bad id from the downloaded config.json and generation_config.json "
+                "and try again.", "bad_token_ids"),
+    (re.compile(r"(?i)not enough free disk"), "The disk is full. Free some space in the models folder, then Retry.", ""),
+    (re.compile(r"(?i)(Model|architecture) \S+ is not supported|NotImplementedError: Architecture"),
+     "This llama.cpp does not know this kind of model yet, so it cannot be turned into GGUF. Look for a GGUF "
+     "someone else made, or wait for a newer llama.cpp.", ""),
+    (re.compile(r"(?i)exit -9|exit 137|Killed|MemoryError"),
+     "The converter ran out of memory (RAM). Close other big jobs or models, then Retry.", ""),
+    (re.compile(r"(?i)download (failed|error|cancelled)|a download went missing"),
+     "The download from Hugging Face stopped. Retry picks up where it stopped.", ""),
+    (re.compile(r"(?i)restarted while this ran"), "Argos restarted in the middle. Retry starts it again.", ""),
+    (re.compile(r"(?i)base model|--base|base_model"),
+     "The LoRA's base model could not be read. Check that the base repo exists and that your Hugging Face token can "
+     "see it, then Retry.", ""),
+)
+
+
+def explain(error: str, log_lines) -> dict:
+    """A failed job in plain words, and the fix Argos can make (``fix``: "" when only a retry or you can help)."""
+    text = (error or "") + "\n" + "\n".join(log_lines or [])
+    for pat, why, fix in FAILS:
+        m = pat.search(text)
+        if m:
+            return {"why": why.format(*m.groups()) if m.groups() else why, "fix": fix}
+    return {"why": "The converter stopped with an error it does not explain well. The last lines of the log say "
+                   "the most. Retry once; if it fails the same way, the repo itself is likely broken.", "fix": ""}
+
+
+def fix_bad_token_ids(folder: str) -> list[str]:
+    """Drop negative *_token_id values from a model folder's config files (a copy is kept as <name>.orig)."""
+    changed = []
+    for name in ("config.json", "generation_config.json", "tokenizer_config.json"):
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        bad = [k for k, v in data.items() if k.endswith("_token_id") and isinstance(v, int) and v < 0]
+        if not bad:
+            continue
+        if not os.path.exists(path + ".orig"):
+            shutil.copy2(path, path + ".orig")
+        for k in bad:
+            data.pop(k)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(path + ".tmp", path)
+        changed.append(f"{name}: {', '.join(bad)}")
+    return changed
+
+
 class Conversions:
-    def __init__(self, store, settings, downloads, on_event: Callable[..., None]):
-        self.store, self.settings, self.downloads, self.on_event = store, settings, downloads, on_event
-        self._lock = threading.Lock()
+    def __init__(self, store, settings, downloads, on_event: Callable[..., None], parts: Callable[[], dict]):
+        """``parts``: the converter add-on's files (runners.convert_parts), or {"installed": False}."""
+        self.store, self.settings, self.downloads, self.on_event, self.parts = store, settings, downloads, on_event, parts
+        self._worker, self._worker_key = None, None
+        self._lock = threading.RLock()
         self._jobs: dict[str, dict] = {}
         for j in (store.get_settings().get(JOBS_KEY) or [])[:30]:
             if isinstance(j, dict) and j.get("id"):
@@ -65,42 +125,38 @@ class Conversions:
                     j.update(status="interrupted", step="", error="Argos restarted while this ran: start it again")
                 self._jobs[j["id"]] = j
 
-    # ----- argos-convert ------------------------------------------------------------------------------------
-    def _conf(self) -> tuple[str, str]:
-        c = self.settings.get("convert")
-        return (c.get("url") or "").rstrip("/"), c.get("token") or ""
-
-    def _call(self, method: str, path: str, data: Optional[dict] = None, timeout: float = 15):
-        url, token = self._conf()
-        if not url:
-            raise ConvertError("no converter set: add argos-convert's address under Models -> Convert (docker/convert)")
-        req = urllib.request.Request(url + path, method=method, data=json.dumps(data).encode() if data is not None else None,
-                                     headers={"Content-Type": "application/json", "User-Agent": "Argos",
-                                              **({"Authorization": f"Bearer {token}"} if token else {})})
+    # ----- the converter add-on ---------------------------------------------------------------------------
+    def _parts(self) -> dict:
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - the converter's own address
-                return json.loads(r.read().decode("utf-8") or "{}")
-        except urllib.error.HTTPError as exc:
-            try:
-                msg = json.loads(exc.read().decode("utf-8")).get("error") or ""
-            except Exception:  # noqa: BLE001
-                msg = ""
-            raise ConvertError(f"argos-convert: {msg or f'HTTP {exc.code}'}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise ConvertError(f"argos-convert is not answering at {url}: {getattr(exc, 'reason', exc)}") from exc
+            return self.parts() or {}
+        except Exception as exc:  # noqa: BLE001 - shown on the tab
+            return {"installed": False, "detail": str(exc)}
+
+    def worker(self):
+        """The in-process converter, made once the add-on is installed (and again when its files move)."""
+        p = self._parts()
+        if not p.get("installed"):
+            raise ConvertError("the converter is not installed: Models -> Convert -> Install")
+        models = self.settings.get("paths")["models_dir"]
+        key = (os.path.realpath(models), p["llama_dir"], p["quantize"], p["program"])
+        with self._lock:
+            if self._worker is None or self._worker_key != key:
+                from .convert_service import Worker
+                self._worker = Worker(models, p["llama_dir"], p["quantize"], p["program"], ref=p.get("ref", ""))
+                self._worker_key = key
+            return self._worker
 
     def _need_converter(self) -> None:
-        if not self._conf()[0]:
-            raise ConvertError("no converter set: add argos-convert's address under Models -> Convert (docker/convert)")
+        self.worker()
 
     def health(self) -> dict:
-        url, _ = self._conf()
-        if not url:
-            return {"configured": False, "ok": False}
+        p = self._parts()
+        if not p.get("installed"):
+            return {"installed": False, "ok": False, "detail": p.get("detail", "")}
         try:
-            return {"configured": True, **self._call("GET", "/health", timeout=5)}
+            return {"installed": True, "detail": p.get("detail", ""), **self.worker().health()}
         except ConvertError as exc:
-            return {"configured": True, "ok": False, "error": str(exc)}
+            return {"installed": True, "ok": False, "error": str(exc)}
 
     # ----- what a repo needs --------------------------------------------------------------------------------
     def plan(self, repo: str) -> dict:
@@ -177,7 +233,7 @@ class Conversions:
         out_dir = os.path.join("loras", name) if kind == "lora" else f"{name}-GGUF"
         job = {"id": new_id("cv"), "kind": kind, "name": name, "quants": quants, "out_dir": out_dir,
                "status": "downloading", "step": "", "error": "", "outputs": [], "log": [], "created_at": time.time(),
-               "remote_id": "", "downloads": [], "repo": "", "source": "", "base": "", "about": "", **kw}
+               "remote_id": "", "downloads": [], "fixed": [], "repo": "", "source": "", "base": "", "about": "", **kw}
         with self._lock:
             self._jobs[job["id"]] = job
         self._save()
@@ -240,12 +296,92 @@ class Conversions:
         self._set(job, cancel=True)
         for d in job.get("downloads") or []:
             self.downloads.cancel(d)
-        if job.get("remote_id"):
-            try:
-                self._call("POST", f"/jobs/{job['remote_id']}/cancel", {})
-            except ConvertError:
-                pass
+        if job.get("remote_id") and self._worker is not None:
+            self._worker.cancel(job["remote_id"])
         return True
+
+    def _abs(self, rel: str) -> str:
+        root = os.path.realpath(self.settings.get("paths")["models_dir"])
+        real = os.path.realpath(os.path.join(root, rel or ""))
+        if not rel or not real.startswith(root + os.sep):
+            raise ConvertError("that folder is outside the models folder")
+        return real
+
+    def retry(self, job_id: str, fix: bool = False) -> dict:
+        """Start a failed (or cancelled) job again. Files already downloaded are reused; with ``fix``, Argos first
+        makes the fix ``explain`` offered."""
+        old = self._jobs.get(job_id)
+        if not old or old["status"] not in ("failed", "cancelled", "interrupted"):
+            raise ConvertError("only a failed, cancelled or interrupted job can be retried")
+        self._need_converter()
+        src = self._abs(old["source"])
+        have = os.path.isdir(src) and bool(kind_of_files(os.listdir(src)))
+        if not have and old.get("repo"):
+            if fix:
+                raise ConvertError("the downloaded files are gone: Retry downloads them again first")
+            job = self.start_repo(old["repo"], old["quants"], old["name"], old.get("delete_source"))
+        elif not have:
+            raise ConvertError(f"{old['source']} is gone")
+        else:
+            notes = []
+            if fix:
+                what = (old.get("help") or explain(old.get("error", ""), old.get("log") or [])).get("fix")
+                if what != "bad_token_ids":
+                    raise ConvertError("Argos knows no fix for this one: Retry, or read the log")
+                notes = fix_bad_token_ids(src)
+                if not notes:
+                    raise ConvertError("found no bad token ids to fix in config.json")
+            dls = []
+            if old["kind"] == "lora" and old.get("base") and not os.path.isdir(self._abs(old["base"])):
+                raise ConvertError("the LoRA's base model files are gone: clear this job and start it again")
+            job = self._new(old["kind"], old["name"], old["quants"], repo=old.get("repo", ""), source=old["source"],
+                            base=old.get("base", ""), downloads=dls, about=old.get("about", ""),
+                            delete_source=old.get("delete_source", False), status="sending", retry_of=job_id,
+                            fixed=notes)
+            threading.Thread(target=self._run, args=(job,), daemon=True, name="convert-job").start()
+        with self._lock:
+            self._jobs.pop(job_id, None)
+        self._save()
+        return dict(job)
+
+    def clear(self, job_id: str) -> dict:
+        """Forget a finished job; for a failed one, also delete what it downloaded (only under .convert/)."""
+        job = self._jobs.get(job_id)
+        if not job:
+            raise ConvertError("no such job")
+        if job["status"] in ("downloading", "sending", "converting"):
+            raise ConvertError("cancel it first")
+        removed = []
+        if job["status"] != "done":
+            for rel in (job.get("source"), job.get("base")):
+                if rel and (rel + os.sep).startswith(DOWNLOAD_ROOT + os.sep):
+                    path = self._abs(rel)
+                    if os.path.isdir(path) and not self._used_by_other(job_id, rel):
+                        shutil.rmtree(path, ignore_errors=True)
+                        removed.append(rel)
+        with self._lock:
+            self._jobs.pop(job_id, None)
+        self._save()
+        return {"removed": removed}
+
+    def _used_by_other(self, job_id: str, rel: str) -> bool:
+        return any(j["id"] != job_id and rel in (j.get("source"), j.get("base")) and j["status"] != "done"
+                   for j in self._jobs.values())
+
+    def delete_folder(self, rel: str) -> dict:
+        """Delete a safetensors folder once it has been converted (its GGUF files are still there)."""
+        path = self._abs(rel)
+        done = converted_from(self.list()).get(os.path.normpath(rel))
+        root = os.path.realpath(self.settings.get("paths")["models_dir"])
+        if not done or not all(os.path.isfile(os.path.join(root, o)) for o in done):
+            raise ConvertError("only a folder Argos has converted (and whose GGUF files are still there) can be deleted here")
+        if not os.path.isdir(path) or not kind_of_files(os.listdir(path)):
+            raise ConvertError("that is not a safetensors folder")
+        size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
+        shutil.rmtree(path)
+        from .library import forget_scans
+        forget_scans()
+        return {"removed": rel, "freed": size}
 
     def _wait_downloads(self, job: dict) -> None:
         while job.get("downloads"):
@@ -267,23 +403,19 @@ class Conversions:
     def _run(self, job: dict) -> None:
         try:
             self._wait_downloads(job)
-            self._set(job, status="sending", step="handing it to argos-convert")
-            r = self._call("POST", "/jobs", {"kind": job["kind"], "source": job["source"], "name": job["name"],
-                                             "quants": job["quants"], "out_dir": job["out_dir"], "base": job["base"] or None,
-                                             "delete_source": job.get("delete_source", False)})
-            self._set(job, status="converting", remote_id=r["id"], step="queued in argos-convert")
-            misses = 0
+            self._set(job, status="sending", step="starting the converter")
+            w = self.worker()
+            try:
+                r = w.submit({"kind": job["kind"], "source": job["source"], "name": job["name"], "quants": job["quants"],
+                              "out_dir": job["out_dir"], "base": job["base"] or None,
+                              "delete_source": job.get("delete_source", False)})
+            except Exception as exc:  # convert_service.Refused: a plain reason
+                raise ConvertError(str(exc)) from exc
+            self._set(job, status="converting", remote_id=r["id"], step="waiting for the converter")
             while True:
                 time.sleep(POLL_S)
-                try:
-                    rj = self._call("GET", f"/jobs/{r['id']}")
-                    misses = 0
-                except ConvertError:
-                    misses += 1
-                    if misses > 30:
-                        raise
-                    continue
-                self._set(job, step=rj.get("step") or rj.get("status"), log=(rj.get("log") or [])[-40:])
+                rj = w.get(r["id"]) or {"status": "failed", "error": "the converter lost this job"}
+                self._set(job, step=rj.get("step") or rj.get("status"), log=(rj.get("log") or job.get("log") or [])[-40:])
                 if rj["status"] in ("done", "failed", "cancelled"):
                     break
             if rj["status"] != "done":
@@ -300,15 +432,28 @@ class Conversions:
             self.on_event("convert", f"converted {job['repo'] or job['source']}: {', '.join(job['outputs'])}", data={"id": job["id"]})
         except (ConvertError, DownloadError) as exc:
             status = "cancelled" if job.get("cancel") else "failed"
-            self._set(job, status=status, step="", error=str(exc), finished_at=time.time())
+            self._set(job, status=status, step="", error=str(exc), finished_at=time.time(),
+                      help=explain(str(exc), job.get("log") or []) if status == "failed" else None)
             self.on_event("convert", f"conversion {status}: {job['repo'] or job['source']}: {exc}", level="warn", data={"id": job["id"]})
         except Exception as exc:  # noqa: BLE001
             log.exception("conversion failed")
-            self._set(job, status="failed", step="", error=f"{type(exc).__name__}: {exc}", finished_at=time.time())
+            msg = f"{type(exc).__name__}: {exc}"
+            self._set(job, status="failed", step="", error=msg, finished_at=time.time(), help=explain(msg, job.get("log") or []))
 
 
-def folders(models_dir: str, limit: int = 200) -> list[dict]:
-    """Folders in the models folder with a safetensors model or LoRA, for Convert -> From a folder here."""
+def converted_from(jobs: list[dict]) -> dict[str, list[str]]:
+    """Source folder -> the GGUF files a done job made from it."""
+    out: dict[str, list[str]] = {}
+    for j in jobs:
+        if j.get("status") == "done" and j.get("source") and j.get("outputs"):
+            out.setdefault(os.path.normpath(j["source"]), []).extend(j["outputs"])
+    return out
+
+
+def folders(models_dir: str, limit: int = 200, jobs: Optional[list] = None) -> list[dict]:
+    """Folders in the models folder with a safetensors model or LoRA, for Convert -> From a folder here. A folder
+    already converted carries ``converted``: its GGUF files that are still there."""
+    done = converted_from(jobs or [])
     out = []
     if not os.path.isdir(models_dir):
         return out
@@ -317,7 +462,9 @@ def folders(models_dir: str, limit: int = 200) -> list[dict]:
         kind = kind_of_files(files)
         if kind:
             size = sum(os.path.getsize(os.path.join(root, f)) for f in files if os.path.isfile(os.path.join(root, f)))
-            out.append({"rel": os.path.relpath(root, models_dir), "kind": kind, "size": size, "name": clean_name(os.path.basename(root))})
+            rel = os.path.relpath(root, models_dir)
+            made = [o for o in done.get(os.path.normpath(rel), []) if os.path.isfile(os.path.join(models_dir, o))]
+            out.append({"rel": rel, "kind": kind, "size": size, "name": clean_name(os.path.basename(root)), "converted": made})
             if len(out) >= limit:
                 break
     return out

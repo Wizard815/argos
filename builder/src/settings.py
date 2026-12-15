@@ -12,7 +12,7 @@ from typing import Any
 
 from .db import Store
 
-SECRET_KEYS = {("downloads", "hf_token"), ("convert", "token"), ("odysseus", "token"), ("power", "fan_bridge_token")}
+SECRET_KEYS = {("downloads", "hf_token"), ("odysseus", "token"), ("power", "fan_bridge_token")}
 
 
 def env_defaults(cfg: dict) -> dict:
@@ -166,9 +166,7 @@ def env_defaults(cfg: dict) -> dict:
             "vram_gb": 0.0,  # 0 = detect
         },
         "convert": {
-            # argos-convert (docker/convert): safetensors models and LoRAs to GGUF; blank = Convert is off
-            "url": cfg.get("CONVERT_URL", ""),     # e.g. http://argos-convert:8190
-            "token": cfg.get("CONVERT_TOKEN", ""),
+            # safetensors models and LoRAs to GGUF, inside Argos once the converter add-on is installed
             "quants": "Q4_K_M",                    # picked by default for a model
             "delete_sources": True,                # remove the downloaded safetensors once converted
         },
