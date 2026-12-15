@@ -57,6 +57,10 @@ type metricsMonitor struct {
 	// each answer's writing speed is filed for "auto" placement. nil when the
 	// router does not place models.
 	machineOf func(model string) string
+	// whereOf says where a model runs as the cards it holds ("0,1",
+	// "pc2:0") or "cpu", filed on each request as metadata "cards" so the
+	// Schedule page can say which PC and GPU answered it. nil without a pool.
+	whereOf func(model string) string
 }
 
 // minSpeedTokens is the shortest answer whose speed is filed: short ones are
@@ -251,6 +255,7 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		mp.logger.Warnf("non-200 response, recording partial metrics: status=%d, path=%s", recorder.Status(), r.URL.Path)
 		decoded, decErr := mp.decodeResponseBody(recorder, r.URL.Path)
 		tm.ErrorMsg = failedErrorMessage(recorder.Status(), decoded, decErr)
+		mp.addWhere(&tm)
 		stored, ok := mp.queueMetrics(tm)
 		if !ok {
 			return
@@ -313,6 +318,7 @@ func (mp *metricsMonitor) record(modelID string, r *http.Request, recorder *resp
 		mp.logger.Warnf("metrics: invalid JSON in response body path=%s, recording minimal metrics", r.URL.Path)
 	}
 	addPrefillRange(&tm, modelID, recorder.StartTime())
+	mp.addWhere(&tm)
 	mp.recordSpeed(tm)
 
 	stored, ok := mp.queueMetrics(tm)
@@ -672,6 +678,23 @@ func buildMetrics(modelID string, start time.Time, inputTokens, outputTokens, ca
 		},
 		DurationMs: durationMs,
 	}
+}
+
+// addWhere files where the request's model ran: its cards, or "cpu".
+// Nothing is filed when the model holds no card (another router, or it
+// stopped before the answer was recorded).
+func (mp *metricsMonitor) addWhere(tm *ActivityLogEntry) {
+	if mp.whereOf == nil || tm.Model == "" {
+		return
+	}
+	w := mp.whereOf(tm.Model)
+	if w == "" {
+		return
+	}
+	if tm.Metadata == nil {
+		tm.Metadata = make(map[string]string)
+	}
+	tm.Metadata["cards"] = w
 }
 
 // addPrefillRange files the fastest and slowest stretch of the prompt this

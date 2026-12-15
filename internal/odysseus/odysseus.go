@@ -572,6 +572,8 @@ func Build(state State, opts Options) (*Result, error) {
 	// seen: model -> command key -> variant ID, so the same command is not
 	// registered twice for one model.
 	seen := map[string]map[string]string{}
+	// every variant in the order it was made, with its parsed command, for shareLoras
+	var made []madeVariant
 	variantIDFor := func(modelID, suffix string) string { return modelID + "--" + suffix }
 
 	register := func(p Parsed, suffix, warnSource string) (string, bool) {
@@ -618,6 +620,7 @@ func Build(state State, opts Options) (*Result, error) {
 			entry["env"] = p.Env
 		}
 		res.Models[id] = entry
+		made = append(made, madeVariant{id: id, parsed: p})
 		res.Warnings = append(res.Warnings, prefixWarnings(warnSource, p.Warnings)...)
 		return id, true
 	}
@@ -663,6 +666,8 @@ func Build(state State, opts Options) (*Result, error) {
 		}
 		register(p, suffix, t.ID)
 	}
+
+	shareLoras(res, made)
 
 	// the union profile: one pin per model the operator actually chose.
 	if len(opts.Choices) > 0 {

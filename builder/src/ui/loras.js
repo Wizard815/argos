@@ -119,7 +119,9 @@ function findLoras(forModel) {
               watchLoraDownload(d.download.id);
             } catch (err) { fail(err); e.target.disabled = false; }
           }, "sm primary"))))
-          : h("div", { class: "empty" }, "No .gguf files in that repo. llama-server loads LoRAs only as GGUF; a safetensors LoRA has to be converted with llama.cpp's convert_lora_to_gguf.py first."));
+          : r.has_safetensors ? h("div", { class: "row", style: "padding:6px 8px" }, h("span", { class: "hint", style: "flex:1;margin:0" }, "Only safetensors here. Argos can convert it to GGUF."),
+            btn("Convert to GGUF…", () => convertRepo(id), "sm primary", "refresh"))
+            : h("div", { class: "empty" }, "No .gguf or .safetensors files in that repo."));
     } catch (e) { fill(files, h("div", { class: "empty" }, e.message)); }
   };
   const search = async () => {
@@ -221,11 +223,12 @@ async function renderBuilderLoras() {
       onchange: (e) => set(i, { scale: Number(e.target.value) }) });
     const exact = h("input", { type: "number", min: "-4", max: "4", step: "0.05", value: String(p.scale), "aria-label": "Strength", style: "width:64px",
       onchange: (e) => set(i, { scale: Number(e.target.value) || 0 }) });
-    strength.addEventListener("input", () => { exact.value = strength.value; });
+    const word = h("span", { class: "muted mono-sm", style: "min-width:84px" }, strengthWord(p.scale));
+    strength.addEventListener("input", () => { exact.value = strength.value; word.textContent = strengthWord(Number(strength.value)); });
     return h("div", { class: "stack", style: "gap:4px;padding:6px 0;border-bottom:1px solid var(--line)" },
       h("div", { class: "row", style: "flex-wrap:nowrap" }, h("span", { class: "muted mono-sm", title: off ? "the id apps use to turn it on" : "" }, `#${i}`), sel,
         iconBtn("x", "Take this LoRA out", () => writeLoras(picks.filter((_, j) => j !== i), off), "ghost")),
-      h("div", { class: "row", style: "flex-wrap:nowrap" }, h("span", { class: "muted mono-sm" }, "strength"), strength, exact,
+      h("div", { class: "row", style: "flex-wrap:nowrap" }, h("span", { class: "muted mono-sm" }, "strength"), strength, exact, word,
         h("span", { class: `pill ${cls}`, style: "margin-left:auto" }, l ? fitText : "not found")),
       h("div", { class: "hint", style: "margin:0" }, l ? (loraAbout(l) || "No description yet. Add a note under Models → LoRAs.") : "This file isn't in the models folder: llama-server won't start until it is."));
   });
@@ -244,9 +247,36 @@ async function renderBuilderLoras() {
       btn("Add LoRA", add, "sm", "plus"),
       btn("Find LoRAs…", () => findLoras(modelName), "sm ghost", "search"),
       btn("All LoRAs", () => { show("models"); $('.tabs[data-tabs=models] button[data-pane="loras"]').click(); }, "sm ghost")),
+    picks.length > 1 ? h("p", { class: "hint", style: "margin:6px 0 0" }, `${picks.length} LoRAs stacked: their changes add up and can fight each other. Start each around 0.5 to 0.8 and raise the one you want more of.`) : null,
+    h("details", { class: "hint", style: "margin-top:6px" }, h("summary", {}, "What does strength do?"),
+      h("p", { style: "margin:4px 0" }, "Strength is how much the LoRA changes the model's answers."),
+      h("ul", { style: "margin:0;padding-left:18px" },
+        h("li", {}, h("b", {}, "0"), ": off, the plain model."),
+        h("li", {}, h("b", {}, "0.5"), ": half the change. A lighter touch."),
+        h("li", {}, h("b", {}, "1"), ": as trained. Start here with one LoRA."),
+        h("li", {}, h("b", {}, "above 1"), ": exaggerated. Often makes answers worse."),
+        h("li", {}, h("b", {}, "below 0"), ": pushes the other way. Rarely useful.")),
+      h("p", { style: "margin:4px 0 0" }, "You can stack several LoRAs. Each one's change adds to the others, so lower them a bit when you use two or more.")),
+    h("details", { class: "hint", style: "margin-top:4px" }, h("summary", {}, "One model, several LoRA profiles"),
+      h("p", { style: "margin:4px 0 0" }, "Save each LoRA mix as its own profile of the same model (and one without LoRAs if you want the plain model too). "
+        + "When profiles only differ in their LoRAs, Argos runs the model once with all of their LoRAs loaded, and each request gets the strengths of the profile it picked. "
+        + "Switching profiles in an app then never reloads the model. Anything else that differs (context size, cache type, GPUs) makes a separate copy."),
+      h("p", { style: "margin:4px 0 0" }, "The profile decides the LoRAs: on these profiles Argos replaces any LoRA setting an app sends.")),
     picks.length ? h("label", { class: "check", style: "margin-top:8px" }, offBox, "Load switched off: apps turn each on per request") : null,
     picks.length && off ? h("p", { class: "hint", style: "margin:4px 0 0" }, "Apps add ", h("code", {}, `"lora": [{"id": 0, "scale": 1.0}]`),
       " to a chat request to turn LoRA #0 on for that answer, at the strength they ask for. Without it the model answers as if no LoRA were loaded.") : null);
+}
+
+/** A strength in plain words, shown beside the slider. */
+function strengthWord(v) {
+  v = Number(v) || 0;
+  if (v === 0) return "off";
+  if (v < 0) return "reversed";
+  if (v < 0.45) return "a hint";
+  if (v < 0.9) return "light";
+  if (v <= 1.1) return "as trained";
+  if (v <= 1.5) return "strong";
+  return "too strong?";
 }
 
 $("#lFind").onclick = () => findLoras("");

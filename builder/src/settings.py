@@ -165,6 +165,11 @@ def env_defaults(cfg: dict) -> dict:
             "hf_token": cfg.get("HF_TOKEN", ""),
             "vram_gb": 0.0,  # 0 = detect
         },
+        "convert": {
+            # safetensors models and LoRAs to GGUF, inside Argos once the converter add-on is installed
+            "quants": "Q4_K_M",                    # picked by default for a model
+            "delete_sources": True,                # remove the downloaded safetensors once converted
+        },
         "telemetry": {
             "enabled": bool(cfg.get("TELEMETRY", True)),
             "interval_s": 2,  # seconds between GPU readings: two hours of them is a few thousand rows

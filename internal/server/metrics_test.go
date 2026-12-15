@@ -636,3 +636,21 @@ func TestProxy_IsEmbeddingPath(t *testing.T) {
 		}
 	}
 }
+
+func TestServer_ActivityFilesWhereTheModelRan(t *testing.T) {
+	mp := &metricsMonitor{whereOf: func(m string) string {
+		return map[string]string{"gpu": "pc2:0", "cpu": "cpu"}[m]
+	}}
+	tm := ActivityLogEntry{Model: "gpu"}
+	mp.addWhere(&tm)
+	assert.Equal(t, "pc2:0", tm.Metadata["cards"])
+	tm = ActivityLogEntry{Model: "cpu", Metadata: map[string]string{"client": "x"}}
+	mp.addWhere(&tm)
+	assert.Equal(t, "cpu", tm.Metadata["cards"])
+	assert.Equal(t, "x", tm.Metadata["client"])
+	tm = ActivityLogEntry{Model: "stopped"}
+	mp.addWhere(&tm)
+	assert.Nil(t, tm.Metadata, "a model with no cards files nothing")
+	(&metricsMonitor{}).addWhere(&tm) // no pool: nothing
+	assert.Nil(t, tm.Metadata)
+}

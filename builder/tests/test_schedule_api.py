@@ -425,6 +425,23 @@ def test_busy_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
     assert pool["busyGuard"]["enabled"] is False
 
 
+def test_dip_guard_reaches_the_engine(app, client, tmp_path, monkeypatch):
+    make_models(app, big=10)
+    client.put("/api/settings/integrations", json={"engine_url": ""})
+    out = tmp_path / "s.yaml"
+    monkeypatch.setenv("ARGOS_SCHEDULE_FILE", str(out))
+    client.put("/api/schedule", json={"enabled": True})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"] == {"enabled": True, "maxDipPercent": 50, "minChats": 1, "maxWaitSeconds": 60}, "on by default"
+    client.put("/api/schedule", json={"dip_guard_percent": 30, "dip_guard_min_chats": 2, "dip_guard_max_wait_s": 20})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"] == {"enabled": True, "maxDipPercent": 30, "minChats": 2, "maxWaitSeconds": 20}
+    assert client.put("/api/schedule", json={"dip_guard_percent": 100}).status_code == 400
+    client.put("/api/schedule", json={"dip_guard": False})
+    pool = yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+    assert pool["dipGuard"]["enabled"] is False
+
+
 def test_saving_a_profile_tells_the_engine_now(app, client):
     """Not at its next poll: a running model restarts with the new command (or once it is idle)."""
     import time
@@ -452,3 +469,37 @@ def test_the_assistants_models_fall_back_to_the_cpu_by_default(app, client, tmp_
     assert pool["cpuFallback"] == ["qwen3-0.6b", "nomic-embed"], "on by default, written when the settings change"
     client.put("/api/settings/assistant", json={"cpu_fallback": False})
     assert "cpuFallback" not in yaml.safe_load(out.read_text())["routing"]["router"]["settings"]["pool"]
+
+
+def test_live_names_the_pc_of_every_card_and_request(app, client):
+    """Schedule -> Live labels each card, model and request with its PC: the GPU nodes (two on one PC share an
+    address), their CPU and RAM, and where the engine says each request ran."""
+    state = pool_state(a=("ready", ["codebox:0"]), b=("ready", ["0"]))
+    state["cards"] = [{"id": "0", "cap_gib": 32, "used_gib": 10, "free_gib": 22, "models": ["b"]},
+                      {"id": "codebox:0", "node": "codebox", "cap_gib": 16, "used_gib": 10, "free_gib": 6, "models": ["a"]}]
+    nodes = [{"name": "codebox", "url": "http://10.0.0.7:8089", "online": True, "backend": "rocm",
+              "system": {"cpu_percent": 12, "cores": 12, "ram_total_gib": 30, "ram_used_gib": 9, "uptime_s": 5},
+              "gpus": [{"id": "0", "name": "AMD Instinct MI50", "total_gib": 16, "used_gib": 10}]},
+             {"name": "codebox-t400", "url": "http://10.0.0.7:8090", "online": True, "backend": "cuda",
+              "gpus": [{"id": "0", "name": "NVIDIA T400", "total_gib": 4, "used_gib": 0}]}]
+    activity = [{"id": 1, "timestamp": "2026-12-13T20:00:00Z", "model": "a", "req_path": "/v1/chat/completions",
+                 "resp_status_code": 200, "metadata": {"cards": "codebox:0"}, "tokens": {}},
+                {"id": 2, "timestamp": "2026-12-13T20:00:01Z", "model": "b", "req_path": "/v1/chat/completions",
+                 "resp_status_code": 200, "tokens": {}}]
+    client.put("/api/gpu/names", json={"names": {"@this": "RaidLab", "codebox:0": "MI50 16G"}})
+    with serve(make_engine([], activity, pool=state, nodes=nodes)) as url:
+        client.put("/api/settings/integrations", json={"engine_url": url})
+        j = client.get("/api/schedule/live").get_json()
+    m = j["machines"]
+    assert m["this"]["name"] == "RaidLab"
+    assert [(n["name"], n["host"], n["backend"]) for n in m["nodes"]] == [("codebox", "10.0.0.7", "rocm"), ("codebox-t400", "10.0.0.7", "cuda")]
+    assert m["nodes"][0]["system"] == {"cpu_percent": 12, "cores": 12, "ram_total_gib": 30, "ram_used_gib": 9}
+    assert m["nodes"][1]["system"] is None and m["nodes"][1]["gpus"] == [{"id": "0", "name": "NVIDIA T400"}]
+    assert m["names"]["codebox:0"] == "MI50 16G"
+    by_id = {r["source_id"]: r for r in j["requests"]}
+    assert by_id[1]["cards"] == "codebox:0" and by_id[2]["cards"] == "", "an engine that filed nothing leaves it blank"
+
+
+def test_live_this_pc_name_is_one_line(client):
+    assert client.put("/api/gpu/names", json={"names": {"@this": "a\nb"}}).status_code == 400
+    assert client.put("/api/gpu/names", json={"names": {"@other": "x"}}).status_code == 400

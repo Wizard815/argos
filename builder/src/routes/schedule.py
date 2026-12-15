@@ -283,8 +283,15 @@ def schedule_live():
             except Exception as exc:  # noqa: BLE001 - the card shows the estimate then
                 procs, proc_errors = {}, {"*": f"could not read the processes: {exc}"}
             t = lap("CPU model processes", t)
+        try:  # which PC each card, model and request is on: this one, a GPU node, or a peer
+            from ..live_pcs import machines
+            from .logs import gpu_names
+            pcs = machines(ctx(), url, gpu_names(ctx()))
+        except Exception:  # noqa: BLE001 - the page labels by card id alone then
+            pcs = None
+        t = lap("PCs", t)
         took["total"] = round(time.monotonic() - t0, 3)
-        return ok(connected=True, error="", pool=pool, at=time.time(), real_gib=real, activity=activity,
+        return ok(connected=True, error="", pool=pool, at=time.time(), real_gib=real, activity=activity, machines=pcs,
                   cpu=ctx().store.cpu_latest(), procs=procs, proc_errors=proc_errors, embedder=_embedder_now(),
                   runners=runners, requests=requests, running=running_now, gone=gone, took=took)
     except Exception as exc:  # noqa: BLE001

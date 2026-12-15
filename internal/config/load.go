@@ -346,6 +346,10 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		return Config{}, err
 	}
 
+	if err := validateLoraHosts(config); err != nil {
+		return Config{}, err
+	}
+
 	if err := validateTailcatConfig(&config); err != nil {
 		return Config{}, err
 	}
@@ -359,6 +363,28 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 
 	return config, nil
+}
+
+// validateLoraHosts checks that a LoRA profile's host is a model that runs
+// its own process, with a strength for each LoRA it loaded.
+func validateLoraHosts(config Config) error {
+	for id, mc := range config.Models {
+		host := mc.Lora.Host
+		if host == "" {
+			continue
+		}
+		hc, ok := config.Models[host]
+		if !ok {
+			return fmt.Errorf("models.%s.lora.host: no model %q", id, host)
+		}
+		if hc.Lora.Host != "" {
+			return fmt.Errorf("models.%s.lora.host: %q is itself a LoRA profile of %q", id, host, hc.Lora.Host)
+		}
+		if len(mc.Lora.Scales) != len(hc.Lora.Scales) {
+			return fmt.Errorf("models.%s.lora.scales: %d strengths, but %s loads %d LoRAs", id, len(mc.Lora.Scales), host, len(hc.Lora.Scales))
+		}
+	}
+	return nil
 }
 
 func validateProfiles(config Config) error {

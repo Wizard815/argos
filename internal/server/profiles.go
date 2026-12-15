@@ -64,9 +64,9 @@ func (s *Server) effectiveCommand(id, cmd string) string {
 // command shown on the same card.
 func (s *Server) effectiveModelID(id string) string {
 	if target, pinned := s.requestPin(id); pinned && target != "" {
-		return target
+		return s.loraHostOf(target)
 	}
-	return id
+	return s.loraHostOf(id)
 }
 
 // requestPin is where a request for a model goes: the active profile's pin,

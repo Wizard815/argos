@@ -174,7 +174,8 @@ def loras_repo():
         about = ""
     dest = os.path.join(_root(), "loras", info["id"].split("/")[-1])
     files = [{**f, "downloaded": os.path.exists(os.path.join(dest, f["name"]))} for f in info["files"]]
-    return ok(id=info["id"], files=files, about=about, dest=dest)
+    has_st = any(f["name"].endswith(".safetensors") for f in info.get("all") or [])
+    return ok(id=info["id"], files=files, about=about, dest=dest, has_safetensors=has_st)
 
 
 @bp.post("/api/loras/download")

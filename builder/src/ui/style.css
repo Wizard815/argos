@@ -445,7 +445,7 @@ details.divider-box summary::-webkit-details-marker { display: none; }
 .gpu-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .gpu-card { background: var(--hl-bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
 .gpu-card .head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; font-size: 12px; }
-.gpu-card .head b { color: var(--strong); font-weight: 600; }
+.gpu-card .head b { color: var(--strong); font-weight: 600; white-space: nowrap; }
 .gpu-card .head span { margin-left: auto; color: var(--muted); }
 .vbar { display: flex; height: 22px; border-radius: 5px; overflow: hidden; background: var(--hover); }
 .vbar i { display: block; height: 100%; min-width: 3px; border-right: 1px solid var(--hl-bg); }
@@ -554,7 +554,15 @@ tr.diff-added .after, tr.diff-changed .after { color: var(--green); }
 .icon-btn.on { color: var(--red); }
 
 /* ── Per-GPU VRAM in the top bar ─────────────────────────── */
-.gpu-bars { display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+.gpu-bars { display: flex; align-items: center; gap: 12px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.gpu-bars::-webkit-scrollbar { display: none; }
+/* the PC a group of cards is in, when there is more than one */
+.gpu-pc { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--fg); white-space: nowrap;
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; }
+.gpu-pc:not(:first-child) { margin-left: 6px; }
+.gpu-bars.many-pcs { gap: 8px; }
+.gpu-bars.many-pcs .gpu-bar { gap: 3px; }
+.gpu-bars.many-pcs .gpu-bar-track { width: 30px; }
 .gpu-bar { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .gpu-bar-label { font-weight: 600; }
 .gpu-bar-track { display: inline-block; width: 52px; height: 6px; border-radius: 3px; background: var(--hl-bg); border: 1px solid var(--line); overflow: hidden; }
@@ -919,3 +927,26 @@ img.pixelated, .img-pic img.pixelated { image-rendering: pixelated; }
 .img-status { gap: 6px; font-size: 12px; }
 .img-status-down { padding: 8px 10px; border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
 .img-advanced { border-left: 2px solid var(--line); padding-left: 10px; }
+
+/* Models -> Train: the loss chart */
+.train-chart { width: 100%; height: 140px; display: block; }
+.train-chart .axis { stroke: var(--border); stroke-width: 1; }
+.train-chart .line { fill: none; stroke: var(--red); stroke-width: 2; stroke-linejoin: round; }
+.train-chart .lbl { fill: var(--muted); font-size: 10px; }
+
+/* Schedule -> Live: which PC a card, model or request is on */
+.pc-tag { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 6px; border-radius: 4px; white-space: nowrap;
+  color: var(--strong); background: color-mix(in srgb, var(--c) 24%, transparent); border: 1px solid color-mix(in srgb, var(--c) 70%, transparent); }
+.pc-tag.big { font-size: 13px; padding: 1px 8px; }
+.gpu-card.pc-tinted { border-left: 3px solid var(--c); }
+.gpu-card .card-nums { font-size: 12px; color: var(--muted); margin: -4px 0 8px; }
+.gpu-card .head .spacer { flex: 1; }
+.pc-section { border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: var(--radius); padding: 10px 12px 2px; margin-bottom: 14px;
+  background: color-mix(in srgb, var(--c) 4%, transparent); }
+.pc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12px; }
+.pc-head .spacer { flex: 1; }
+.place { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+td.faded .place { opacity: .6; }
+button.chip[style*="--c"].on { background: var(--c); color: var(--bg); }
+button.pc-tag { font-family: inherit; cursor: pointer; }
+.gpu-card .head { flex-wrap: wrap; row-gap: 4px; }

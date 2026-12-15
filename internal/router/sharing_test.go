@@ -84,3 +84,47 @@ func TestSharing_ACPUModelSharesNoGPU(t *testing.T) {
 	_, ok = w.Solo("chat-cpu")
 	assert.False(t, ok, "nothing learned for a model off the GPUs")
 }
+
+// A model answering four of its own chats at once: each one's speed, as a share
+// of its speed alone, is learned per number of chats. Not while one is still
+// reading a prompt, and not while another model on its cards is busy.
+func TestSharing_LearnsEachChatsSpeedWithSeveralAtOnce(t *testing.T) {
+	w := NewShareWatch()
+	now := time.Unix(1000, 0)
+	cards := []string{"0"}
+	for i := 0; i < 3; i++ {
+		now = now.Add(3 * time.Second)
+		w.Sample([]ShareView{{ID: "m", Cards: cards, Slots: gen(0, 40, now)}}, now)
+	}
+	four := func(tps float64, at time.Time) []Slot {
+		var s []Slot
+		for i := 0; i < 4; i++ {
+			s = append(s, gen(i, tps, at)...)
+		}
+		return s
+	}
+	for i := 0; i < 3; i++ {
+		now = now.Add(3 * time.Second)
+		w.Sample([]ShareView{{ID: "m", Cards: cards, Slots: four(12, now)}}, now)
+	}
+	c, ok := w.CrowdAt("m", 4)
+	require.True(t, ok)
+	assert.InDelta(t, 0.3, c.Ratio, 0.01, "12 of 40 t/s each")
+	assert.Equal(t, 3, c.Samples)
+	_, ok = w.CrowdAt("m", 2)
+	assert.False(t, ok, "never seen with two")
+	solo, _ := w.Solo("m")
+	assert.InDelta(t, 40, solo, 0.01, "its own chats do not change its speed alone")
+
+	// a slot reading a prompt, or another busy model beside it: not counted
+	now = now.Add(3 * time.Second)
+	mixed := append(gen(0, 5, now), Slot{ID: 1, Phase: PhasePrefill, Prefill: Prefill{Updated: now}})
+	w.Sample([]ShareView{{ID: "m", Cards: cards, Slots: mixed}}, now)
+	now = now.Add(3 * time.Second)
+	w.Sample([]ShareView{{ID: "m", Cards: cards, Slots: four(2, now)}, {ID: "o", Cards: cards, Slots: gen(0, 9, now)}}, now)
+	_, ok = w.CrowdAt("m", 2)
+	assert.False(t, ok)
+	c, _ = w.CrowdAt("m", 4)
+	assert.Equal(t, 3, c.Samples, "the reading beside another model is not its own crowd")
+	require.Len(t, w.Crowds("m"), 1)
+}

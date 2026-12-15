@@ -44,14 +44,25 @@ type ShareWatch struct {
 	mu       sync.Mutex
 	solo     map[string]float64              // model -> answer speed alone (t/s)
 	pairs    map[string]map[string]*Slowdown // model -> other model -> slowdown beside it
+	crowd    map[string]map[int]*Crowd       // model -> chats answering at once -> each one's speed
 	lastSeen map[string]time.Time            // model -> the slot update last sampled
+}
+
+// Crowd is how fast each chat of a model answers while it answers several at
+// once (its own slots, nothing else busy on its cards), as a share of its
+// speed alone. The dip guard acts on it.
+type Crowd struct {
+	Chats   int       `json:"chats"`
+	Ratio   float64   `json:"ratio"` // 0.6: each chat answers at 60% of the speed alone
+	Samples int       `json:"samples"`
+	Updated time.Time `json:"updated"`
 }
 
 // Sharing is the engine's watch.
 var Sharing = NewShareWatch()
 
 func NewShareWatch() *ShareWatch {
-	return &ShareWatch{solo: map[string]float64{}, pairs: map[string]map[string]*Slowdown{}, lastSeen: map[string]time.Time{}}
+	return &ShareWatch{solo: map[string]float64{}, pairs: map[string]map[string]*Slowdown{}, crowd: map[string]map[int]*Crowd{}, lastSeen: map[string]time.Time{}}
 }
 
 // SharesCards reports whether two models can be on the same GPU: no cards
@@ -77,6 +88,10 @@ func (w *ShareWatch) Sample(models []ShareView, now time.Time) {
 	for _, a := range models {
 		if a.CPU {
 			continue // not on a GPU: nothing to learn about sharing one
+		}
+		if len(a.Slots) >= 2 {
+			w.sampleCrowd(a, models, now)
+			continue
 		}
 		// one chat at a time: two of its own slots slow it down by themselves
 		if len(a.Slots) != 1 || a.Slots[0].Phase != PhaseGenerating || a.Slots[0].GenTokensPerSecond <= 0 {
@@ -157,4 +172,76 @@ func (w *ShareWatch) Hurts(a, b string, keep float64) (Slowdown, bool) {
 		return Slowdown{}, false
 	}
 	return *p, true
+}
+
+// sampleCrowd learns how fast each chat of a model answers while it answers
+// len(a.Slots) chats at once: every slot generating with a fresh speed,
+// nothing else busy on its cards (that would be the share watch's slowdown,
+// not its own), and its speed alone known. Called with w.mu held.
+func (w *ShareWatch) sampleCrowd(a ShareView, models []ShareView, now time.Time) {
+	solo, ok := w.solo[a.ID]
+	if !ok || solo <= 0 {
+		return
+	}
+	var sum float64
+	var newest time.Time
+	for _, sl := range a.Slots {
+		if sl.Phase != PhaseGenerating || sl.GenTokensPerSecond <= 0 || now.Sub(sl.Updated) > shareFreshWithin {
+			return // one is reading a prompt (answer first's case) or has no speed yet
+		}
+		sum += sl.GenTokensPerSecond
+		if sl.Updated.After(newest) {
+			newest = sl.Updated
+		}
+	}
+	if !newest.After(w.lastSeen[a.ID]) {
+		return
+	}
+	for _, b := range models {
+		if b.ID != a.ID && !b.CPU && len(b.Slots) > 0 && SharesCards(a.Cards, b.Cards) {
+			return
+		}
+	}
+	w.lastSeen[a.ID] = newest
+	n := len(a.Slots)
+	ratio := min(sum/float64(n)/solo, 1.5)
+	if w.crowd[a.ID] == nil {
+		w.crowd[a.ID] = map[int]*Crowd{}
+	}
+	c := w.crowd[a.ID][n]
+	if c == nil {
+		c = &Crowd{Chats: n, Ratio: ratio}
+		w.crowd[a.ID][n] = c
+	} else {
+		c.Ratio += shareAlpha * (ratio - c.Ratio)
+	}
+	c.Samples++
+	c.Updated = now
+}
+
+// Crowds lists how fast each chat of a model answers at each number of chats
+// at once, fewest chats first; only counts seen often enough to trust.
+func (w *ShareWatch) Crowds(model string) []Crowd {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []Crowd
+	for _, c := range w.crowd[model] {
+		if c.Samples >= shareMinSamples {
+			out = append(out, *c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Chats < out[j].Chats })
+	return out
+}
+
+// CrowdAt is how fast each chat of a model answered with chats at once, when
+// seen often enough to trust.
+func (w *ShareWatch) CrowdAt(model string, chats int) (Crowd, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.crowd[model][chats]
+	if c == nil || c.Samples < shareMinSamples {
+		return Crowd{}, false
+	}
+	return *c, true
 }

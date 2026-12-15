@@ -127,6 +127,20 @@ func validatePool(config *Config) error {
 		sg.MaxWaitSeconds = ShareGuardDefaultMaxWaitSeconds
 	}
 
+	dg := &pool.DipGuard
+	if dg.MaxDipPercent < 0 || dg.MaxDipPercent > 99 || dg.MinChats < 0 || dg.MaxWaitSeconds < 0 {
+		return fmt.Errorf("routing.router.settings.pool.dipGuard: maxDipPercent must be 0-99, minChats and maxWaitSeconds >= 0")
+	}
+	if dg.MaxDipPercent == 0 {
+		dg.MaxDipPercent = DipGuardDefaultMaxDipPercent
+	}
+	if dg.MinChats == 0 {
+		dg.MinChats = DipGuardDefaultMinChats
+	}
+	if dg.MaxWaitSeconds == 0 {
+		dg.MaxWaitSeconds = DipGuardDefaultMaxWaitSeconds
+	}
+
 	bg := &pool.BusyGuard
 	if bg.MinBusyPercent < 0 || bg.MinBusyPercent > 100 {
 		return fmt.Errorf("routing.router.settings.pool.busyGuard: minBusyPercent must be 0-100")

@@ -355,6 +355,22 @@ func CreateAnswerFirstMiddleware(s *Server) chain.Middleware {
 				}
 			}
 
+			// Dip guard: the model's chats answer too slowly already, or were
+			// seen to with one more; this chat waits for one to finish.
+			// serve counts the chat from here until its answer is done.
+			serve := func() { next.ServeHTTP(w, r) }
+			if s.dipApplies(data.ModelID) {
+				setHeld := func(why string) {
+					if iw != nil {
+						iw.tracker.SetHeld(id, why)
+					}
+				}
+				if !s.dipEnter(r.Context(), data.ModelID, id, pool.DipGuard, setHeld) {
+					return // the client gave up while it waited
+				}
+				defer s.dipLeave(data.ModelID)
+			}
+
 			// One at a time: the model gets this request only once the one
 			// before it is done, so each runs at the speed it has alone.
 			if pool.OneAtATimeFor(data.ModelID) {
@@ -372,19 +388,19 @@ func CreateAnswerFirstMiddleware(s *Server) chain.Middleware {
 
 			listed := af.Applies(data.ModelID)
 			if !listed && !s.answerFirstAuto(data.ModelID) {
-				next.ServeHTTP(w, r)
+				serve()
 				return
 			}
 			body, err := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			if err != nil {
-				next.ServeHTTP(w, r)
+				serve()
 				return
 			}
 			tokens := s.answerFirst.newTokens(data.ModelID, body)
 			stall, long := answerFirstLong(af, tokens, data.ModelID)
 			if !long || !s.answerFirst.answering(data.ModelID) {
-				next.ServeHTTP(w, r)
+				serve()
 				return
 			}
 
@@ -419,7 +435,7 @@ func CreateAnswerFirstMiddleware(s *Server) chain.Middleware {
 			}
 			s.proxylog.Infof("<%s> answer first: held a ~%d-token prompt for %s while another chat answered",
 				data.ModelID, tokens, time.Since(start).Round(100*time.Millisecond))
-			next.ServeHTTP(w, r)
+			serve()
 		})
 	}
 }

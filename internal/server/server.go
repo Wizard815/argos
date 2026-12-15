@@ -65,6 +65,8 @@ type Server struct {
 	affinity *affinityState
 	// gate is the waiting room in front of each model (one at a time, answer first)
 	gate *slotGate
+	// dip holds a new chat while a model's chats answer too slowly (dip guard)
+	dip *dipGuardState
 
 	// updatePending: models whose new settings wait for them to go idle (a
 	// reload put off), since when
@@ -329,6 +331,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		inflight:      newInflightTracker(),
 		guard:         newLoopGuard(),
 		answerFirst:   newAnswerFirst(),
+		dip:           newDipGuard(),
 		affinity:      newAffinity(),
 		metrics:       newMetricsMonitor(proxylog, cfg.MetricsMaxInMemory, cfg.CaptureBuffer, st),
 		store:         st,
@@ -346,6 +349,12 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 				return m
 			}
 			return nodes.Local
+		}
+		s.metrics.whereOf = func(model string) string {
+			if c, ok := placer.(interface{ OnCPU(string) bool }); ok && c.OnCPU(model) {
+				return "cpu"
+			}
+			return strings.Join(placer.Placement(model), ",")
 		}
 	}
 	if cfg.Store != nil && cfg.Store.Captures.Enabled {
@@ -469,6 +478,7 @@ func (s *Server) routes() {
 		CreatePublicModelMiddleware(s),
 		CreateProfileMiddleware(s),
 		CreateSelectorMiddleware(s),
+		CreateLoraShareMiddleware(s),
 		CreateRequestContextMiddleware(s.cfg),
 		CreateLoopGuardMiddleware(s),
 		CreateInflightMiddleware(s.inflight, s.cfg),
@@ -526,6 +536,7 @@ func (s *Server) routes() {
 	upstreamChain := apiChain.Append(
 		CreateShortNameMiddleware(s),
 		CreateProfileMiddleware(s),
+		CreateLoraShareMiddleware(s),
 		CreateUpstreamInflightMiddleware(s.inflight, s.cfg),
 		CreateMetricsMiddleware(s.metrics, s.cfg),
 	)

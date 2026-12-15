@@ -1,6 +1,7 @@
 """Long-term logs: events, GPU history, Argos request history."""
 from __future__ import annotations
 
+import re
 import time
 
 from flask import Blueprint, request
@@ -9,6 +10,7 @@ from ..gpu_pick import note_cards
 from ..web import body, ctx, err, ok
 
 bp = Blueprint("logs", __name__)
+NODE_CARD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}:[A-Za-z0-9_.-]{1,32}$")  # pc2:0, another PC's card
 
 # range -> (seconds, bucket seconds)
 RANGES = {"30s": (30, 2), "1m": (60, 2), "2m": (120, 2), "15m": (900, 10), "5m": (300, 5), "10m": (600, 10), "30m": (1800, 15), "1h": (3600, 30), "6h": (6 * 3600, 120), "24h": (86400, 300), "7d": (7 * 86400, 3600),
@@ -45,9 +47,14 @@ def gpu_series():
         hour = int(time.time() // 3600) * 3600
         rows = [r for r in c.store.gpu_rollup_series(since, bucket) if r["t"] < hour]
         rows += [{**r, "t": hour} for r in c.store.gpu_series(hour, 3600)]
+        others = [r for r in c.store.node_gpu_rollup_series(since, bucket) if r["t"] < hour]
+        others += [{**r, "t": hour} for r in c.store.node_gpu_series(hour, 3600)]
         source = "hourly"
     else:
         rows, source = c.store.gpu_series(since, bucket), "raw"
+        others = c.store.node_gpu_series(since, bucket)
+    # one list, each card with the PC it is in: "" is this PC, else the node's or peer's name
+    rows = [{**r, "machine": ""} for r in rows] + others
     cpu_models = []  # what runs on the CPU now: Usage shows the CPU while there is any
     url = c.settings.get("integrations")["engine_url"]
     if url:
@@ -57,7 +64,8 @@ def gpu_series():
                           if m.get("on_cpu") and m.get("state") != "stopped"]
         except Exception:  # noqa: BLE001 - another router or a busy engine: none known
             pass
-    return ok(range=rng, bucket=bucket, source=source, rows=rows, latest=c.store.gpu_latest(),
+    latest = [{**r, "machine": ""} for r in c.store.gpu_latest()] + c.store.node_gpu_latest()
+    return ok(range=rng, bucket=bucket, source=source, rows=rows, latest=latest, machines=machine_names(rows),
               cpu=c.store.cpu_series(since, bucket), cpu_latest=c.store.cpu_latest(), cpu_models=cpu_models,
               collector={"source": c.collector.last_source,
                          "enabled": c.settings.get("telemetry")["enabled"]})
@@ -76,12 +84,24 @@ def gpu_latest():
         sensors = {str(k): v for k, v in gpu_sensors().items()}
     except Exception:  # noqa: BLE001 - the header shows the stored temperature then
         sensors = {}
-    return ok(latest=latest, sensors=sensors, names=gpu_names(c),
+    others = c.store.node_gpu_latest()
+    machines = []  # the other PCs, each with its cards, for the header's per-PC groups
+    for r in others:
+        if not machines or machines[-1]["name"] != r["machine"]:
+            machines.append({"name": r["machine"], "gpus": []})
+        machines[-1]["gpus"].append(r)
+    return ok(latest=latest, sensors=sensors, names=gpu_names(c), machines=machines,
               cpu={"power_w": cpu.get("power_w") if fresh else None, "util": cpu.get("util") if fresh else None,
                    "models": list(c.schedule_state.get("cpu_models") or [])})
 
 
+def machine_names(rows: list[dict]) -> list[str]:
+    """The PCs in a series: this one ("") first, then the others by name."""
+    return sorted({r.get("machine") or "" for r in rows}, key=lambda m: (m != "", m))
+
+
 GPU_NAMES_KEY = "_gpu_names"  # {"<gpu number>": "the name you gave it"}: the header shows it instead of GPU<n>
+THIS_PC = "@this"  # in the same names: what to call the PC this Argos runs on ("This PC" when unset)
 
 
 def gpu_names(c) -> dict:
@@ -91,20 +111,26 @@ def gpu_names(c) -> dict:
 
 @bp.put("/api/gpu/names")
 def gpu_names_set():
-    """Your own names for the cards: {"names": {"0": "MI50 A", "2": "P4"}}. An empty name goes back to GPU<n>."""
+    """Your own names for the cards: {"names": {"0": "MI50 A", "2": "P4"}}. An empty name goes back to GPU<n>.
+    "pc2:0" names another PC's card; "@this" names this PC (Schedule shows "This PC" without one)."""
     c, d = ctx(), body()
     given = d.get("names")
     if not isinstance(given, dict):
         return err('send {"names": {"<gpu number>": "<name>"}}')
     names = gpu_names(c)
     for k, v in given.items():
-        if not str(k).isdigit():
-            return err(f"{k!r} is not a GPU number")
+        k = str(k)
+        if k.isdigit():
+            k = str(int(k))
+        elif k != THIS_PC and not NODE_CARD.match(k):
+            return err(f"{k!r} is not a GPU number, or <pc>:<gpu id> for another PC's card")
         v = str(v or "").strip()[:24]
+        if "\n" in v or "\r" in v:
+            return err("a name is one line")
         if v:
-            names[str(int(k))] = v
+            names[k] = v
         else:
-            names.pop(str(int(k)), None)
+            names.pop(k, None)
     c.store.set_setting(GPU_NAMES_KEY, names)
     return ok(names=names)
 

@@ -91,6 +91,9 @@ type PoolModelStatus struct {
 	// learned from the logs.
 	SoloTokensPerSecond float64    `json:"solo_tps,omitempty"`
 	Slowdowns           []Slowdown `json:"slowdowns,omitempty"`
+	// Crowds is how fast each of its chats answers while it answers several
+	// at once, by how many: what the dip guard acts on.
+	Crowds []Crowd `json:"crowds,omitempty"`
 	// OnCPU: started on the CPU because it did not fit on the GPUs (cpu
 	// fallback); it holds no VRAM.
 	OnCPU bool `json:"on_cpu,omitempty"`
@@ -171,6 +174,7 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 			m.SoloTokensPerSecond = v
 		}
 		m.Slowdowns = Sharing.Slowdowns(id)
+		m.Crowds = Sharing.Crowds(id)
 		if t, ok := p.lastUsed[id]; ok {
 			t := t
 			m.LastUsed = &t

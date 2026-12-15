@@ -412,7 +412,7 @@
         <button class="btn" id="mRescan" title="Look for new and removed model files: the engine rescans its models folder too"><i data-icon="refresh"></i>Rescan</button>
       </div>
       <div class="tabs" data-tabs="models">
-        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="extra">Extra files</button>
+        <button data-pane="library" class="on">Library</button><button data-pane="download">Download</button><button data-pane="loras">LoRAs</button><button data-pane="convert">Convert</button><button data-pane="train">Train</button><button data-pane="extra">Extra files</button>
       </div>
       <div class="pane on" data-pane="library">
         <div class="card">
@@ -446,6 +446,25 @@
           <div class="table-wrap"><table id="lTable"></table></div>
         </div>
       </div>
+      <div class="pane" data-pane="convert">
+        <div class="grid2">
+          <div>
+            <div class="card">
+              <div class="card-head"><h2>From Hugging Face</h2></div>
+              <p class="hint">A model or LoRA that only comes as .safetensors: Argos downloads it, then the converter makes GGUF files in the quants you pick.</p>
+              <div class="row" style="flex-wrap:nowrap;margin-bottom:10px"><input type="search" id="cvRepo" placeholder="org/name, e.g. HuggingFaceTB/SmolLM2-135M-Instruct" style="flex:1" spellcheck="false">
+                <button class="btn primary" id="cvCheck"><i data-icon="search"></i>Check</button></div>
+              <div id="cvPlan"></div>
+            </div>
+            <div class="card" id="cvFolders"></div>
+          </div>
+          <div>
+            <div class="card" id="cvSetup"></div>
+            <div class="card" id="cvJobs"></div>
+          </div>
+        </div>
+      </div>
+      <div class="pane" data-pane="train"><div id="trMain"><div class="empty">Loading…</div></div></div>
       <div class="pane" data-pane="extra"><div class="cols2" id="cCards"></div></div>
     </section>
 
@@ -488,7 +507,8 @@
       </div>
       <div class="logs-layout">
         <div class="card logs-sources">
-          <div class="card-head"><h2>Servers</h2></div>
+          <div class="card-head"><h2>Servers</h2><span class="spacer"></span>
+            <select id="slPc" hidden style="width:auto" aria-label="Which PC" title="Show the models one PC runs"></select></div>
           <div id="slSources"></div>
         </div>
         <div>
@@ -556,10 +576,12 @@
       <div class="pane on" data-pane="gpu">
         <div class="row" style="margin-bottom:12px">
           <div class="seg" id="gRange" role="group" aria-label="Range"></div>
+          <div class="seg" id="gPc" role="group" aria-label="Which PC" hidden title="Which PC's GPUs to show: each PC in the cluster, or all of them"></div>
           <span class="hint" id="gSource" style="margin:0"></span>
           <span class="spacer"></span>
           <label class="check" title="The newest requests under the charts: what made the GPUs work"><input type="checkbox" id="gReqToggle"> Recent requests</label>
         </div>
+        <div class="stats" id="gPcStats" hidden style="margin-bottom:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))"></div>
         <div class="card">
           <div class="legend" id="gLegend"></div>
           <div class="charts" id="gCharts"></div>
@@ -734,6 +756,8 @@
 <script src="/static/app.js"></script>
 <script src="/static/images.js"></script>
 <script src="/static/loras.js"></script>
+<script src="/static/convert.js"></script>
+<script src="/static/train.js"></script>
 <script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
 </body>

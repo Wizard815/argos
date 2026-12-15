@@ -4,7 +4,7 @@ summary: Run argos-node on a second PC and the pool plans with its GPUs too, pla
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
 config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
-updated: 2026-12-10
+updated: 2026-12-13
 ---
 
 # GPU nodes
@@ -269,3 +269,44 @@ with `{"enabled": false}`.
 
 The node token lets the holder start `llama-server` with any flags on the
 node, so treat it like a password and keep the node's port on your LAN.
+
+## Seeing each PC's GPUs
+
+The builder reads every online node's cards (and, in peers mode, each peer's
+own Argos at `<peer url without /v1>/api/performance`, with its key) on each
+telemetry reading and keeps them in `node_gpu_samples` and `node_gpu_hourly`.
+
+- The header shows a group per PC: its cards, its GPU watts, and `Σ all` for
+  every PC together. Click a card's name to rename it (`pc2:0`).
+- Usage → GPU has a PC picker (Every PC, This PC, each node), a power and VRAM
+  tile per PC, and PC names on every line and table row.
+- Logs groups the running models by the PC they run on and has a PC picker.
+
+What goes wrong: a node that is offline, or a peer that does not answer, drops
+out of the header after 30 seconds. A peer is retried a minute after it fails.
+CPU and RAM charts are still this PC's only.
+
+## Which PC is it on? (Schedule → Live)
+
+With a node or a peer, Schedule → Live labels everything with its PC. Each PC
+has its own colour, and the same colour shows wherever that PC is named.
+
+- **By PC** (the default) gives each PC its own section: its GPUs, its CPU and
+  RAM, how many models run there, and how many requests it is answering.
+- **All together** puts every GPU in one row. Each card shows its PC's tag.
+- A card's name is `GPU <n> · <model>`, for example `GPU 0 · MI50`. A PC with
+  two nodes on it also shows the node: `GPU 0 · T400 · node pc2-t400`.
+- The Models, Working now and Requests tables have a **Runs on** column. The
+  Requests card can show every PC's requests or only one PC's.
+- Click the This PC tag to give it a name (it is saved as `@this` with the GPU
+  names).
+
+Two nodes reached at the same address (an MI50 node and a CUDA node on one
+PC) show as one PC, named after the node whose name the others start with. A
+node at the address you opened Argos on counts as This PC.
+
+The engine saves where each request ran (`cards` in the activity metadata:
+`0,1`, `pc2:0` or `cpu`). What goes wrong: requests from before this was
+added, or from an engine older than the builder, show where the model is now,
+greyed out. A node behind a different address than its PC's other node (two
+network cards) shows as a PC of its own.

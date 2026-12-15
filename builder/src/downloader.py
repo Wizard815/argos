@@ -93,6 +93,23 @@ class HubClient:
                  "updated": r.get("lastModified") or r.get("createdAt"), "gated": bool(r.get("gated"))}
                 for r in rows if isinstance(r, dict)]
 
+    def raw_json(self, repo_id: str, name: str, max_bytes: int = 1 << 20):
+        """One small JSON file of a repo (config.json, adapter_config.json), parsed."""
+        if not REPO_ID.match(repo_id or ""):
+            raise DownloadError("repo must look like org/name")
+        url = self.file_url(repo_id, _safe_relpath(name))
+        try:
+            with urllib.request.urlopen(self._request(url), timeout=self.timeout) as r:  # noqa: S310
+                return json.loads(r.read(max_bytes).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise DownloadError(f"{exc.code} from Hugging Face: gated or private repo, set an HF token") from exc
+            raise DownloadError(f"{name}: Hugging Face returned HTTP {exc.code}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise DownloadError(f"cannot reach {self.endpoint}: {getattr(exc, 'reason', exc)}") from exc
+        except ValueError as exc:
+            raise DownloadError(f"{name} is not JSON") from exc
+
     def card_summary(self, repo_id: str, limit: int = 500) -> str:
         """The first real paragraph of a repo's model card (README.md): what the model or LoRA is for. "" when there
         is none."""
@@ -134,6 +151,7 @@ def card_summary(text: str, limit: int = 500) -> str:
     for para in re.split(r"\n\s*\n", text):
         lines = [ln.strip() for ln in para.strip().splitlines()]
         lines = [ln for ln in lines if ln and not ln.startswith(("#", "|", "<", "!", "[!", ">", "---", "==="))]
+        lines = [ln for ln in lines if not (re.match(r"^\d+[.)]\s", ln) and len(ln) < 60)]  # a table of contents
         if not lines or all(ln.startswith(("-", "*")) and len(ln) < 30 for ln in lines):
             continue
         p = " ".join(lines)
