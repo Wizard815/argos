@@ -27,8 +27,16 @@ def _mtime(path: str) -> float:
         return 0.0
 
 
+from .remote_gguf import install as _install_node_reader
+
+_install_node_reader()
+
+
 def file_bytes(path: str) -> int:
-    """Size of a model file; every shard of a split GGUF is counted. 0 when it is not on this host."""
+    """Size of a model file; every shard of a split GGUF is counted.
+
+    A file that is only on a GPU node is counted from the node inventory; 0 when nobody has it.
+    """
     m = SHARD.search(path)
     paths = [path]
     if m:
@@ -37,7 +45,10 @@ def file_bytes(path: str) -> int:
     try:
         return sum(os.path.getsize(p) for p in paths)
     except OSError:
-        return 0
+        pass
+    # not here: what the GPU nodes say each shard weighs, so a node-only model still estimates
+    from .remote_gguf import size as node_size
+    return sum(node_size(p) for p in paths)
 
 
 def arch_of(path: str) -> Optional[dict]:
@@ -68,6 +79,32 @@ def moe_cpu_bytes(cmd, path: str) -> int:
     return moe["expert_total"] if cmd.has("cpu-moe") else cpu_expert_bytes(moe, int(n))
 
 
+def override_cpu_bytes(cmd, path: str) -> int:
+    """Weights that ``-ot <pattern>=CPU`` keeps in system RAM, so they are not VRAM.
+
+    The pattern is a regular expression over tensor names, as llama.cpp reads it.
+    """
+    raw = cmd.get("override-tensor")
+    pats = []
+    for item in (raw if isinstance(raw, (list, tuple)) else [raw]):
+        for piece in str(item or "").split(","):
+            name, _, buf = piece.partition("=")
+            if name.strip() and buf.strip().upper().startswith("CPU"):
+                pats.append(name.strip())
+    if not pats:
+        return 0
+    from .gguf import _parts, _tensor_sizes
+    total = 0
+    try:
+        for p in _parts(path):
+            for name, size in _tensor_sizes(p) or []:
+                if any(re.search(pat, name) for pat in pats):
+                    total += size
+    except (OSError, ValueError, re.error):
+        return 0
+    return total
+
+
 def vram_extras(s: dict) -> tuple:
     """The extra files a command puts in VRAM: the vision projector, and the draft model
     unless it runs on the CPU (--spec-draft-device none or -ngld 0)."""
@@ -96,13 +133,18 @@ def estimate_command(command: str, compare: bool = False, measured: Optional[dic
     out = {"ok": True, "path": path, "ctx": ctx, "cache_k": ck or "f16", "cache_v": cv or ck or "f16",
            "train_ctx": (arch or {}).get("train_ctx"), "extra_gib": round(extra / GIB, 2),
            "layout": layer_layout(arch, ck, cv),
-           **estimate_gib(weights, arch, ctx, ck, cv, extra, moe_cpu_bytes(parsed, path))}
+           **estimate_gib(weights, arch, ctx, ck, cv, extra, moe_cpu_bytes(parsed, path) + override_cpu_bytes(parsed, path))}
     # how the context splits between chats: --parallel N gives each slot ctx / N of its own; with
     # --kv-unified (or no --parallel) the slots share it and one chat may use all of it
     out.update(chat_split(ctx, s.get("parallel"), s.get("kv_unified")))
     if compare and arch:
         train = (arch or {}).get("train_ctx") or 0
         ctxs = sorted({*(c for c in CTX_COMPARE if c <= max(ctx, train or ctx)), ctx})
+        if train:
+            # a model trained past the last compare column gets its own columns, up to its
+            # native length: 1M native showed nothing past 256K, because the columns beyond
+            # that were only ever added as the cost of stretching a shorter model
+            ctxs = sorted({*ctxs, *(c for c in ROPE_STEPS if c <= train)})
         if train and train < ROPE_CTX:
             # columns past what the model was trained on (384K, 512K, 768K, 1M): the cost of stretching it
             ctxs = sorted({*ctxs, *(c for c in ROPE_STEPS if c > train)})

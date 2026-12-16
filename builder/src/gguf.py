@@ -7,11 +7,59 @@ back to a rougher estimate.
 """
 from __future__ import annotations
 
+import contextlib
 import mmap
 import struct
 from typing import Optional
 
 MAGIC = b"GGUF"
+
+# A reader for a model file that is not on this host: it is given the file's path and
+# returns its GGUF header, or None. remote_gguf sets it so the estimate works for a
+# model that only a GPU node has; left None, every read here is local as before.
+REMOTE_READER = None
+
+# What a node says a file weighs, for the caches that key on a file's size. Set with
+# REMOTE_READER; None keeps every size local.
+REMOTE_SIZE = None
+
+
+def _file_size(p: str) -> int:
+    """The real size of the file: from disk here, else what the node says; 0 when nobody has it."""
+    try:
+        return _os.path.getsize(p)
+    except OSError:
+        return int(REMOTE_SIZE(p) or 0) if REMOTE_SIZE else 0
+
+
+def _stamp(p: str) -> tuple:
+    """What identifies a file for a cache: its time and size here, else its size on the node."""
+    try:
+        return (p, _os.path.getmtime(p), _os.path.getsize(p))
+    except OSError:
+        n = REMOTE_SIZE(p) if REMOTE_SIZE else 0
+        if not n:
+            raise
+        return (p, 0.0, n)
+
+
+@contextlib.contextmanager
+def _buffer(path: str):
+    """The bytes to parse: the whole file when it is here, else the header a node sends back."""
+    try:
+        f = open(path, "rb")
+    except OSError:
+        data = REMOTE_READER(path) if REMOTE_READER else None
+        if data is None:
+            raise
+        yield data
+        return
+    try:
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            yield buf
+    finally:
+        f.close()
+
 
 # value type -> (struct format, size); strings and arrays are handled separately
 _SCALARS = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2), 4: ("<I", 4), 5: ("<i", 4),
@@ -90,7 +138,7 @@ def read_arch(path: str) -> Optional[dict]:
     one in ``full_attention_interval`` for hybrid models that mix in linear layers.
     """
     try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        with _buffer(path) as buf:
             if bytes(buf[:4]) != MAGIC:
                 return None
             rd = _Reader(buf)
@@ -131,7 +179,7 @@ def read_decision_type(path: str) -> str:
     """A llama.cpp decision model's ``<arch>.decision.type`` ("openjev", "lev", "kev", "laya", ...), "" for any
     other model. Decision models answer POST /v1/systemone (classify, score, choose)."""
     try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        with _buffer(path) as buf:
             if bytes(buf[:4]) != MAGIC:
                 return ""
             rd = _Reader(buf)
@@ -155,7 +203,7 @@ def read_decision_type(path: str) -> str:
 def read_architecture(path: str) -> str:
     """Only ``general.architecture`` ("llama", "clip" for a projector), "" for a missing or unreadable file."""
     try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        with _buffer(path) as buf:
             if bytes(buf[:4]) != MAGIC:
                 return ""
             rd = _Reader(buf)
@@ -187,7 +235,7 @@ def read_adapter(path: str) -> Optional[dict]:
     writes it). ``base_models`` is [{"name", "organization", "repo_url"}] from ``general.base_model.N.*``.
     ``invocation`` is True for an activated LoRA (aLoRA), which turns on only after its trigger tokens."""
     try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        with _buffer(path) as buf:
             if bytes(buf[:4]) != MAGIC:
                 return None
             rd = _Reader(buf)
@@ -249,7 +297,7 @@ def read_base_repos(path: str) -> list[str]:
     import re
     found: list[str] = []
     try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        with _buffer(path) as buf:
             if bytes(buf[:4]) != MAGIC:
                 return []
             rd = _Reader(buf)
@@ -330,7 +378,7 @@ _moe_cache: dict = {}
 
 def _tensor_sizes(path: str) -> Optional[list]:
     """[(name, bytes)] for every tensor in one GGUF file, from the offsets in its tensor table."""
-    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+    with _buffer(path) as buf:
         if bytes(buf[:4]) != MAGIC:
             return None
         rd = _Reader(buf)
@@ -354,7 +402,10 @@ def _tensor_sizes(path: str) -> Optional[list]:
             rd.take("<I", 4)  # type
             tensors.append((name, rd.take("<Q", 8)))
         data_start = (rd.pos + align - 1) // align * align
-        end = len(buf) - data_start
+        # the real file, not the buffer: a header read from a node is only its first MiB,
+        # which would otherwise make the last tensor in the file look tiny
+        total = _file_size(path)
+        end = (total or len(buf)) - data_start
     order = sorted(tensors, key=lambda t: t[1])
     sizes = {}
     for i, (name, off) in enumerate(order):
@@ -370,7 +421,41 @@ def _parts(path: str) -> list:
         return [path]
     d, stem, total = _os.path.dirname(path), m.group(1), m.group(3)
     parts = [_os.path.join(d, f"{stem}-{i:05d}-of-{total}.gguf") for i in range(1, int(total) + 1)]
-    return [p for p in parts if _os.path.exists(p)]
+    here = [p for p in parts if _os.path.exists(p)]
+    # a split model that only a node has: keep every shard, _buffer reads each from there
+    return here or (parts if REMOTE_READER else [])
+
+
+PLE_TENSOR = "per_layer_token_embd"
+_ple_cache: dict = {}
+
+
+def read_ple(path: str) -> Optional[dict]:
+    """The per-layer embedding table of a model that has one (Gemma 4, Qwen 4), else None:
+    ``{"bytes": the size of every per_layer_token_embd tensor}``.
+
+    These models look up an embedding table per layer, indexed by n-grams. The table is
+    often larger than the rest of the weights, and it is what
+    ``-ot per_layer_token_embd=CPU`` keeps in system RAM.
+    """
+    try:
+        parts = _parts(path)
+        stamp = tuple(_stamp(p) for p in parts)
+    except OSError:
+        return None
+    if path in _ple_cache and _ple_cache[path][0] == stamp:
+        return _ple_cache[path][1]
+    total = 0
+    try:
+        for p in parts:
+            for name, size in _tensor_sizes(p) or []:
+                if name.startswith(PLE_TENSOR):
+                    total += size
+    except (OSError, ValueError, struct.error):
+        return None
+    out = {"bytes": total} if total else None
+    _ple_cache[path] = (stamp, out)
+    return out
 
 
 def read_moe(path: str) -> Optional[dict]:
@@ -379,7 +464,7 @@ def read_moe(path: str) -> Optional[dict]:
     "other_bytes": the rest of the weights}``. Cached per file and modification time."""
     try:
         parts = _parts(path)
-        stamp = tuple((p, _os.path.getmtime(p), _os.path.getsize(p)) for p in parts)
+        stamp = tuple(_stamp(p) for p in parts)
     except OSError:
         return None
     if path in _moe_cache and _moe_cache[path][0] == stamp:

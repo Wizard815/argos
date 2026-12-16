@@ -301,7 +301,15 @@ def prefab():
     """The starting command for one scanned model (by path), in Odysseus form."""
     d = body()
     path = d.get("path") or ""
-    found = next((m for m in scan_models(models_dir()) if m["path"] == path), None)
+    # A model whose file is only on a GPU node is in the library with "remote"
+    # set (with_node_files), and may "get profiles like any other" -- so look the
+    # path up in the same node-aware list /api/library builds. The bare local
+    # scan never holds a remote entry, so Prefab used to 404 on every node-only
+    # model with "that file is not in the models directory".
+    root = models_dir()
+    node_list, _ = _node_files(ctx())
+    found = next((m for m in with_node_files(scan_models(root), node_list, root)
+                  if m["path"] == path), None)
     if not found:
         return err("that file is not in the models directory", 404)
     cmd = prefab_command(found, prefab_with_launcher(ctx().settings.get("prefab"),

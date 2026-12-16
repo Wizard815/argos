@@ -35,6 +35,7 @@ FLAGS: dict[str, tuple[tuple[str, ...], str]] = {
     "n-predict": (("-n", "--n-predict"), "value"),
     "flash-attn": (("-fa", "--flash-attn"), "optional"),
     "load-mode": (("-lm", "--load-mode"), "value"),
+    "lazy-mode": (("-lzm", "--lazy-mode"), "value"),
     "fit": (("-fit", "--fit"), "optional"),
     "mmap": (("--mmap",), "bool"),
     "no-mmap": (("--no-mmap",), "bool"),

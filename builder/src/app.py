@@ -602,6 +602,11 @@ def create_app(config: dict | None = None) -> Flask:
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)
+
+    # Let every GGUF header read fall back to the GPU node that has the file, so a
+    # model which is only on a node still estimates (remote_gguf).
+    from .remote_gguf import install as install_node_reader
+    install_node_reader()
     # every model request, answered or refused (a wrong key too), goes in the caller log (callers.py)
     app.after_request(engine_proxy.log_caller)
     # In front of everything, including the proxy: a repeated read is answered from

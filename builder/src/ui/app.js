@@ -799,7 +799,7 @@ const FILES = [
   { name: "spec-draft-n-max", label: "Draft tokens", flag: "--spec-draft-n-max", type: "number", ph: "3" },
 ];
 // shown in the System RAM card, not under Other flags
-const MEM_NAMES = ["n-cpu-moe", "cpu-moe", "moe-cache-mib", "cache-ram", "mlock"];
+const MEM_NAMES = ["n-cpu-moe", "cpu-moe", "moe-cache-mib", "cache-ram", "mlock", "lazy-mode"];
 const KEY_NAMES = new Set([...SETTINGS, ...BATCH, ...FILES].map((f) => f.name).concat(["no-mmap", "cache-type-k", "cache-type-v"], MEM_NAMES));
 /** K and V use one type. A command that already mixes them shows both, until you pick one value for both. */
 function kvShown() {
@@ -1456,7 +1456,7 @@ function renderBuilder() {
 
 // ── Builder: system RAM (MoE offload, MoE expert cache, prompt cache, mlock) ──
 // The same share-of-MoE-layers slider as Profiles -> MoE offload, but written into this command as --n-cpu-moe.
-const BM = { cmd: null, timer: 0, data: null, prevMode: null, prevDisk: null };
+const BM = { cmd: null, timer: 0, data: null, prevMode: null, prevDisk: null, prevPle: null };
 const MOE_CACHE_MAX_MIB = 16384;
 function scheduleMemory() {
   if (!B.cmd || B.cmd === BM.cmd) return;
@@ -1491,6 +1491,21 @@ function setMlock(on) {
 }
 // Run from disk (low RAM): memory map on, nothing locked, no prompt cache. The weights then live only in the page
 // cache and are read again from disk (NVMe) whenever the OS needs the RAM. Off puts back what was there before.
+// Per-layer embeddings to the CPU: a memory map to read the table from, on-demand reads
+// of the big tensors, and the table itself pinned to system RAM.
+function setPle(on) {
+  if (on) {
+    BM.prevPle = { "load-mode": argValue("load-mode") ?? null, "lazy-mode": argValue("lazy-mode") ?? null,
+      "override-tensor": argValue("override-tensor") ?? null, "no-mmap": argValue("no-mmap") != null ? true : null };
+    edit({ "load-mode": "mmap", "lazy-mode": "on", "override-tensor": "per_layer_token_embd=CPU", "no-mmap": null, mmap: null });
+  } else {
+    const back = BM.prevPle || {};
+    BM.prevPle = null;
+    edit({ "lazy-mode": back["lazy-mode"] ?? null, "override-tensor": back["override-tensor"] ?? null,
+      "load-mode": back["load-mode"] ?? null, ...(back["no-mmap"] ? { "no-mmap": true } : {}) });
+  }
+}
+
 function setFromDisk(on) {
   const mode = String(argValue("load-mode") ?? "");
   if (on) {
@@ -1533,6 +1548,25 @@ function renderMemory() {
       + "In a test, a 0.6B embedder or reranker on NVMe kept 30-73% of its RAM speed; a chat model fell to 1-2 tokens a second. Best for batch jobs like a nightly embed."),
     h("span", { class: "hint", style: "margin:0" },
       "To force a hard limit, cap the process's memory outside the command: docker run --memory=600m for a model in its own container, or systemd-run --scope -p MemoryMax=600M on a host with systemd. Argos itself sets no cap.")));
+
+  // Per-layer embeddings (Gemma 4, Qwen 4): the n-gram table is often bigger than the
+  // rest of the weights, and it does not have to sit in VRAM.
+  if (D.ple) {
+    const pleBox = h("input", { type: "checkbox", checked: !!D.ple.on, "aria-label": "Per-layer embeddings in system RAM" });
+    pleBox.addEventListener("change", () => setPle(pleBox.checked));
+    rows.push(h("div", { class: "field", style: "gap:4px" },
+      h("span", {}, "Per-layer embeddings in RAM", h("code", {}, "--load-mode mmap \u00b7 --lazy-mode on \u00b7 -ot per_layer_token_embd=CPU")),
+      h("label", { class: "check" }, pleBox, D.ple.on
+        ? `On: the ${gib(D.ple.gib)} n-gram table stays in system RAM`
+        : `Off \u00b7 on keeps the ${gib(D.ple.gib)} n-gram table out of VRAM`),
+      h("span", { class: "hint", style: "margin:0" },
+        `This model looks up a ${gib(D.ple.gib)} embedding table per layer, indexed by n-grams, which is more than the rest of its weights. `
+        + "Sent to the CPU it is read from the memory map as it is needed, costing system RAM and a little speed instead of VRAM. "
+        + "llama.cpp already streams tensors over 4 GiB from disk by itself (--lazy-mode auto); this pins the table to the CPU and makes it explicit."),
+      argValue("override-tensor") && !String(argValue("override-tensor")).includes("per_layer_token_embd")
+        ? h("span", { class: "warn-text" }, "Turning it on replaces the -ot you already set; turning it off puts it back.")
+        : null));
+  }
 
   // MoE offload: the share of MoE layers whose experts stay in RAM
   const moe = D.moe;

@@ -336,7 +336,7 @@ def builder_memory(command: str) -> dict:
     ``moe`` carries the model's MoE layout so the builder can draw the same slider as Profiles -> MoE offload.
     """
     from .schedule_rows import file_bytes, moe_cpu_bytes
-    from .gguf import read_moe
+    from .gguf import PLE_TENSOR, read_moe, read_ple
     try:
         cmd = parse_command(command)
     except ValueError as e:
@@ -374,7 +374,14 @@ def builder_memory(command: str) -> dict:
     out = {"model": path, "file_gib": file_gib, "mapped": mapped, "from_disk": from_disk, "role": role, "load_mode": load_mode or "auto",
            "cpu_weights_gib": round(cpu_weights, 2), "mlock": locked, "mlock_flag": cmd.has("mlock"), "mlock_gib": round(mlock_gib, 2),
            "cache_ram_mib": cram, "cache_ram_default": cram_raw in (None, ""), "moe_cache_mib": mcache,
-           "ram": memory(), "moe": None}
+           "ram": memory(), "moe": None, "ple": None}
+    ple = read_ple(path) if gguf else None
+    if ple:
+        ot = str(cmd.get("override-tensor") or "")
+        sent = any(p.strip().upper().startswith("CPU")
+                   for piece in ot.split(",") for n, _, p in [piece.partition("=")] if PLE_TENSOR in n)
+        out["ple"] = {"gib": round(ple["bytes"] / GIB, 2),
+                      "on": sent and str(cmd.get("lazy-mode") or "").strip().lower() == "on" and mapped}
     if moe:
         cum, total = [0.0], 0
         for i in moe["moe_layers"]:
