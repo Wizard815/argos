@@ -8609,7 +8609,7 @@ async function loadSchedule() {
 }
 function syncPlanForm() {
   const p = SC.data.plan;
-  SC.plan = { enabled: p.enabled, cards: p.cards.join(", "), reserve_gib: p.reserve_gib, protect_seconds: p.protect_seconds, protect_waits: p.protect_waits !== false,
+  SC.plan = { enabled: p.enabled, cards: p.cards.join(", "), reserve_gib: p.reserve_gib, buffer_gib: p.buffer_gib ?? 1, buffer_percent: p.buffer_percent ?? 10, protect_seconds: p.protect_seconds, protect_waits: p.protect_waits !== false,
     protect_wait_s: p.protect_wait_s ?? 15, max_wait_s: p.max_wait_s ?? 60,
     placement: p.placement, idle_unload_min: p.idle_unload_min ?? 30,
     answer_first_min_tokens: p.answer_first_min_tokens ?? 4000, answer_first_max_wait_s: p.answer_first_max_wait_s ?? 300,
@@ -9164,6 +9164,8 @@ This profile cannot start until its --model path is fixed (open it in Builder).`
         h("label", { class: "check wide" }, enable, "Use the pool router (when off, the engine keeps its own router)"),
         cardsInput,
         field("Reserve (GiB)", "reserve_gib", { type: "number", step: "0.5", min: "0" }, "left free for KV growth and buffers"),
+        field("Estimate buffer (GiB)", "buffer_gib", { type: "number", step: "0.25", min: "0" }, "added to every estimate for compute buffers; a Measure run replaces the estimate"),
+        field("Estimate buffer (% of weights)", "buffer_percent", { type: "number", step: "1", min: "0", max: "100" }, "plus this share of the model's weights"),
         (() => { const c = h("input", { type: "checkbox", checked: P.share_guard });
           c.addEventListener("change", () => { P.share_guard = c.checked; touch(); });
           return h("label", { class: "check wide", title: "Learned from the logs: each model's answer speed alone, and beside each other model on the same GPU (Live → Sharing a GPU)" },

@@ -349,3 +349,17 @@ def test_Estimate_chat_split_is_per_slot_unless_unified():
     assert chat_split(524288, 2, True)["per_chat_ctx"] == 524288, "--kv-unified: one chat may use all of it"
     assert chat_split(524288, None, False) == {"parallel": None, "kv_unified": False, "shared": False, "per_chat_ctx": 524288}
     assert chat_split(131072, 4, False)["per_chat_ctx"] == 32768
+
+
+def test_estimate_buffer_comes_from_the_plan(tmp_path):
+    # the buffer term is a setting (buffer_gib + buffer_percent of the weights), default 1 GiB + 10%
+    from src import scheduler
+    plans = scheduler.Plans(Store(str(tmp_path / "b.db")))
+    plans.get()
+    weights = 20 * scheduler.GIB
+    assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 3.0
+    plans.update({"buffer_gib": 0.5, "buffer_percent": 5})
+    assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 1.5
+    with pytest.raises(scheduler.PlanError):
+        plans.update({"buffer_percent": 150})
+    plans.update({"buffer_gib": 1, "buffer_percent": 10})

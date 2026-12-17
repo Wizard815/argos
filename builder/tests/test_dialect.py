@@ -149,7 +149,7 @@ def test_split_script_ignores_comments_with_semicolons_and_quotes():
     sql = """
 CREATE TABLE a (x TEXT); -- one; two
 -- the other PCs' cards, by PC name; this PC's stay in gpu_samples
-CREATE TABLE b (y TEXT DEFAULT 'a;b');
+CREATE TABLE b (y TEXT DEFAULT 'it''s');
 """
     stmts = dialect.split_script(sql)
     assert [s.split("(")[0].strip() for s in stmts] == ["CREATE TABLE a", "CREATE TABLE b"]

@@ -30,6 +30,10 @@ DEFAULT_PLAN: dict[str, Any] = {
     "enabled": False,        # False writes no routing block, so the engine keeps its own router
     "cards": [],             # GiB per GPU, numbered from 0; [] lets the engine detect them
     "reserve_gib": 2.0,      # kept free for KV growth and buffers
+    # the estimate's buffer term: buffer_gib + buffer_percent of the weights (compute buffers,
+    # graph, scratch). A Measure run replaces the whole estimate.
+    "buffer_gib": 1.0,
+    "buffer_percent": 10,
     "protect_seconds": 600,  # a model used this recently is evicted last
     "protect_waits": True,   # ...and is not unloaded for another model at all: that request waits (Go next sends it)
     # how long that wait lasts once the model is idle: the gap a chat or agent leaves between prompts
@@ -116,6 +120,15 @@ def parse_cache_types(text: str) -> dict[str, float]:
     return out
 
 
+# The estimate's buffer term, from the plan (Plans keeps it current): GiB + % of the weights.
+BUFFER = {"gib": 1.0, "percent": 10.0}
+
+
+def set_buffer(plan: dict) -> None:
+    BUFFER["gib"] = float(plan.get("buffer_gib", 1.0))
+    BUFFER["percent"] = float(plan.get("buffer_percent", 10))
+
+
 def set_custom_cache_types(text: str) -> None:
     CUSTOM_CACHE.clear()
     CUSTOM_CACHE.update(parse_cache_types(text))
@@ -180,8 +193,12 @@ def clean_plan(values: dict) -> dict:
             if not isinstance(v, (list, tuple)):
                 raise PlanError("cards must be a list of GiB values")
             out[key] = [_num(x, f"cards[{i}]", 0.001) for i, x in enumerate(v)]
-        elif key == "reserve_gib":
-            out[key] = _num(v, "reserve_gib")
+        elif key in ("reserve_gib", "buffer_gib"):
+            out[key] = _num(v, key)
+        elif key == "buffer_percent":
+            out[key] = _num(v, key)
+            if out[key] > 100:
+                raise PlanError("buffer_percent must be at most 100 (%)")
         elif key in ("protect_seconds", "protect_wait_s", "max_wait_s"):
             out[key] = int(_num(v, key))
         elif key == "placement":
@@ -228,12 +245,14 @@ class Plans:
         plan.update(env_plan())
         if isinstance(saved, dict):
             plan.update({k: v for k, v in saved.items() if k in DEFAULT_PLAN})
+        set_buffer(plan)
         return plan
 
     def update(self, values: dict) -> dict:
         plan = self.get()
         plan.update(clean_plan(values))
         self.store.set_setting(PLAN_KEY, plan)
+        set_buffer(plan)
         return plan
 
     def set_measured(self, model_id: str, gib: float, per_card: list[float], load_seconds: Optional[float] = None) -> dict:
@@ -328,8 +347,9 @@ def estimate_gib(weights_bytes: int, arch: Optional[dict], ctx: int, cache_k: st
                  extra_bytes: int = 0, cpu_bytes: int = 0) -> dict:
     """VRAM a launch needs: weights, KV cache for ``ctx`` tokens, and buffers.
 
-    The buffer term (1 GiB + 10% of the weights) is a rule of thumb that matches
-    a measured 35B MoE; a Measure run replaces the whole estimate.
+    The buffer term (by default 1 GiB + 10% of the weights, Schedule settings
+    ``buffer_gib`` / ``buffer_percent``) is a rule of thumb that matches a
+    measured 35B MoE; a Measure run replaces the whole estimate.
     """
     # cpu_bytes: expert weights --n-cpu-moe / --cpu-moe keep in system RAM: not on the GPU
     cpu = min(cpu_bytes, weights_bytes) / GIB
@@ -352,7 +372,7 @@ def estimate_gib(weights_bytes: int, arch: Optional[dict], ctx: int, cache_k: st
             notes.append("turbo and custom cache sizes come from bits per value, so they are approximate")
     else:
         notes.append("no model header, KV cache not counted")
-    overhead = 1.0 + 0.10 * weights
+    overhead = BUFFER["gib"] + BUFFER["percent"] / 100 * weights
     if cpu:
         notes.append(f"{cpu:.1f} GiB of expert weights in system RAM (MoE offload)")
     return {"gib": round(weights + kv + overhead, 2), "weights_gib": round(weights, 2), "kv_gib": round(kv, 2),
