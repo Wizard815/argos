@@ -19,12 +19,12 @@ machine's cards, so the other PC's VRAM is never counted.
 
 ## Two ways to use another PC
 
-The Cluster page switches between them. One is on at a time: they would
+The Nodes page switches between them. One is on at a time: they would
 compete for the same GPUs.
 
 - **One pool** (this guide): the other PC runs argos-node. Argos picks the
   PC for each profile, and apps see one name.
-- **Peers:** the other PC runs its own full Argos. Add it on the Cluster
+- **Peers:** the other PC runs its own full Argos. Add it on the Nodes
   page with a name, its `/v1` URL and its API key. Every model it lists
   shows here as `<name>/<model>`, e.g. `codebox/fast`, and apps pick the
   PC by picking the name. Switching to peers switches the GPU nodes off
@@ -88,7 +88,7 @@ routing:
           prefsFile: /app/config.d/nodes.json
 ```
 
-Or pick it per model on **Cluster**. A pick there wins over the
+Or pick it per model on **Nodes**. A pick there wins over the
 config and is saved in `prefsFile`. It applies on the model's next load;
 unload it to move it now.
 
@@ -110,15 +110,15 @@ with llama-server's "file not found".
 ## Pick the PC in the profile
 
 The Builder shows **Runs on** under the preset name once a node is
-connected. It sets the same pick as Cluster, for that one
+connected. It sets the same pick as Nodes, for that one
 profile. Only nodes that have the model's file are offered. Save the
 preset first; the pick applies on its next load.
 
 ## Let Argos pick the PC (Any PC)
 
 Pick **Any PC: Argos picks the best one** in a profile's **Runs on**, or on
-the Cluster page for one profile. To make it the rule for every profile with
-no pick of its own, set **Default for profiles** on the Cluster page (saved
+the Nodes page for one profile. To make it the rule for every profile with
+no pick of its own, set **Default for profiles** on the Nodes page (saved
 in the prefs file as `"default": ["auto"]`; in a config list the word is
 `auto`).
 
@@ -141,7 +141,7 @@ its card with the fewest models and the most room, or over several of its
 cards when it is too big for one.
 
 A PC the profile never ran on counts as the middle of the others, so it gets
-tried. Speeds show in the Cluster table's **Speed** column. What goes wrong:
+tried. Speeds show in the Nodes table's **Speed** column. What goes wrong:
 speeds live in memory, so a restart learns them again; a loaded model stays
 where it is until it unloads, so a faster PC freeing up does not move it; and
 it never evicts a model on one PC while another PC has room.
@@ -149,7 +149,7 @@ it never evicts a model on one PC while another PC has room.
 ## Split one model across PCs (RPC)
 
 For a model too big for any one PC. Pick **Split across PCs: this machine +
-pc2** in Runs on (or on the Cluster page). llama-server runs on this machine
+pc2** in Runs on (or on the Nodes page). llama-server runs on this machine
 and borrows the other PCs' GPUs through llama.cpp's RPC backend: one copy,
 its layers spread over every card, in proportion to free memory.
 
@@ -158,7 +158,7 @@ What it needs:
 - llama.cpp built with `-DGGML_RPC=ON` on both ends: this machine's
   llama-server, and `ggml-rpc-server` on each node (argos-node finds it on
   the PATH or next to llama-server, or set `ARGOS_NODE_RPC_SERVER`). The
-  Cluster page shows **lends GPUs over RPC** on a node that has it.
+  Nodes page shows **lends GPUs over RPC** on a node that has it.
 - The model file only on this machine. The node gets the weights over the
   network on the first load and caches them (`ARGOS_NODE_RPC_CACHE=off` to
   stop that).
@@ -208,7 +208,7 @@ elsewhere.
 
 ## Run one profile on several PCs at once
 
-Pick **All at once** in a profile's Runs on (or on the Cluster page). Argos
+Pick **All at once** in a profile's Runs on (or on the Nodes page). Argos
 starts a copy on each PC that has the file, under the same name. Requests
 fill the first copy up to its `--parallel`, then go to the next one. A chat
 goes back to the copy that has its turns cached. If a node goes offline or
@@ -228,7 +228,7 @@ apps don't see file paths or flags. Argos's own pages still show them.
 
 ## Switch a node off
 
-**Cluster -> Switch off** stops using a node without stopping
+**Nodes -> Switch off** stops using a node without stopping
 it. Models running there unload, and their next request runs on this
 machine (or another node in their list). The node keeps sending heartbeats
 and stays listed as "switched off". The switch is saved in `prefsFile`;
@@ -242,7 +242,7 @@ with `{"enabled": false}`.
   means Argos has none set. Argos's port must be reachable from that PC.
 - **It shows up but nothing runs there:** the model's list does not name
   it (the default is `local` only), or the node has no file with that
-  name. Cluster shows "File on" for each model.
+  name. Nodes shows "File on" for each model.
 - **A model on the node fails to start:** Argos's log shows the node's
   answer, e.g. "model file x.gguf is not in /models on node pc2", or the
   node's `llama-server` output. `ARGOS_NODE_ADVERTISE` must be an address

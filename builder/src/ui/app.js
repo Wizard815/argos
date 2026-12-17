@@ -410,7 +410,7 @@ const S = {
   lastBench: {},        // launch id -> last recorded run
 };
 const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
-  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Cluster", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
+  schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Nodes", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
 function once(key, fn) {
@@ -816,7 +816,7 @@ function renderDirty() { $("#bDirty").hidden = !isDirty(); $("#bDelete").disable
 
 // ── Runs on: which PC runs this preset ───────────────────────
 // With a GPU node (argos-node) connected, a preset can run on this machine or on a node that has the model's file.
-// The pick is the engine's own (Cluster shows the same one), keyed by the preset's Argos model id.
+// The pick is the engine's own (Nodes shows the same one), keyed by the preset's Argos model id.
 const RUN = { for: undefined, data: null, busy: false };
 async function renderRunsOn(force = false) {
   const field = $("#bRunsField"), sel = $("#bRuns");
@@ -847,7 +847,7 @@ async function renderRunsOn(force = false) {
   const remote = !!(m && m.remote);
   const def = (RUN.data && RUN.data.default_pick) || [];
   const opts = [{ v: "", l: remote ? "Automatic: a PC that has the file"
-    : def.length ? `Cluster default (${def.map(machineName).join(" → ")})` : `Follow config (${((row && row.configured) || ["local"]).map(machineName).join(" → ")})` }];
+    : def.length ? `Nodes default (${def.map(machineName).join(" → ")})` : `Follow config (${((row && row.configured) || ["local"]).map(machineName).join(" → ")})` }];
   if (withFile.length) opts.push({ v: "auto", l: "Any PC: Argos picks the best one" });
   if (!remote) opts.push({ v: "local", l: "This machine only" });
   for (const n of withFile) {
@@ -7486,7 +7486,7 @@ function ndDetails(n) {
 /** What a profile with no pick of its own follows: the default set on this page, else the config. */
 const ndDefault = (m) => {
   const def = (ND.data && ND.data.default_pick) || [];
-  return def.length ? `Cluster default (${def.map(machineName).join(" → ")})` : `Follow config (${(m.configured || ["local"]).map(machineName).join(" → ")})`;
+  return def.length ? `Nodes default (${def.map(machineName).join(" → ")})` : `Follow config (${(m.configured || ["local"]).map(machineName).join(" → ")})`;
 };
 
 function ndChoices(m, names) {
@@ -7619,7 +7619,7 @@ function clusterModeCard() {
     btn("Add a PC", addPeerBox, "sm primary", "plus")) : null;
   return h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "How the other PCs are used")),
-    h("div", { class: "seg cluster-mode", role: "group", "aria-label": "Cluster mode" },
+    h("div", { class: "seg cluster-mode", role: "group", "aria-label": "Nodes mode" },
       opt("pool", "One pool: Argos picks the PC", "Other PCs run argos-node. Profiles go to a PC with the file and room; apps see one name."),
       opt("peers", "Peers: pick the PC by name", "Other PCs run their own Argos. Their models show here as pc2/model; apps pick the PC.")),
     peers);
@@ -8551,7 +8551,7 @@ async function renameThisPc() {
 }
 /** A peer's cards, as its own Argos last reported them: it schedules them itself, so there is no plan to show. */
 function peerBars(pc) {
-  if (!pc.gpus.length) return h("p", { class: "hint", style: "margin:4px 0 0" }, "No readings from its Argos in the last 30 s. Is it on, and is its key right on the Cluster page?");
+  if (!pc.gpus.length) return h("p", { class: "hint", style: "margin:4px 0 0" }, "No readings from its Argos in the last 30 s. Is it on, and is its key right on the Nodes page?");
   return h("div", { class: "gpu-cards" }, pc.gpus.map((g) => h("div", { class: "gpu-card", style: `--c:${pc.color}` },
     h("div", { class: "head" }, h("b", {}, `GPU ${g.id}`), h("span", { class: "muted" }, shortGpu(g.name)), h("span", { class: "spacer" }),
       g.util != null ? h("span", { class: "pill" }, `${num(g.util, 0)}% busy`) : null),
@@ -9002,7 +9002,7 @@ function machinesBlock(ix, P, L, cards, usage) {
       pcHead(pc, ix, P, L),
       pc.kind === "peer" ? peerBars(pc)
         : mine.length ? cardBars(mine, usage, L.real_gib, ix)
-        : h("p", { class: "hint", style: "margin:4px 0 8px" }, pc.kind === "node" ? (pc.online ? "Its cards are not in the pool: switched off on the Cluster page, or it has none." : "Offline: no heartbeat in the last 20 s. Models placed there move when they are next asked for.") : "No GPU in the pool on this PC."),
+        : h("p", { class: "hint", style: "margin:4px 0 8px" }, pc.kind === "node" ? (pc.online ? "Its cards are not in the pool: switched off on the Nodes page, or it has none." : "Offline: no heartbeat in the last 20 s. Models placed there move when they are next asked for.") : "No GPU in the pool on this PC."),
       pc.kind === "this" ? cpu() : null);
   });
 }

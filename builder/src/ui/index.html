@@ -36,7 +36,7 @@
     <div id="navAddons" class="nav-addons" hidden></div>
     <div class="nav-sep"></div>
     <button class="nav-item" data-view="servers"><i data-icon="server"></i>Engines<span class="meta" id="navServers"></span></button>
-    <button class="nav-item" data-view="cluster"><i data-icon="layers"></i>Cluster<span class="meta" id="navNodes"></span></button>
+    <button class="nav-item" data-view="cluster"><i data-icon="layers"></i>Nodes<span class="meta" id="navNodes"></span></button>
     <button class="nav-item" data-view="callers"><i data-icon="users"></i>Callers<span class="meta" id="navCallers"></span></button>
     <button class="nav-item" data-view="env"><i data-icon="braces"></i>Flags</button>
     <button class="nav-item" data-view="integrations"><i data-icon="plug"></i>Odysseus<span class="meta" id="navIntegrations"></span></button>
@@ -702,7 +702,7 @@
     <!-- CLUSTER -->
     <section class="view" id="view-cluster">
       <div class="view-head">
-        <div><h1>Cluster</h1><p class="sub">The other PCs this Argos uses. Apps still talk only to this Argos: it either picks the PC for each profile (one pool) or lists each PC's models by its name (peers).</p></div>
+        <div><h1>Nodes</h1><p class="sub">The other PCs this Argos uses. Apps still talk only to this Argos: it either picks the PC for each profile (one pool) or lists each PC's models by its name (peers).</p></div>
       </div>
       <div id="ndList"></div>
     </section>
@@ -710,7 +710,7 @@
     <!-- CALLERS -->
     <section class="view" id="view-callers">
       <div class="view-head">
-        <div><h1>Callers</h1><p class="sub">Every machine that asks Argos for a model: who (address, API key, app), which model and when, answered or refused. Switch off model serving, single endpoints or single machines here; GPU nodes are switched off under Cluster.</p></div>
+        <div><h1>Callers</h1><p class="sub">Every machine that asks Argos for a model: who (address, API key, app), which model and when, answered or refused. Switch off model serving, single endpoints or single machines here; GPU nodes are switched off under Nodes.</p></div>
         <span class="spacer"></span>
         <label class="field"><span>Machines seen in</span><select id="clDays" aria-label="Machines seen in the last"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="365">1 year</option></select></label>
         <button class="btn" id="clRefresh"><i data-icon="refresh"></i>Refresh</button>

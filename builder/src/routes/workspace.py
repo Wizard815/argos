@@ -263,7 +263,7 @@ def profiles_machines(profile_id):
 def profiles_set_machines(profile_id):
     """Pick where this profile runs: ``{"machines": ["pc2", "local"]}`` in order, ``[]`` to follow the config.
 
-    The pick is the engine's (Cluster shows the same one). A profile the engine does not list yet (just
+    The pick is the engine's (Nodes shows the same one). A profile the engine does not list yet (just
     saved) is handed to it first."""
     c, d = ctx(), body()
     if not c.store.get_profile(profile_id):
