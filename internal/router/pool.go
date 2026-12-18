@@ -200,6 +200,10 @@ type poolSwapper struct {
 	busyHist  map[string][]float64 // the last readings taken while Argos was not working on the card
 	busyAt    map[string]time.Time // when the last of those was taken
 
+	// hold-back (holdback.go): a hot or overloaded PC is skipped for "auto" models
+	holdBack                   bool
+	holdTemp, holdCPU, holdRAM float64
+
 	busy     map[string]int
 	lastUsed map[string]time.Time
 	// protectWaits: a model used within protect is not unloaded for another
@@ -283,6 +287,8 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 	if p.busyMin <= 0 {
 		p.busyMin = config.BusyGuardDefaultMinBusyPercent
 	}
+	p.holdBack = pc.HoldBack.On()
+	p.holdTemp, p.holdCPU, p.holdRAM = pc.HoldBack.Limits()
 	p.protectWaits = pc.ProtectWaits == nil || *pc.ProtectWaits
 	p.protectWait = config.PoolDefaultProtectWait
 	if pc.ProtectWaitSeconds != nil {
@@ -822,6 +828,11 @@ func (p *poolSwapper) isAuto(target string) bool {
 // its file is only on nodes) and each online node with the file. fits scores
 // them rather than taking the first.
 func (p *poolSwapper) autoMachines(target string) []string {
+	// a model spread or split over this machine's cards, or pinned to some of
+	// them, is a model for this machine's cards (a tensor split over the MI50s)
+	if !p.nodeOnly[target] && (p.spread[target] || p.even[target] || len(p.pins[target]) > 0) {
+		return []string{nodes.Local}
+	}
 	var out []string
 	if !p.nodeOnly[target] {
 		out = append(out, nodes.Local)

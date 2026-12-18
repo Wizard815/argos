@@ -241,6 +241,7 @@ func (p *poolSwapper) simCopy(o SimOverrides, running []string) *simSwapper {
 		machines: maps.Clone(p.machines), defMachines: slices.Clone(p.defMachines), // the Nodes page changes these
 		cpuFallback: p.cpuFallback, cpuOnly: p.cpuOnly, reserveShare: p.reserveShare,
 		protectWaits: p.protectWaits, protectWait: p.protectWait, maxWait: p.maxWait,
+		holdBack: p.holdBack, holdTemp: p.holdTemp, holdCPU: p.holdCPU, holdRAM: p.holdRAM,
 		// copied: the dry run changes them
 		persistent: maps.Clone(p.persistent),
 		sizes:      maps.Clone(p.sizes),

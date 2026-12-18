@@ -372,6 +372,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	if s.perf != nil {
 		router.SetCardUsedSource(s.liveCardUsed)
 		router.SetCardBusySource(s.liveCardBusy)
+		router.SetLocalHeatSource(s.liveLocalHeat)
 	}
 	// SysProvider is constructed here because this is where perf and hardware
 	// are in scope; wiring those in later is a change to internal/mcptools.

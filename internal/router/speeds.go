@@ -89,11 +89,12 @@ type autoOption struct {
 	busy    int      // requests those models are answering
 	hot     float64  // the most any of ids is busy with other work (%), when the busy guard marks it
 	prio    int      // the rank set on the Cluster page: higher goes first
+	held    string   // why the PC is held back (hot, CPU or RAM near full); "" when it is not
 }
 
 // option sizes up machine m for fits: its free room and how busy it is.
 func (p *poolSwapper) option(m string, ids, others []string, cards []poolCard, free func(poolCard) float64, hot map[string]bool) autoOption {
-	o := autoOption{machine: m, ids: ids}
+	o := autoOption{machine: m, ids: ids, held: p.heldBack(m, ids)}
 	for _, c := range cards {
 		if hot[c.id] && slices.Contains(ids, c.id) {
 			o.hot = max(o.hot, p.otherBusy(c))
@@ -129,7 +130,8 @@ func (p *poolSwapper) machineOf(id string) string {
 // winning outright and the quieter one gets the model instead.
 const speedTie = 0.10
 
-// bestOption picks where an "auto" model goes. Only the machines of the
+// bestOption picks where an "auto" model goes. PCs held back for heat or
+// load drop out first while another PC has room. Then only the machines of the
 // highest priority that it fits on count (all are 0, neutral, by default).
 // Among those, each machine's speed is the
 // model's measured writing speed there (a machine it never ran on counts as
@@ -140,6 +142,10 @@ const speedTie = 0.10
 // speeds known it comes down to load and room, and the list order (this
 // machine first) breaks a full tie.
 func bestOption(target string, opts []autoOption) autoOption {
+	// a PC held back (hot, or its CPU or RAM near full) only counts when every PC is
+	if cool := slices.DeleteFunc(slices.Clone(opts), func(o autoOption) bool { return o.held != "" }); len(cool) > 0 {
+		opts = cool
+	}
 	top := opts[0].prio
 	for _, o := range opts {
 		top = max(top, o.prio)

@@ -428,3 +428,41 @@ func (s *Server) liveCardBusy() map[string]float64 {
 	}
 	return out
 }
+
+// liveLocalHeat is this machine's card temperatures and CPU and RAM use from
+// the perf monitor, for the pool's hold-back. Readings older than 30 s are
+// left out (unknown, so nothing is held back for them).
+func (s *Server) liveLocalHeat() router.LocalHeat {
+	sys, gpus := s.perf.Current()
+	h := router.LocalHeat{TempC: map[string]float64{}}
+	newest := map[int]perf.GpuStat{}
+	for _, g := range gpus {
+		if cur, ok := newest[g.ID]; !ok || g.Timestamp.After(cur.Timestamp) {
+			newest[g.ID] = g
+		}
+	}
+	for id, g := range newest {
+		if time.Since(g.Timestamp) <= 30*time.Second && g.TempC > 0 {
+			h.TempC[strconv.Itoa(id)] = float64(g.TempC)
+		}
+	}
+	var last *perf.SysStat
+	for i := range sys {
+		if last == nil || sys[i].Timestamp.After(last.Timestamp) {
+			last = &sys[i]
+		}
+	}
+	if last != nil && time.Since(last.Timestamp) <= 30*time.Second {
+		if n := len(last.CpuUtilPerCore); n > 0 {
+			var sum float64
+			for _, v := range last.CpuUtilPerCore {
+				sum += v
+			}
+			h.CPUPct = sum / float64(n)
+		}
+		if last.MemTotalMB > 0 {
+			h.RAMPct = float64(last.MemUsedMB) / float64(last.MemTotalMB) * 100
+		}
+	}
+	return h
+}

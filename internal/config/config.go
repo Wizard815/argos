@@ -408,6 +408,8 @@ type PoolConfig struct {
 	// rocm-smi, nvidia-smi or sysfs. VRAM alone misses a card with little
 	// memory in use and 100% compute busy.
 	BusyGuard BusyGuardConfig `yaml:"busyGuard"`
+	// HoldBack skips a hot or overloaded PC for "auto" models (see HoldBackConfig).
+	HoldBack HoldBackConfig `yaml:"holdBack"`
 
 	// DipGuard holds a new chat for a model that already answers other chats
 	// at once (--parallel 2 or more) when each chat's answer speed has dropped,
@@ -465,6 +467,39 @@ type ShareGuardConfig struct {
 	MaxSlowdownPercent int `yaml:"maxSlowdownPercent"`
 	// MaxWaitSeconds is how long a request waits at most. Default 120.
 	MaxWaitSeconds int `yaml:"maxWaitSeconds"`
+}
+
+// HoldBackConfig lets "auto" placement skip a PC that is running hot or
+// flat out, so the next PC in priority gets the model instead. A held-back
+// PC is still used when no other PC has room.
+type HoldBackConfig struct {
+	// Enabled: nil means on.
+	Enabled *bool `yaml:"enabled"`
+	// TempC: a card at or above this (edge temperature) holds its PC back.
+	// Default 80.
+	TempC float64 `yaml:"tempC"`
+	// CPUPercent and RAMPercent: a PC whose CPU or RAM use is at or above
+	// these is held back. Defaults 90 and 92.
+	CPUPercent float64 `yaml:"cpuPercent"`
+	RAMPercent float64 `yaml:"ramPercent"`
+}
+
+// On reports whether hold-back is on (the default).
+func (h HoldBackConfig) On() bool { return h.Enabled == nil || *h.Enabled }
+
+// Limits are the thresholds with defaults filled in.
+func (h HoldBackConfig) Limits() (tempC, cpuPct, ramPct float64) {
+	tempC, cpuPct, ramPct = h.TempC, h.CPUPercent, h.RAMPercent
+	if tempC <= 0 {
+		tempC = 80
+	}
+	if cpuPct <= 0 {
+		cpuPct = 90
+	}
+	if ramPct <= 0 {
+		ramPct = 92
+	}
+	return
 }
 
 // BusyGuardConfig is the pool's busy guard.
