@@ -8470,7 +8470,9 @@ function pcIndex(L, P) {
   const containerId = (h) => /^[0-9a-f]{12}$/.test(h || "");
   const samePc = (h) => thisName && h && h.toLowerCase() === thisName.toLowerCase();
   for (const n of nodes) {
-    const key = (local(n.host) && n.host) || samePc(n.host) ? "" : n.host && !containerId(n.host) ? `host:${n.host.toLowerCase()}` : `node:${n.name}`;
+    const named = n.pc || "";
+    const key = named ? (samePc(named) ? "" : `host:${named.toLowerCase()}`)
+      : (local(n.host) && n.host) ? "" : n.host && !containerId(n.host) ? `host:${n.host.toLowerCase()}` : `node:${n.name}`;
     let pc = byKey.get(key);
     if (!pc) { pc = { key, kind: "node", nodes: [], gpus: [], online: false }; byKey.set(key, pc); list.push(pc); }
     pc.nodes.push(n); pc.online = pc.online || n.online;
@@ -8481,7 +8483,7 @@ function pcIndex(L, P) {
   for (const pc of list) if (pc.kind === "node") {
     // the PC's own name when its nodes send one; else "codebox" for "codebox" + "codebox-t400" (the name the others start with)
     const ns = pc.nodes.map((n) => n.name).sort((a, b) => a.length - b.length || a.localeCompare(b));
-    const host = pc.key.startsWith("host:") ? pc.nodes[0].host : "";
+    const host = pc.key.startsWith("host:") ? (pc.nodes[0].pc || pc.nodes[0].host) : "";
     pc.short = host || (ns.every((x) => x.startsWith(ns[0])) ? ns[0] : ns.join(" + "));
     pc.label = pc.short + (pc.online ? "" : " (offline)");
   }

@@ -3,6 +3,8 @@ every peer (another PC's own Argos, peers mode). The page labels each card, mode
 this, and groups them in its "By PC" view."""
 from __future__ import annotations
 
+import re
+
 import urllib.parse
 
 from .integrations import engine_api
@@ -39,7 +41,10 @@ def machines(c, url: str, names: dict) -> dict:
             for n in engine_api.nodes(url, timeout=1.5).get("nodes") or []:
                 if not isinstance(n, dict) or not n.get("name"):
                     continue
-                nodes.append({"name": str(n["name"]), "host": _host(n.get("url") or ""), "online": bool(n.get("online")),
+                # the PC the node names (ARGOS_NODE_PC, sent as its host); a container id names none
+                pc = str(n.get("host") or "")
+                pc = "" if re.fullmatch(r"[0-9a-f]{12}", pc) else pc
+                nodes.append({"name": str(n["name"]), "host": _host(n.get("url") or ""), "pc": pc, "online": bool(n.get("online")),
                               "disabled": bool(n.get("disabled")), "backend": n.get("backend") or "",
                               "system": _system(n.get("system")),
                               "gpus": [{"id": str(g.get("id")), "name": g.get("name") or ""}
