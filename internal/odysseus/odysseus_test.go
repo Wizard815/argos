@@ -518,3 +518,25 @@ func TestBuild_LeavesBarePresetsAndTasksOut(t *testing.T) {
 		t.Errorf("keepBare: want 3 variants, got %d", len(res.Models))
 	}
 }
+
+func TestRehome_FixedHostPresetRunsLikeAnArgosModel(t *testing.T) {
+	p := Parsed{
+		Argv: []string{"/app/bin/remote-llama", "rocm_srv11", "--model", "/app/models/a.gguf", "-ngl", "99",
+			"--device-draft", "ROCm1", "--split-mode", "layer"},
+		Env: []string{"HIP_VISIBLE_DEVICES=0,1", "LLAMA_ENABLE_MTP_OPT=1", "ROCM_SRV11_SSH_HOST=192.168.20.7",
+			"ROCM_SRV11_SSH_PORT=2222", "REMOTE_SSH_KEY=/data/ssh/k"},
+	}
+	got := Rehome(p, []string{"/app/bin/remote-llama", "rocm"}, nil)
+	want := []string{"/app/bin/remote-llama", "rocm", "--model", "/app/models/a.gguf", "-ngl", "99", "--split-mode", "layer"}
+	if strings.Join(got.Argv, " ") != strings.Join(want, " ") {
+		t.Errorf("argv = %v", got.Argv)
+	}
+	if strings.Join(got.Env, " ") != "LLAMA_ENABLE_MTP_OPT=1" {
+		t.Errorf("env = %v", got.Env)
+	}
+	// a remote-llama target with no fixed host (the base model's own sidecar) is left alone
+	q := Parsed{Argv: []string{"/app/bin/remote-llama", "rocm", "-m", "x.gguf"}, Env: []string{"HIP_VISIBLE_DEVICES=1"}}
+	if r := Rehome(q, []string{"llama-server"}, nil); strings.Join(r.Argv, " ") != strings.Join(q.Argv, " ") || len(r.Env) != 1 {
+		t.Errorf("changed a preset with no fixed host: %v %v", r.Argv, r.Env)
+	}
+}

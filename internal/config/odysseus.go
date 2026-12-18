@@ -62,6 +62,11 @@ type OdysseusConfig struct {
 	// profiles) become variants, bare Odysseus models stay out of Argos.
 	KeepBare bool `yaml:"keepBare"`
 
+	// KeepRemote keeps presets that start their model on one fixed remote host
+	// over SSH (the setup before GPU nodes) as they are. Default false: they
+	// run like Argos's own models, and the pool picks the PC and cards.
+	KeepRemote bool `yaml:"keepRemote"`
+
 	// Statuses filters which Odysseus tasks are considered. Empty means both
 	// "running" and "stopped", i.e. every command Odysseus has on record.
 	Statuses []string `yaml:"statuses"`

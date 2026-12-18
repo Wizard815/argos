@@ -79,6 +79,11 @@ type Options struct {
 	// Statuses filters tasks by task.status. Empty means running + stopped.
 	Statuses []string
 
+	// KeepRemote keeps a preset that starts its model on one fixed remote
+	// host ("remote-llama <target>" with <TARGET>_SSH_HOST set) as it is.
+	// Off: the preset runs like Argos's own models (see Rehome).
+	KeepRemote bool
+
 	// KeepBare also imports bare presets (labelled only with the model's
 	// name) and running tasks. Off: only presets someone named come in.
 	KeepBare bool
@@ -599,6 +604,9 @@ func Build(state State, opts Options) (*Result, error) {
 	variantIDFor := func(modelID, suffix string) string { return modelID + "--" + suffix }
 
 	register := func(p Parsed, suffix, warnSource string) (string, bool) {
+		if !opts.KeepRemote {
+			p = Rehome(p, opts.Programs[p.ModelID], opts.DefaultProgram)
+		}
 		if len(p.Argv) > 0 && p.Argv[0] == "llama-server" {
 			prog := opts.Programs[p.ModelID]
 			if len(prog) == 0 {
@@ -862,4 +870,58 @@ func Render(res *Result) ([]byte, error) {
 	}
 	b.Write(enc)
 	return []byte(b.String()), nil
+}
+
+// Rehome turns a preset tied to one remote host into one the pool places
+// itself. Odysseus presets saved before the GPU nodes started their model on
+// a fixed machine over SSH ("remote-llama rocm_srv11" with
+// ROCM_SRV11_SSH_HOST=...) and pinned its cards (HIP_VISIBLE_DEVICES=0,1,
+// --device-draft ROCm1). The pool cannot see that machine's cards, so it
+// booked this machine's instead. Rehome swaps the program for the base
+// model's own (prog, else fallback), drops the host's SSH settings and the
+// card pins, and keeps every other flag: the pool then picks the PC (a node
+// that has the file, else this machine) and the cards, as for any model.
+// A command that is not tied to a fixed host is returned unchanged.
+func Rehome(p Parsed, prog, fallback []string) Parsed {
+	if len(p.Argv) < 2 || filepath.Base(p.Argv[0]) != "remote-llama" {
+		return p
+	}
+	target := strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(p.Argv[1]))
+	fixed := false
+	for _, e := range p.Env {
+		if strings.HasPrefix(e, target+"_SSH_HOST=") {
+			fixed = true
+		}
+	}
+	if !fixed {
+		return p
+	}
+	if len(prog) == 0 {
+		prog = fallback
+	}
+	if len(prog) == 0 {
+		p.Warnings = append(p.Warnings, "starts on a fixed remote host and no base model shows how this install starts llama.cpp: kept as it is")
+		return p
+	}
+	argv := slices.Clone(prog)
+	for i := 2; i < len(p.Argv); i++ {
+		a := p.Argv[i]
+		if (a == "--device-draft" || a == "-devd" || a == "--device" || a == "-dev") && i+1 < len(p.Argv) {
+			i++ // the cards are the pool's choice now
+			continue
+		}
+		argv = append(argv, a)
+	}
+	var env []string
+	for _, e := range p.Env {
+		k, _, _ := strings.Cut(e, "=")
+		switch {
+		case strings.HasPrefix(k, target+"_"), k == "REMOTE_SSH_KEY",
+			k == "HIP_VISIBLE_DEVICES", k == "CUDA_VISIBLE_DEVICES", k == "ROCR_VISIBLE_DEVICES":
+			continue
+		}
+		env = append(env, e)
+	}
+	p.Argv, p.Env = argv, env
+	return p
 }
