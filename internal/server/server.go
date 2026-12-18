@@ -551,6 +551,7 @@ func (s *Server) routes() {
 
 	// API group (API-key protected) consumed by the UI.
 	mux.Handle("GET /api/pool", apiChain.ThenFunc(s.handleAPIPool))
+	mux.Handle("POST /api/pool/simulate", apiChain.ThenFunc(s.handleAPIPoolSimulate))
 	// nodes: the heartbeat carries the node token, not an API key
 	mux.HandleFunc("POST /api/nodes/heartbeat", s.handleNodeHeartbeat)
 	mux.Handle("GET /api/nodes", apiChain.ThenFunc(s.handleAPINodes))

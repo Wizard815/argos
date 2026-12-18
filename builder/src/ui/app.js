@@ -9275,7 +9275,7 @@ function renderSim() {
       h("div", { class: "card-head" }, h("h2", {}, "Try the plan"), h("span", { class: "spacer" }),
         btn("Example", addExample, "sm ghost"), btn("Add step", () => { SC.steps.push({ op: "request", model: "" }); renderSim(); }, "sm", "plus"),
         btn("Run", runSim, "sm primary", "play")),
-      h("p", { class: "hint" }, "Runs the steps through the same rules the pool router uses, with the Plan tab as it is now (saved or not). Loading takes the measured load time, or one second per GiB."),
+      h("p", { class: "hint" }, "Runs the steps through the engine's pool router (every PC's GPUs, node picks, CPU models) without loading anything, with the Plan tab's reserve, protect time, kept-loaded models and sizes as they are now (saved or not). Loading takes the measured load time, or one second per GiB."),
       h("datalist", { id: "scModels" }, ids.map((m) => h("option", { value: m }))),
       steps),
     SC.sim ? renderSimResult() : null);
@@ -9298,15 +9298,16 @@ function renderSimResult() {
     { label: "#", num: true, cell: (r) => r.step },
     { label: "Step", cell: (r) => (r.op === "wait" ? r.note : `${r.op} ${mname(r.model)}`) },
     { label: "Result", cell: (r) => resultPill(r.result) },
-    { label: "GPU", cell: (r) => (r.cards && r.cards.length ? r.cards.join(", ") : DASH) },
+    { label: "GPU", cell: (r) => (r.on_cpu ? "CPU" : r.cards && r.cards.length ? r.cards.join(", ") : DASH) },
     { label: "What happened", cell: (r) => [r.op === "wait" ? "" : r.note, ...(r.drained || []).map((d) => ` · then ${d}`)].join("") },
   ], R, { key: null }, "", { onRow: (r) => { SC.simAt = R.indexOf(r); renderSim(); }, rowClass: (r) => (r === at ? "sel" : "") });
   const sized = Object.fromEntries(st.running.map((r) => [r.id, r]));
   const sizes = (id) => (SC.data.rows.find((r) => r.id === id) || {}).effective_gib || SC.sizes[id] || 0;
   const cards = SC.sim.placement ? st.cards : [{ id: "pool", cap_gib: st.budget_gib, used_gib: st.used_gib, models: st.running.map((r) => r.id) }];
-  const usage = (id, c) => (SC.sim.placement ? (sizes(id) || c.cap_gib) / Math.max((sized[id] && sized[id].cards.length) || 1, 1) : sizes(id));
+  const usage = (id, c) => (c.use ? c.use[id] || 0
+    : SC.sim.placement ? (sizes(id) || c.cap_gib) / Math.max((sized[id] && sized[id].cards.length) || 1, 1) : sizes(id));
   return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `After step ${at.step}`), h("span", { class: "spacer" }),
-      h("span", { class: "hint" }, `clock ${num(st.clock_s / 60, 1)} min · click a row to look at another step`)),
+      h("span", { class: "hint" }, `${SC.sim.source === "engine" ? "the engine's own placement" : "estimate (the engine could not be asked)"} · clock ${num(st.clock_s / 60, 1)} min · click a row to look at another step`)),
     cardBars(cards, usage),
     st.queue.length ? h("p", { class: "hint" }, `Waiting: ${st.queue.join(", ")}`) : null,
     h("div", { class: "table-wrap" }, table));

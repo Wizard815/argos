@@ -170,6 +170,26 @@ def schedule_simulate():
         overrides = {str(k): float(v) for k, v in (d.get("sizes") or {}).items()}
     except (PlanError, TypeError, ValueError) as exc:
         return err(str(exc))
+    url = c.settings.get("integrations").get("engine_url") or ""
+    saved = c.plans.get()
+    # draft card sizes or placement mode are the builder's own question: the engine plans with its real cards
+    own_cards = plan["cards"] != saved["cards"] or plan["placement"] != saved["placement"]
+    if url and not own_cards:
+        # the engine's own router: node picks, node cards, CPU models and eviction exactly as a real swap
+        engine_overrides = {"reserve_gib": plan["reserve_gib"], "protect_seconds": plan["protect_seconds"],
+                            "persistent": list(plan["persistent"]),
+                            "sizes": {**{k: float(v) for k, v in plan["sizes"].items()}, **overrides}}
+        try:
+            results = engine_api.simulate(url, [{"op": s.get("op"), "model": (s.get("model") or "").strip(),
+                                                 "minutes": float(s.get("minutes") or 0)} for s in steps],
+                                          engine_overrides)
+            first = results[0]["state"] if results else {}
+            return ok(results=results, source="engine",
+                      cards=[{"id": x["id"], "node": x.get("node") or "", "cap_gib": x["cap_gib"]}
+                             for x in first.get("cards") or []],
+                      budget_gib=first.get("budget_gib", 0), placement=bool(first.get("cards")), unknown=[])
+        except Exception:  # noqa: BLE001 - an older engine or another router: the builder's own copy below
+            pass
     data = compute(plan)
     sizes = {r["id"]: r["effective_gib"] for r in data["rows"]}
     sizes.update(plan["sizes"])  # models Argos has that this app has no file or profile for
@@ -181,7 +201,7 @@ def schedule_simulate():
         return err("no cards: set the card sizes in the plan, or let the GPU telemetry see them first")
     eng = Engine(plan, sizes, detected_gib=cards)
     measured = {k: v["load_seconds"] for k, v in plan["measured"].items() if v.get("load_seconds")}
-    return ok(results=simulate(eng, steps, measured), cards=[{"id": i, "cap_gib": round(cap, 2)}
+    return ok(results=simulate(eng, steps, measured), source="builder", cards=[{"id": i, "cap_gib": round(cap, 2)}
                                                               for i, cap in eng.cards],
               budget_gib=round(eng.budget, 2), placement=bool(eng.cards),
               unknown=[m for m in sizes if not sizes[m]][:50])

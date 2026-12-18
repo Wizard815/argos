@@ -346,3 +346,12 @@ def guard_lift(base_url: str, src: str, model: str, timeout: float = 5.0, client
     req = urllib.request.Request(base_url.rstrip("/") + f"/api/guard?{q}", method="DELETE")
     with urllib.request.urlopen(req, timeout=timeout):  # noqa: S310
         pass
+
+
+def simulate(base_url: str, steps: list[dict], overrides: dict, timeout: float = 15.0) -> list[dict]:
+    """Dry-run steps through the engine's own pool router (POST /api/pool/simulate); nothing loads."""
+    req = urllib.request.Request(base_url.rstrip("/") + "/api/pool/simulate",
+                                 data=json.dumps({"steps": steps, "overrides": overrides}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return json.loads(resp.read().decode() or "{}").get("results") or []

@@ -93,3 +93,32 @@ func (s *Server) SetUpdatePending(ids []string, since time.Time) {
 		s.updatePending[id] = since
 	}
 }
+
+// handleAPIPoolSimulate runs request/finish/wait/unload steps through a copy of
+// the pool router (the same placement and eviction as a real swap) and returns
+// what each step did. Nothing is loaded. Body: {"steps": [...], "overrides": {...}}.
+func (s *Server) handleAPIPoolSimulate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	pool, ok := s.local.(router.Simulator)
+	if !ok {
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(map[string]string{"error": "the pool router is not in use"})
+		return
+	}
+	var body struct {
+		Steps     []router.SimStep    `json:"steps"`
+		Overrides router.SimOverrides `json:"overrides"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "bad body: " + err.Error()})
+		return
+	}
+	res, err := pool.Simulate(body.Steps, body.Overrides)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"results": res})
+}

@@ -182,6 +182,39 @@ def test_simulate_input_errors(client):
     assert r.status_code == 400 and "no cards" in r.get_json()["error"]
 
 
+def test_simulate_asks_the_engine_first(client, monkeypatch):
+    from src.integrations import engine_api
+    seen = {}
+
+    def fake(url, steps, overrides, timeout=15.0):
+        seen.update(url=url, steps=steps, overrides=overrides)
+        card = {"id": "pc2:0", "node": "pc2", "cap_gib": 15.0, "used_gib": 6.0, "free_gib": 9.0,
+                "models": ["s"], "use": {"s": 6.0}}
+        return [{"step": 1, "op": "request", "model": "s", "result": "loaded", "cards": ["pc2:0"], "note": "",
+                 "state": {"clock_s": 6, "cards": [card], "queue": [], "running": [], "used_gib": 6, "budget_gib": 15}}]
+
+    monkeypatch.setattr(engine_api, "simulate", fake)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine"})
+    client.put("/api/schedule", json={"cards": [31, 31], "reserve_gib": 2, "sizes": {"s": 6}})
+    j = client.post("/api/schedule/simulate", json={"steps": [{"op": "request", "model": "s"}],
+                                                     "plan": {"persistent": ["s"]}, "sizes": {"s": 5}}).get_json()
+    assert j["ok"] and j["source"] == "engine" and j["results"][0]["cards"] == ["pc2:0"]
+    assert j["cards"] == [{"id": "pc2:0", "node": "pc2", "cap_gib": 15.0}]
+    assert seen["overrides"]["persistent"] == ["s"] and seen["overrides"]["sizes"]["s"] == 5.0
+    assert seen["overrides"]["reserve_gib"] == 2.0
+
+    # draft card sizes: the engine cannot answer that, so the builder's own copy runs
+    j = client.post("/api/schedule/simulate", json={"steps": [{"op": "request", "model": "s"}],
+                                                     "plan": {"cards": [8]}}).get_json()
+    assert j["source"] == "builder"
+
+    def down(*a, **k):
+        raise OSError("refused")
+    monkeypatch.setattr(engine_api, "simulate", down)
+    j = client.post("/api/schedule/simulate", json={"steps": [{"op": "request", "model": "s"}]}).get_json()
+    assert j["ok"] and j["source"] == "builder"
+
+
 # ----- measuring --------------------------------------------------------------------
 def wait_job(client, job_id, timeout=30):
     deadline = time.time() + timeout
