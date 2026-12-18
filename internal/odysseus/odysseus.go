@@ -878,8 +878,9 @@ func Render(res *Result) ([]byte, error) {
 // ROCM_SRV11_SSH_HOST=...) and pinned its cards (HIP_VISIBLE_DEVICES=0,1,
 // --device-draft ROCm1). The pool cannot see that machine's cards, so it
 // booked this machine's instead. Rehome swaps the program for the base
-// model's own (prog, else fallback), drops the host's SSH settings and the
-// card pins, and keeps every other flag: the pool then picks the PC (a node
+// model's own (prog, else fallback), drops the host's SSH settings and a
+// one-card pin (a pin to two or more cards stays: a multi-GPU model), and
+// keeps every other flag: the pool then picks the PC (a node
 // that has the file, else this machine) and the cards, as for any model.
 // A command that is not tied to a fixed host is returned unchanged.
 func Rehome(p Parsed, prog, fallback []string) Parsed {
@@ -903,10 +904,20 @@ func Rehome(p Parsed, prog, fallback []string) Parsed {
 		p.Warnings = append(p.Warnings, "starts on a fixed remote host and no base model shows how this install starts llama.cpp: kept as it is")
 		return p
 	}
+	// a pin to two or more cards is a model built for a multi-GPU box (a
+	// tensor or layer split over the MI50s): that stays, with its device flags,
+	// so it lands on this machine's cards. A one-card pin is the pool's choice.
+	multi := false
+	for _, e := range p.Env {
+		k, v, _ := strings.Cut(e, "=")
+		if (k == "HIP_VISIBLE_DEVICES" || k == "CUDA_VISIBLE_DEVICES" || k == "ROCR_VISIBLE_DEVICES") && strings.Contains(v, ",") {
+			multi = true
+		}
+	}
 	argv := slices.Clone(prog)
 	for i := 2; i < len(p.Argv); i++ {
 		a := p.Argv[i]
-		if (a == "--device-draft" || a == "-devd" || a == "--device" || a == "-dev") && i+1 < len(p.Argv) {
+		if !multi && (a == "--device-draft" || a == "-devd" || a == "--device" || a == "-dev") && i+1 < len(p.Argv) {
 			i++ // the cards are the pool's choice now
 			continue
 		}
@@ -916,8 +927,9 @@ func Rehome(p Parsed, prog, fallback []string) Parsed {
 	for _, e := range p.Env {
 		k, _, _ := strings.Cut(e, "=")
 		switch {
-		case strings.HasPrefix(k, target+"_"), k == "REMOTE_SSH_KEY",
-			k == "HIP_VISIBLE_DEVICES", k == "CUDA_VISIBLE_DEVICES", k == "ROCR_VISIBLE_DEVICES":
+		case strings.HasPrefix(k, target+"_"), k == "REMOTE_SSH_KEY":
+			continue
+		case !multi && (k == "HIP_VISIBLE_DEVICES" || k == "CUDA_VISIBLE_DEVICES" || k == "ROCR_VISIBLE_DEVICES"):
 			continue
 		}
 		env = append(env, e)

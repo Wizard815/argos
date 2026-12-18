@@ -916,9 +916,13 @@ func (p *poolSwapper) sizeOn(target, m string) float64 {
 func (p *poolSwapper) tryAnywayCards(target string) []string {
 	ms := p.machinesFor(target)
 	if p.nodes != nil && len(ms) > 0 && !slices.Contains(ms, nodes.Local) {
+		auto := p.isAuto(target)
 		for _, m := range ms {
 			if p.sizeOn(target, m) == 0 {
 				continue
+			}
+			if auto && !p.canHold(target, m) {
+				continue // Argos chose the PCs: never one whose cards together are too small
 			}
 			var ids []string
 			for _, c := range p.allCards() {
@@ -1380,6 +1384,13 @@ func (p *poolSwapper) loadFailed(id, m string, err error) {
 	p.failedOn[id][m] = p.now()
 	all := p.machinesForAll(id)
 	left := p.skipFailed(id, all)
+	if p.isAuto(id) {
+		// Argos chose the PCs: try next only those whose cards can hold it at all
+		left = slices.DeleteFunc(left, func(x string) bool { return x != m && !p.canHold(id, x) })
+		if len(left) == 0 || (len(left) == 1 && left[0] == m) {
+			return
+		}
+	}
 	if len(all) > 1 && !slices.Contains(left, m) {
 		if p.retry == nil {
 			p.retry = map[string]bool{}
@@ -1404,4 +1415,30 @@ func machineLabel(m string) string {
 		return "this machine"
 	}
 	return m
+}
+
+// canHold reports whether machine m's cards together have room for target
+// with nothing else loaded: an "auto" model is never sent to a PC that is
+// too small for it, even to retry after a failed load. Called with p.mu held.
+func (p *poolSwapper) canHold(target, m string) bool {
+	need := p.sizes[target]
+	if m != nodes.Local {
+		need = p.sizeOn(target, m)
+	}
+	if need <= 0 {
+		return true // unknown size: not this check's call
+	}
+	total := 0.0
+	if m == nodes.Local {
+		for _, c := range p.allowedCards(target) {
+			total += c.cap
+		}
+	} else {
+		for _, c := range p.allCards() {
+			if c.node == m {
+				total += c.cap
+			}
+		}
+	}
+	return total+1e-9 >= need
 }

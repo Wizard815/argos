@@ -527,12 +527,19 @@ func TestRehome_FixedHostPresetRunsLikeAnArgosModel(t *testing.T) {
 			"ROCM_SRV11_SSH_PORT=2222", "REMOTE_SSH_KEY=/data/ssh/k"},
 	}
 	got := Rehome(p, []string{"/app/bin/remote-llama", "rocm"}, nil)
-	want := []string{"/app/bin/remote-llama", "rocm", "--model", "/app/models/a.gguf", "-ngl", "99", "--split-mode", "layer"}
+	want := []string{"/app/bin/remote-llama", "rocm", "--model", "/app/models/a.gguf", "-ngl", "99",
+		"--device-draft", "ROCm1", "--split-mode", "layer"}
 	if strings.Join(got.Argv, " ") != strings.Join(want, " ") {
 		t.Errorf("argv = %v", got.Argv)
 	}
-	if strings.Join(got.Env, " ") != "LLAMA_ENABLE_MTP_OPT=1" {
-		t.Errorf("env = %v", got.Env)
+	if strings.Join(got.Env, " ") != "HIP_VISIBLE_DEVICES=0,1 LLAMA_ENABLE_MTP_OPT=1" {
+		t.Errorf("a two-card pin stays: env = %v", got.Env)
+	}
+	// a one-card pin is the pool's to choose
+	p.Env[0] = "HIP_VISIBLE_DEVICES=0"
+	got = Rehome(p, []string{"/app/bin/remote-llama", "rocm"}, nil)
+	if strings.Contains(strings.Join(got.Argv, " "), "--device-draft") || strings.Join(got.Env, " ") != "LLAMA_ENABLE_MTP_OPT=1" {
+		t.Errorf("one-card pin kept: %v %v", got.Argv, got.Env)
 	}
 	// a remote-llama target with no fixed host (the base model's own sidecar) is left alone
 	q := Parsed{Argv: []string{"/app/bin/remote-llama", "rocm", "-m", "x.gguf"}, Env: []string{"HIP_VISIBLE_DEVICES=1"}}

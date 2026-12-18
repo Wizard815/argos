@@ -58,3 +58,12 @@ func TestAuto_SpreadModelStaysOnThisMachine(t *testing.T) {
 	p.spread["small"] = true
 	assert.Equal(t, []string{nodes.Local}, p.autoMachines("small"), "a model spread over the MI50s is this machine's")
 }
+
+func TestAuto_RetryNeverGoesToAPCTooSmall(t *testing.T) {
+	p := heatPool(t, 50, 10)
+	p.sizes["small"] = 20 // pc2's one 15 GiB card cannot hold it
+	p.loadFailed("small", nodes.Local, assert.AnError)
+	assert.False(t, p.RetryElsewhere("small"), "no other PC can hold it: no retry")
+	assert.False(t, p.canHold("small", "pc2"))
+	assert.True(t, p.canHold("small", nodes.Local))
+}
