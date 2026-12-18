@@ -188,7 +188,7 @@ func TestBuild_GroupsTasksIntoProfiles(t *testing.T) {
 		task("vllm", "stopped", 1500, "org/m", "python -m vllm.entrypoints.openai.api_server --model org/m"),
 	}}
 
-	res, err := Build(state, Options{ProfilePrefix: "ody", EnsureDio: true})
+	res, err := Build(state, Options{KeepBare: true, ProfilePrefix: "ody", EnsureDio: true})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestBuild_SecondCommandBecomesODy2(t *testing.T) {
 	res, err := Build(State{Tasks: []Task{
 		task("older", "stopped", 1000, "unsloth/Qwen3.8-27B-GGUF", older),
 		task("newer", "running", 2000, "unsloth/Qwen3.8-27B-GGUF", cmdTurbo4),
-	}}, Options{ProfilePrefix: "ody", EnsureDio: true})
+	}}, Options{KeepBare: true, ProfilePrefix: "ody", EnsureDio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestBuild_SecondCommandBecomesODy2(t *testing.T) {
 func TestBuild_SkipsDisallowedStatuses(t *testing.T) {
 	res, err := Build(State{Tasks: []Task{
 		task("a", "stopped", 1000, "unsloth/Qwen3.8-27B-GGUF", cmdTurbo4),
-	}}, Options{ProfilePrefix: "ody", Statuses: []string{"running"}})
+	}}, Options{KeepBare: true, ProfilePrefix: "ody", Statuses: []string{"running"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +263,7 @@ func TestGeneratedFragmentLoadsAsConfig(t *testing.T) {
 		task("a", "running", 2000, "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", cmdMTP),
 		task("b", "running", 2001, "unsloth/Qwen3VL-30B-A3B", cmdVision),
 	}}, Options{
+		KeepBare:      true,
 		ProfilePrefix: "ody",
 		EnsureDio:     true,
 		// only the 35B is chosen: the union profile must pin exactly that model
@@ -413,7 +414,7 @@ func TestBuild_InlineEnvPrefixBecomesEnv(t *testing.T) {
 
 	res, err := Build(State{Tasks: []Task{
 		task("t", "running", 2000, "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", cmd),
-	}}, Options{ProfilePrefix: "ody", EnsureDio: true})
+	}}, Options{KeepBare: true, ProfilePrefix: "ody", EnsureDio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,5 +468,53 @@ func TestParseCommand_DioKeepsAWrappersFirstWord(t *testing.T) {
 	}
 	if i := indexOf(p.Argv, "-lm"); i < 0 || p.Argv[i+1] != "dio" {
 		t.Errorf("-lm dio missing: %v", p.Argv)
+	}
+}
+
+func TestBarePreset(t *testing.T) {
+	for _, c := range []struct {
+		p    Preset
+		bare bool
+	}{
+		{Preset{Label: "Qwen3.5-2B-GGUF", Model: "unsloth/Qwen3.5-2B-GGUF"}, true},
+		{Preset{Label: "gemma4-hermes-tools", Model: "brokencircuitranch/gemma4-hermes-tools"}, true},
+		{Preset{Label: "", Model: "Ornith-1.5-9B-Q6_K"}, true},
+		{Preset{Label: "Ornith13GB.256K", Name: "Ornith-1.5-9B-Q6_K", Model: "Ornith-1.5-9B-Q6_K"}, false},
+		{Preset{Label: "QwenCoder-512-2chat", Model: "Qwen3-Coder-Next-Q5_K_S-00001-of-00003"}, false},
+	} {
+		if got := BarePreset(c.p); got != c.bare {
+			t.Errorf("BarePreset(%q, %q) = %v, want %v", c.p.Label, c.p.Model, got, c.bare)
+		}
+	}
+}
+
+func TestBuild_LeavesBarePresetsAndTasksOut(t *testing.T) {
+	cmd := "llama-server -m /app/models/q/Qwen3.5-2B-Q5_K_S.gguf --port 8080 -c 8192"
+	state := State{
+		Presets: []Preset{
+			{Label: "Qwen3.5-2B-GGUF", Model: "unsloth/Qwen3.5-2B-GGUF", Cmd: cmd + " -ngl 99"},
+			{Label: "qwen3.5-2B-8K-CPU", Model: "Qwen3.5-2B-Q5_K_S", Cmd: cmd + " -ngl 0"},
+		},
+		Tasks: []Task{{ID: "t1", Status: "running", Payload: Payload{Cmd: cmd + " -ngl 50"}}},
+	}
+	res, err := Build(state, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Models) != 1 {
+		t.Fatalf("want only the named preset, got %v", res.Models)
+	}
+	if _, ok := res.Models["qwen3.5-2b-q5_k_s--qwen3.5-2b-8k-cpu"]; !ok {
+		t.Errorf("named preset missing: %v", res.Models)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0] != "Qwen3.5-2B-GGUF" {
+		t.Errorf("skipped = %v", res.Skipped)
+	}
+	res, err = Build(state, Options{KeepBare: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Models) != 3 {
+		t.Errorf("keepBare: want 3 variants, got %d", len(res.Models))
 	}
 }

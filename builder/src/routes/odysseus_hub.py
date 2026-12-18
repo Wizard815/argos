@@ -42,9 +42,30 @@ def hidden_presets() -> list[dict]:
     return [h for h in ctx().store.get_settings().get(HIDDEN_KEY) or [] if isinstance(h, dict) and h.get("cmd")]
 
 
+def _label_key(text: str) -> str:
+    """The engine's SanitizeProfileLabel: lowercase, letters, digits, dot, dash and underscore."""
+    out, dash = [], False
+    for ch in (text or "").strip().lower():
+        if ch.isascii() and (ch.isalnum() or ch in "._"):
+            out.append(ch); dash = False
+        elif not dash:
+            out.append("-"); dash = True
+    return "".join(out).strip("-")
+
+
+def bare_preset(p: dict) -> bool:
+    """A preset that is only a model with Odysseus' default launch: labelled with the model's own name
+    (a plain Cookbook save of unsloth/Qwen3.5-2B-GGUF is labelled "Qwen3.5-2B-GGUF"). A preset someone
+    named is a special profile. Bare ones stay out of Argos (the engine skips them the same way)."""
+    label = _label_key(p.get("label") or p.get("name") or "")
+    model = (p.get("model") or p.get("modelId") or "").rsplit("/", 1)[-1]
+    return not label or label == _label_key(model)
+
+
 def _visible(presets: list) -> list:
     hidden = {_cmd_key(h["cmd"]) for h in hidden_presets()}
-    return [p for p in presets if not (isinstance(p, dict) and _cmd_key(p.get("cmd") or "") in hidden)]
+    return [p for p in presets if isinstance(p, dict) and not bare_preset(p)
+            and _cmd_key(p.get("cmd") or "") not in hidden]
 
 
 def delete_preset(name: str, cmd: str) -> dict:

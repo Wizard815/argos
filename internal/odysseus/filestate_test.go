@@ -30,7 +30,7 @@ func TestOdysseus_FetchStateFromFile(t *testing.T) {
 }`)
 
 	// no BaseURL, no token -- exactly the configuration a stateFile allows
-	opts := Options{StateFile: stateFile, EnsureDio: true}
+	opts := Options{KeepBare: true, StateFile: stateFile, EnsureDio: true}
 
 	st, err := FetchState(context.Background(), opts)
 	if err != nil {

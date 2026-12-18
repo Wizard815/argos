@@ -56,6 +56,12 @@ type OdysseusConfig struct {
 	// from hand-written ones. Defaults to "ody".
 	ProfilePrefix string `yaml:"profilePrefix"`
 
+	// KeepBare imports Odysseus presets that are only a model with its
+	// default launch (labelled with the model's own name) and Odysseus's
+	// unnamed running tasks. Default false: only named presets (special
+	// profiles) become variants, bare Odysseus models stay out of Argos.
+	KeepBare bool `yaml:"keepBare"`
+
 	// Statuses filters which Odysseus tasks are considered. Empty means both
 	// "running" and "stopped", i.e. every command Odysseus has on record.
 	Statuses []string `yaml:"statuses"`

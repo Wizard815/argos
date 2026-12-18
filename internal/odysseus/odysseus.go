@@ -79,6 +79,10 @@ type Options struct {
 	// Statuses filters tasks by task.status. Empty means running + stopped.
 	Statuses []string
 
+	// KeepBare also imports bare presets (labelled only with the model's
+	// name) and running tasks. Off: only presets someone named come in.
+	KeepBare bool
+
 	// Names maps an Argos base model ID to its configured display name.
 	// Generated variants inherit it, so a profile swap does not read as a
 	// different model in the UI, the activity table or the log panel.
@@ -187,6 +191,22 @@ type Preset struct {
 	RemoteHost string `json:"remoteHost"`
 	Port       string `json:"port"`
 	Label      string `json:"label"`
+}
+
+// BarePreset reports whether p is only a model with Odysseus's default launch:
+// no label of its own (the Cookbook labels a plain save with the model's repo
+// name, e.g. "Qwen3.5-2B-GGUF" for unsloth/Qwen3.5-2B-GGUF). A preset someone
+// named ("QwenCoder-512-2chat") is a special profile and is kept.
+func BarePreset(p Preset) bool {
+	label := SanitizeProfileLabel(p.Label)
+	if label == "" {
+		return true
+	}
+	model := p.Model
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
+	}
+	return label == SanitizeProfileLabel(model)
 }
 
 // State is the part of cookbook_state.json this package reads.
@@ -520,6 +540,8 @@ type Result struct {
 	ProfileName string
 	// ChoicesResolved maps model ID -> the variant ID its choice resolved to.
 	ChoicesResolved map[string]string
+	// Skipped are the labels of bare presets left out (see BarePreset).
+	Skipped []string
 }
 
 // ProfileName is the name of the union profile. The operator's profilePrefix
@@ -631,6 +653,10 @@ func Build(state State, opts Options) (*Result, error) {
 		if cmd == "" {
 			continue
 		}
+		if !opts.KeepBare && BarePreset(pr) {
+			res.Skipped = append(res.Skipped, pr.Label)
+			continue
+		}
 		p, err := ParseCommand(cmd, opts.EnsureDio)
 		if err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("preset %q: %v", pr.Label, err))
@@ -644,7 +670,11 @@ func Build(state State, opts Options) (*Result, error) {
 	}
 
 	// tasks are the fallback: a task only holds a command while it is tracked.
-	tasks := append([]Task(nil), state.Tasks...)
+	// A task is a bare run with no name of its own, so it only counts with KeepBare.
+	var tasks []Task
+	if opts.KeepBare {
+		tasks = append(tasks, state.Tasks...)
+	}
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].TS > tasks[j].TS })
 	for _, t := range tasks {
 		cmd := strings.TrimSpace(t.Payload.Cmd)

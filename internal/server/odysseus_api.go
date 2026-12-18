@@ -118,6 +118,7 @@ func (s *Server) odysseusOptions() odysseus.Options {
 		TokenFile:      o.TokenFile,
 		ProfilePrefix:  o.ProfilePrefix,
 		Statuses:       o.Statuses,
+		KeepBare:       o.KeepBare,
 		Names:          names,
 		Programs:       programs,
 		DefaultProgram: odysseus.CommonProgram(cmds),
