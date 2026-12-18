@@ -256,6 +256,9 @@ def _commands(pids: list[int]) -> dict[int, str]:
 
 # a hidden process is taken for an engine model when its memory is within this share of the model's size
 MATCH_TOLERANCE = 0.4
+# a process on cards where Argos runs one model only is that model while its memory is from half to 4 times the
+# model's size (a long context's KV cache, a low estimate); far outside that it is something else
+RELAXED_MIN, RELAXED_MAX = 0.5, 4.0
 
 
 def _match_hidden(procs: list[dict], engine_running: list[dict], pool_models: list[dict]) -> None:
@@ -280,7 +283,13 @@ def _match_hidden(procs: list[dict], engine_running: list[dict], pool_models: li
                 continue  # on other cards: not this model
             err = abs(p["vram_gib"] - gib) / gib if gib else None
             if err is not None and err > MATCH_TOLERANCE:
-                continue
+                # its size is off (a big context's KV cache, an estimate): it is still the model when it is the
+                # only one Argos runs on those cards, so it ranks after every size match
+                same = [m for m in free if {str(c) for c in (size.get(m) or {}).get("cards") or []} == cards]
+                ratio = p["vram_gib"] / gib
+                if not (cards and placed and len(same) == 1 and RELAXED_MIN <= ratio <= RELAXED_MAX):
+                    continue
+                err = 1.0 + err
             pairs.append((err if err is not None else 1.0, p["host_pid"] if "host_pid" in p else p["pid"], model, p))
     taken_p, taken_m = set(), set()
     for err, _, model, p in sorted(pairs, key=lambda x: (x[0], x[1])):
@@ -289,7 +298,7 @@ def _match_hidden(procs: list[dict], engine_running: list[dict], pool_models: li
         taken_p.add(id(p))
         taken_m.add(model)
         p["owner"] = f"model {model}"
-        p["matched"] = "by cards and memory"  # not by its command, which is in another container
+        p["matched"] = "by cards and memory" if err <= MATCH_TOLERANCE else "by cards"  # not by its command, in another container
         p["model"] = model
         p["cmd"] = p.get("cmd") or next((r.get("cmd") or "" for r in engine_running if r.get("model") == model), "")
 
@@ -301,18 +310,26 @@ def listing(engine_running: list[dict], launches: list[dict], pool_models: Optio
     (profile_name or base_model, port). A llama-server is matched to them by its --port; one in another
     container (started over SSH) by its cards and memory against ``pool_models`` (the engine's /api/pool).
     """
-    tool = "nvidia-smi"
-    procs = _nvidia()
-    if procs is None:
-        kfd = kfd_processes()
-        if kfd is not None:
-            tool, procs = "kernel (KFD)", kfd
-    if procs is None:
-        tool, procs = "rocm-smi", _rocm()
-    if procs is None or (not procs and sys.platform.startswith("linux")):
+    # NVIDIA and AMD cards both: a PC with an MI50 and a P4 has processes on each, and asking only
+    # nvidia-smi (the first tool found) left every AMD process out of the list
+    tools, procs = [], None
+    nv = _nvidia()
+    if nv is not None:
+        for p in nv:
+            p["gpu"] = f"nvidia {p['gpu']}"  # nvidia-smi counts its own cards from 0, as the AMD ones are
+        tools.append("nvidia-smi")
+        procs = list(nv)
+    amd, amd_tool = kfd_processes(), "kernel (KFD)"
+    if amd is None:
+        amd, amd_tool = _rocm(), "rocm-smi"
+    if amd is None or (not amd and sys.platform.startswith("linux")):
         found = _kfd()
-        if found or procs is None:
-            tool, procs = "/dev/kfd", found
+        if found or amd is None:
+            amd, amd_tool = found, "/dev/kfd"
+    if amd is not None:
+        tools.append(amd_tool)
+        procs = (procs or []) + list(amd)
+    tool = " + ".join(tools) or None
     if procs is None:
         return {"tool": None, "processes": [], "note": "No GPU tool found here (nvidia-smi or rocm-smi)."}
     cmds = _commands([p["pid"] for p in procs if p.get("visible", True)])

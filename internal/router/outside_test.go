@@ -59,10 +59,10 @@ func TestPool_OutsideVRAMLeavesArgosModelsOutAndShowsOnTheCards(t *testing.T) {
 	require.Len(t, st.Cards, 2)
 	c0 := st.Cards[0]
 	require.NotNil(t, c0.OtherGiB)
-	assert.Equal(t, 5.0, *c0.OtherGiB, "15 in use, 10 of it model a's")
+	assert.Equal(t, 0.0, *c0.OtherGiB, "15 in use beside model a's planned 10: the rest is a's own (KV cache past the estimate), not another app")
 	assert.Equal(t, 15.0, *c0.LiveUsedGiB)
 	assert.Equal(t, 10.0, c0.UsedGiB)
-	assert.Equal(t, 17.0, c0.FreeGiB, "31 less a's 10 and the 4 the reserve does not cover")
+	assert.Equal(t, 21.0, c0.FreeGiB, "31 less a's 10")
 	assert.Equal(t, 31.0, st.Cards[1].FreeGiB, "half a GiB is within the reserve")
 }
 
@@ -137,4 +137,52 @@ func TestPool_AProtectedModelStaysLoaded(t *testing.T) {
 	q.OnServeDone("a")
 	stay, _ = q.StaysLoaded("a")
 	assert.False(t, stay)
+}
+
+func TestPool_OutsideVRAMIsNeverAModelStillLoading(t *testing.T) {
+	p := outsideSwapper(t)
+	p.OnSwapStart("big", nil) // committed: placed, its process not up yet
+	cards := p.placement("big")
+	require.NotEmpty(t, cards)
+	for range outsideSamples + 2 {
+		p.sampleOutside(map[string]float64{cards[0]: 18, "1": 0.2}, nil)
+	}
+	assert.Equal(t, 0.0, p.outside[cards[0]], "the memory of a model loading there is Argos's")
+}
+
+func TestPool_OutsideVRAMWaitsForAStoppedModelToFree(t *testing.T) {
+	p := outsideSwapper(t)
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	p.placed["a"] = []string{"0"}
+	p.sampleOutside(map[string]float64{"0": 10}, map[string]process.ProcessState{"a": process.StateReady})
+	// a stops; its memory takes a few seconds to go (15 s here, inside the settle time)
+	for range 3 {
+		now = now.Add(outsideEvery)
+		p.sampleOutside(map[string]float64{"0": 9}, nil)
+	}
+	assert.Equal(t, 0.0, p.outside["0"], "within the settle time it is still Argos's")
+	for range outsideSamples {
+		now = now.Add(outsideEvery)
+		p.sampleOutside(map[string]float64{"0": 7}, nil)
+	}
+	assert.Equal(t, 7.0, p.outside["0"], "held past the settle time with no Argos model there, it is another app's")
+}
+
+func TestPool_OutsideVRAMSeenBeforeAModelStaysUntilItDrops(t *testing.T) {
+	p := outsideSwapper(t)
+	for range outsideSamples {
+		p.sampleOutside(map[string]float64{"0": 6}, nil)
+	}
+	require.Equal(t, 6.0, p.outside["0"])
+	p.placed["a"] = []string{"0"}
+	running := map[string]process.ProcessState{"a": process.StateReady}
+	for range outsideSamples {
+		p.sampleOutside(map[string]float64{"0": 18}, running) // a (10) beside the other app (6), plus 2 of a's own
+	}
+	assert.Equal(t, 6.0, p.outside["0"], "the other app stays counted, a's extra 2 are not added to it")
+	for range outsideSamples {
+		p.sampleOutside(map[string]float64{"0": 11}, running) // the other app quit
+	}
+	assert.Equal(t, 1.0, p.outside["0"], "it drops with the reading")
 }

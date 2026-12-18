@@ -14,6 +14,7 @@ PID     PROCESS NAME    GPU(s)  VRAM USED       SDMA USED       CU OCCUPANCY
 
 
 def test_rocm_showpids_is_parsed(monkeypatch):
+    monkeypatch.setattr(gpu_procs, "kfd_processes", lambda: None)  # the test machine's own KFD, if it has one
     monkeypatch.setattr(gpu_procs.gputools, "tool", lambda name: "rocm-smi" if name == "rocm-smi" else "")
     monkeypatch.setattr(gpu_procs, "_run", lambda argv, timeout=8.0: ROCM)
     monkeypatch.setattr(gpu_procs, "_commands", lambda pids: {4242: "llama-server -m /m/x.gguf --port 5801"})
@@ -117,8 +118,20 @@ def test_a_model_started_over_ssh_is_named_by_its_cards_and_memory(tmp_path, mon
     assert big["owner"] == "model qwen-coder--256" and big["matched"] == "by cards and memory" and big["argos"]
     assert big["cmd"].startswith("/app/bin/remote-llama"), "the engine's command for it, since its own is unreadable"
     small = next(p for p in out["processes"] if p["host_pid"] == 777)
-    assert small["owner"] is None, "2 GiB is not a 0.6 GiB model: it stays unknown"
-    assert "1 process(es) are outside" in out["note"], "only the unknown one is called out"
+    assert small["owner"] == "model embed" and small["matched"] == "by cards", \
+        "2 GiB for a 0.6 GiB model: its KV cache, and it is the only model Argos runs on card 0"
+    assert "process(es) are outside" not in out["note"]
+
+
+def test_a_hidden_process_far_from_any_model_size_stays_unknown(tmp_path, monkeypatch):
+    _hidden(monkeypatch, str(tmp_path / "kfd"), {
+        777: {"vram_4521": 5 * GIB_B, "sdma_4521": 0, "stats_4521/cu_occupancy": 0},
+    })
+    out = gpu_procs.listing([{"model": "embed", "cmd": "llama-server --port 5802"}], [],
+                            [{"id": "embed", "size_gib": 0.6, "cards": ["0"]}])
+    small = next(p for p in out["processes"] if p["host_pid"] == 777)
+    assert small["owner"] is None, "5 GiB is over 8 times a 0.6 GiB model: something else"
+    assert "1 process(es) are outside" in out["note"]
 
 
 def test_a_hidden_process_on_other_cards_is_not_taken_for_a_model(tmp_path, monkeypatch):

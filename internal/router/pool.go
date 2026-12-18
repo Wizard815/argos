@@ -191,7 +191,9 @@ type poolSwapper struct {
 	// running models (another app), read live; see outside.go.
 	outside      map[string]float64
 	outsideHist  map[string][]float64
-	reserveShare float64 // each card's part of reserveGiB, which covers the first of it
+	argosSeen    map[string]time.Time // when each card last held one of Argos's models
+	loadingSince map[string]time.Time // models whose swap is committed and whose process is not up yet
+	reserveShare float64              // each card's part of reserveGiB, which covers the first of it
 
 	// the busy guard (busycards.go): compute use per card, read live
 	busyGuard bool
@@ -1112,6 +1114,10 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 		return
 	}
 	delete(p.onCPU, target) // a new run: GPU if it fits
+	if p.loadingSince == nil {
+		p.loadingSince = map[string]time.Time{}
+	}
+	p.loadingSince[target] = p.now()
 	evict := p.evictionForLocked(target, running)
 	var staying []string
 	for _, id := range running {
