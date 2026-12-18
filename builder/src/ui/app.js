@@ -8637,7 +8637,9 @@ function syncPlanForm() {
     share_guard: !!p.share_guard, share_guard_slowdown: p.share_guard_slowdown ?? 50, share_guard_max_wait_s: p.share_guard_max_wait_s ?? 120,
     busy_guard: p.busy_guard !== false, busy_guard_percent: p.busy_guard_percent ?? 50,
     dip_guard: p.dip_guard !== false, dip_guard_percent: p.dip_guard_percent ?? 50, dip_guard_min_chats: p.dip_guard_min_chats ?? 1,
-    dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60 };
+    dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60,
+    hold_back: p.hold_back !== false, hold_back_temp_c: p.hold_back_temp_c ?? 80, hold_back_cpu_percent: p.hold_back_cpu_percent ?? 90,
+    hold_back_ram_percent: p.hold_back_ram_percent ?? 92 };
   SC.sizes = { ...p.sizes };
   SC.persistent = new Set(p.persistent);
   SC.answerFirst = new Set(p.answer_first || []);
@@ -9110,121 +9112,156 @@ function simpleTable(head, rows) {
 // ----- plan ------------------------------------------------------------------------------
 function renderPlan() {
   const D = SC.data, P = SC.plan, el = $("#scPlan");
-  const touch = () => { SC.dirty = true; };
-  const field = (label, key, attrs = {}, hint = "") => {
-    const input = h("input", { type: "text", value: P[key], spellcheck: "false", ...attrs });
+  const touch = () => { SC.dirty = true; head(); };
+  // a number box with its unit; the hint says what it does in plain words
+  const field = (label, key, unit, hint = "", attrs = {}) => {
+    const input = h("input", { type: "number", value: P[key], spellcheck: "false", ...attrs });
     input.addEventListener("input", () => { P[key] = input.value; touch(); });
-    return h("label", { class: "field" }, h("span", {}, label), input, hint && h("span", { class: "muted mono-sm" }, hint));
+    return h("label", { class: "field" }, h("span", {}, label),
+      h("span", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, input, unit ? h("span", { class: "muted" }, unit) : null),
+      hint ? h("span", { class: "muted mono-sm" }, hint) : null);
   };
-  const enable = h("input", { type: "checkbox", checked: P.enabled });
-  enable.addEventListener("change", () => { P.enabled = enable.checked; touch(); });
-  const placement = h("select", {}, [["auto", "auto — choose a card for each model"], ["off", "off — plan by total VRAM only"]].map(([v, l]) => h("option", { value: v }, l)));
-  placement.value = P.placement;
-  placement.addEventListener("change", () => { P.placement = placement.value; touch(); });
-  const cardsInput = field("Cards (GiB each)", "cards", { placeholder: "32, 32" }, "numbered from 0 like HIP_VISIBLE_DEVICES; blank = the engine detects them");
-  const detected = D.detected_cards;
-  const useDetected = detected.length ? btn(`Use detected (${detected.map((g) => num(g.total_gib, 1)).join(", ")})`, () => {
-    P.cards = detected.map((g) => num(g.total_gib, 1).replace(",", "")).join(", ");
-    touch(); renderPlan();
-  }, "sm") : null;
+  const toggle = (key, label, title = "", rerender = false) => {
+    const c = h("input", { type: "checkbox", checked: !!P[key] });
+    c.addEventListener("change", () => { P[key] = c.checked; touch(); if (rerender) renderPlan(); });
+    return h("label", { class: "check wide", title }, c, label);
+  };
+  const more = (...kids) => h("details", { class: "plan-more" }, h("summary", { class: "muted" }, "More"), h("div", { class: "fields" }, ...kids));
+  const section = (title, hint, ...kids) => h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, title)),
+    hint ? h("p", { class: "hint" }, hint) : null, ...kids);
 
+  // the save bar: what is unsaved, and whether the engine has the plan
+  const headBox = h("div", { class: "row", style: "gap:8px;align-items:center" });
+  const head = () => fill(headBox,
+    SC.dirty ? h("span", { class: "pill warn" }, "unsaved changes") : appliedPill(D),
+    Object.assign(btn("Defaults", () => {
+      const d = D.defaults || {};
+      Object.keys(d).forEach((k) => { if (k in SC.plan && k !== "enabled") SC.plan[k] = d[k]; });
+      SC.dirty = true; renderPlan();
+      toast("Every rule is back to its default; your model sizes and per-model settings stay. Save to use them.", "ok");
+    }, "sm ghost", "refresh"), { title: "Every number on this page back to its default. Sizes and the per-model settings stay." }),
+    btn("Save", () => savePlan(), "sm primary", "save"));
+  head();
+
+  // 1. how a GPU is picked: the PCs in order, from the Nodes page
+  const N = SC.nodesInfo;
+  if (N === undefined) { SC.nodesInfo = null; api("GET", "/api/nodes").then((d) => { SC.nodesInfo = d; renderPlan(); }).catch(() => { SC.nodesInfo = false; }); }
+  const thisName = (SC.live && SC.live.machines && SC.live.machines.this && SC.live.machines.this.name) || "This PC";
+  const pickLine = (() => {
+    if (!N) return "Each model goes to the first PC in its list with room.";
+    const prio = N.priority || {};
+    const pcOf = (n) => (n.pc || (n.host && !/^[0-9a-f]{12}$/.test(n.host) ? n.host : n.name));
+    const pcs = new Map([[thisName, prio.local || 0]]);
+    for (const n of N.nodes || []) { const pc = pcOf(n); pcs.set(pc, Math.max(pcs.get(pc) ?? -99, prio[n.name] || 0)); }
+    const order = [...pcs].sort((x, y) => y[1] - x[1]).map(([pc]) => pc);
+    const def = (N.default_pick || []).includes("auto") ? "Models without a PC of their own" : "Models set to Any PC";
+    return `${def} go to ${order.join(", then ")}: the first one with room, skipping a PC that is too hot or too busy (below). A model you pinned to a PC goes there.`;
+  })();
+  const pick = section("How Argos picks a GPU", null,
+    h("p", { style: "margin:0 0 8px" }, pickLine),
+    h("div", { class: "row", style: "gap:8px" }, btn("PC order and pins: Nodes page", () => show("cluster"), "sm ghost", "server"),
+      h("span", { class: "muted mono-sm" }, "Within a PC: the card with the fewest models and the most free memory. A model too big for one card is split over the PC's cards.")));
+
+  // 2. room on the GPUs
+  const room = section("Room on the GPUs", "How much memory Argos keeps free, and the margin it adds to every size it estimates from a model's file. A measured size replaces the estimate.",
+    h("div", { class: "fields" },
+      field("Keep free on each PC", "reserve_gib", "GiB", "for the driver, a desktop and caches growing", { step: "0.5", min: "0" }),
+      field("Estimate margin", "buffer_gib", "GiB", "added to every estimate", { step: "0.25", min: "0" }),
+      field("plus", "buffer_percent", "% of the weights", "", { step: "1", min: "0", max: "100" })),
+    more(h("label", { class: "field wide" }, h("span", {}, "Card list (only to override what Argos finds)"),
+      (() => { const i = h("input", { type: "text", value: P.cards, placeholder: "blank: found automatically on every PC" }); i.addEventListener("input", () => { P.cards = i.value; touch(); }); return i; })(),
+      h("span", { class: "muted mono-sm" }, "GiB per card on this PC, numbered from 0. Leave it blank: the cards on every PC are found by themselves.")),
+      (() => { const sel = h("select", {}, [["auto", "Place each model on a card"], ["off", "Plan by total VRAM only (no cards)"]].map(([v, l]) => h("option", { value: v }, l)));
+        sel.value = P.placement; sel.addEventListener("change", () => { P.placement = sel.value; touch(); });
+        return h("label", { class: "field" }, h("span", {}, "Placement"), sel); })()));
+
+  // 3. heat and load (the engine's hold-back)
+  const heat = section("Heat and load", "A PC is skipped for new models while one of its cards is this hot, or its CPU or RAM this busy, as long as another PC has room. When every PC is past a limit, the order above decides.",
+    toggle("hold_back", "Skip a hot or overloaded PC"),
+    P.hold_back ? h("div", { class: "fields" },
+      field("Card temperature", "hold_back_temp_c", "°C", "edge temperature", { step: "1", min: "40", max: "110" }),
+      field("CPU use", "hold_back_cpu_percent", "%", "the whole PC", { step: "5", min: "10", max: "100" }),
+      field("RAM use", "hold_back_ram_percent", "%", "the whole PC", { step: "1", min: "10", max: "100" })) : null);
+
+  // 4. keeping models loaded
+  const keep = section("Keeping models loaded", "A model that was just used keeps its place for its next prompt. Another model's request waits for it a short while, then goes ahead.",
+    h("div", { class: "fields" },
+      field("A used model keeps its place for", "protect_seconds", "s", P.protect_waits ? "it is not unloaded for another model in this time" : "it is unloaded last in this time", { step: "30", min: "0" }),
+      P.protect_waits ? field("Another model's request waits", "protect_wait_s", "s", "after the model's last prompt; 0 = the whole time above", { step: "5", min: "0" }) : null,
+      P.protect_waits ? field("…but never longer than", "max_wait_s", "s", "then it goes next; 0 = no limit", { step: "15", min: "0" }) : null,
+      field("Unload a model unused for", "idle_unload_min", "min", "0 = never", { step: "5", min: "0" })),
+    more(toggle("protect_waits", "A request for another model waits instead of unloading a model used a moment ago",
+      "Off: a just-used model is only the last one unloaded, and goes as soon as it is idle", true)));
+
+  // 5. sharing a GPU: the guards, one switch and one number each
+  const guard = (key, label, title, mainField, rest) => h("div", { class: "guard" }, toggle(key, label, title, true),
+    P[key] ? h("div", { class: "fields" }, mainField) : null, P[key] && rest.length ? more(...rest) : null);
+  const share = section("Sharing a GPU", "When two models or two chats share a GPU they slow each other down. Each of these holds a request back for a moment so the one already answering keeps its speed.",
+    guard("dip_guard", "Keep chats fast: hold a new chat while a model's chats already answer much slower than one alone",
+      "For models that answer several chats at once (--parallel 2 or more). Speeds are read from the model's log.",
+      field("Allowed slowdown", "dip_guard_percent", "%", "lower keeps each chat fast, higher lets more run at once", { step: "5", min: "1", max: "99" }),
+      [field("Always let in", "dip_guard_min_chats", "chats", "this many run together however slow", { step: "1", min: "1" }),
+       field("Longest hold", "dip_guard_max_wait_s", "s", "then the chat goes anyway", { step: "10", min: "1" })]),
+    guard("share_guard", "Keep models apart: hold a model's request while another model on the same GPU answers, if it slows that one down a lot",
+      "Learned from the logs: each model's speed alone and beside each other model (Live → Sharing a GPU).",
+      field("Slowdown that counts", "share_guard_slowdown", "%", "", { step: "5", min: "1", max: "99" }),
+      [field("Longest hold", "share_guard_max_wait_s", "s", "then it goes anyway", { step: "30", min: "1" })]),
+    guard("busy_guard", "Avoid busy cards: put a new model on a card another app keeps busy only when no other card has room",
+      "Read live, only while no Argos model on the card is working.",
+      field("Busy from", "busy_guard_percent", "%", "for about 20 s", { step: "5", min: "1", max: "100" }), []),
+    h("div", { class: "guard" }, h("b", {}, "Answer first"), h("span", { class: "muted" }, ` · on for ${SC.answerFirst.size} model${SC.answerFirst.size === 1 ? "" : "s"} (each model's menu)`),
+      more(field("Counts as a long prompt from", "answer_first_min_tokens", "tokens", "a shorter one goes straight in", { step: "500", min: "1" }),
+        field("Longest hold", "answer_first_max_wait_s", "s", "then it goes anyway", { step: "30", min: "1" }))));
+
+  // 6. model sizes: one size each, where it came from, and Measure
   const rows = D.rows.filter((r) => (!SC.onlyProfiles || r.kind === "profile") &&
     (!SC.filter || `${r.id} ${r.name}`.toLowerCase().includes(SC.filter.toLowerCase())));
   const table = h("table");
   const sizeInput = (r) => {
-    const input = h("input", { type: "number", class: "size-input", min: "0", step: "0.5", value: SC.sizes[r.id] ?? "", placeholder: r.effective_gib ? String(r.effective_gib) : "?", title: "blank = use the measurement, or the estimate" });
+    const input = h("input", { type: "number", class: "size-input", min: "0", step: "0.5", value: SC.sizes[r.id] ?? "", placeholder: "auto", title: "Your own size. Blank: the measured size, else the estimate." });
     input.addEventListener("input", () => { const v = parseFloat(input.value); if (v > 0) SC.sizes[r.id] = v; else delete SC.sizes[r.id]; touch(); });
     return h("td", { class: "num" }, input);
   };
+  const pool = (SC.live && SC.live.pool && SC.live.pool.models) || [];
+  const where = (r) => { const m = pool.find((x) => x.id === r.id);
+    if (!m || m.state === "stopped" || !LIVEPC) return h("span", { class: "muted" }, DASH);
+    return placeCell(LIVEPC.modelPlace(r.id), LIVEPC, { none: DASH }); };
+  const flags = (r) => [SC.persistent.has(r.id) && "kept loaded", SC.oneAtATime.has(r.id) && "one at a time", SC.answerFirst.has(r.id) && "answer first"].filter(Boolean);
   renderTable(table, [
-    { key: "name", label: "Model", sort: (r) => r.id, cell: (r) => h("td", { class: "cell-model", title: r.id }, h("span", { class: "swatch", style: `--c:${segColor(r.id)}` }), mname(r.id),
-      r.known === false ? h("span", { class: "pill warn", style: "margin-left:6px", title: "This model is in your files or profiles but the engine has not picked it up yet (it reads its model list from a config file and reloads about every 2 seconds), so the plan skips it until it appears." }, "engine has not loaded its config yet") : null) },
-    { key: "kind", label: "Type", sort: (r) => r.kind, cell: (r) => h("span", { class: "chip" }, r.kind === "profile" ? "profile" : r.model_kind) },
-    { key: "ctx", label: "Context", num: true, cell: (r) => (r.ctx ? num(r.ctx, 0) : DASH) },
-    { key: "est", label: "Estimate", num: true, sort: (r) => r.estimate && r.estimate.gib, cell: (r) => r.estimate
-      ? h("span", { title: `weights ${r.estimate.weights_gib} + KV cache ${r.estimate.kv_gib} + buffers ${r.estimate.overhead_gib}` + (r.estimate.notes.length ? ` — ${r.estimate.notes.join("; ")}` : "") }, gib(r.estimate.gib)) : DASH },
-    { key: "meas", label: "Measured", num: true, sort: (r) => r.measured && r.measured.gib, cell: (r) => r.measured
-      ? h("span", { title: `measured ${ago(r.measured.at)}${r.measured.load_seconds ? `, loaded in ${num(r.measured.load_seconds, 0)}s` : ""}` }, gib(r.measured.gib)) : DASH },
-    { label: "Size (GiB)", num: true, cell: sizeInput },
-    { key: "eff", label: "Used", num: true, sort: (r) => r.effective_gib, cell: (r) => r.effective_gib
-      ? h("span", {}, gib(r.effective_gib), " ", h("span", { class: `pill ${r.source === "measured" ? "ok" : ""}`, title: { plan: "set by hand", measured: "from a measurement", estimate: "estimated from the file" }[r.source] }, r.source))
-      : r.missing ? h("span", { class: "pill bad", title: `The model file is not on disk:
-${r.path}
-This profile cannot start until its --model path is fixed (open it in Builder).` }, "file missing")
-      : h("span", { class: "pill warn", title: "no size: this model runs alone" }, "unknown") },
-    { label: "Keep loaded", cell: (r) => { const c = h("input", { type: "checkbox", checked: SC.persistent.has(r.id), title: "never evicted to make room for another model" });
-      c.addEventListener("change", () => { c.checked ? SC.persistent.add(r.id) : SC.persistent.delete(r.id); touch(); }); return h("td", {}, c); } },
-    { label: "One at a time", cell: (r) => { const c = h("input", { type: "checkbox", checked: SC.oneAtATime.has(r.id),
-      title: "One request goes into the model at a time; the rest wait in Argos, in order. Each runs at the speed it has alone. With -np 2 each conversation still keeps its own cache slot." });
-      c.addEventListener("change", () => { c.checked ? SC.oneAtATime.add(r.id) : SC.oneAtATime.delete(r.id); touch(); }); return h("td", {}, c); } },
-    { label: "Answer first", cell: (r) => { const c = h("input", { type: "checkbox", checked: SC.answerFirst.has(r.id),
-      title: "With two chats on this model (-np 2 or more): a long new prompt waits while the other chat is answering, so that answer keeps its speed instead of dropping to a token or two a second" });
-      c.addEventListener("change", () => { c.checked ? SC.answerFirst.add(r.id) : SC.answerFirst.delete(r.id); touch(); }); return h("td", {}, c); } },
+    { key: "name", label: "Model", sort: (r) => r.id, cell: (r) => h("td", { class: "cell-model", "data-model": r.id, title: `${r.id}\nRight-click: keep loaded, one at a time, answer first and the rest` },
+      h("span", { class: "swatch", style: `--c:${segColor(r.id)}` }), mname(r.id),
+      r.known === false ? h("span", { class: "pill warn", style: "margin-left:6px", title: "The engine has not listed it yet (it reloads its list every few seconds); the plan skips it until then." }, "not in the engine yet") : null,
+      flags(r).length ? h("div", { class: "cell-sub" }, flags(r).join(" · ")) : null) },
+    { label: "Running on", cell: (r) => h("td", {}, where(r)) },
+    { key: "eff", label: "Size", num: true, sort: (r) => r.effective_gib, cell: (r) => r.effective_gib
+      ? h("td", { class: "num nowrap", title: [r.estimate ? `estimate ${num(r.estimate.gib)} GiB: weights ${r.estimate.weights_gib} + KV cache ${r.estimate.kv_gib} + margin ${r.estimate.overhead_gib}` : "",
+          r.measured ? `measured ${num(r.measured.gib)} GiB, ${ago(r.measured.at)}` : ""].filter(Boolean).join("\n") },
+        gib(r.effective_gib), " ", h("span", { class: `pill ${r.source === "measured" ? "ok" : r.source === "plan" ? "warn" : ""}` }, { plan: "yours", measured: "measured", estimate: "estimate" }[r.source] || r.source))
+      : r.missing ? h("span", { class: "pill bad", title: `The model file is not on disk:\n${r.path}` }, "file missing")
+      : h("span", { class: "pill warn", title: "no size: it runs alone" }, "unknown") },
+    { label: "Your size", num: true, cell: sizeInput },
     { label: "", cell: (r) => h("td", {}, h("div", { class: "row end" },
-      r.measured && r.measured.gib !== SC.sizes[r.id] ? btn("Use measured", async () => { try { SC.data = await api("POST", `/api/schedule/measured/${encodeURIComponent(r.id)}/use`); syncPlanForm(); SC.dirty = false; renderSchedule(); } catch (e) { fail(e); } }, "sm ghost") : null,
-      btn("Measure", () => startMeasure(r), "sm", "gauge"))) },
+      r.measured && SC.sizes[r.id] != null && r.measured.gib !== SC.sizes[r.id] ? btn("Use measured", async () => { try { SC.data = await api("POST", `/api/schedule/measured/${encodeURIComponent(r.id)}/use`); syncPlanForm(); SC.dirty = false; renderSchedule(); } catch (e) { fail(e); } }, "sm ghost") : null,
+      btn("Measure", () => startMeasure(r), "sm ghost", "gauge"))) },
   ], rows, SC.sort, "No models yet. Scan the Models folder or save a profile first.");
-
   const search = h("input", { type: "search", placeholder: "Filter models…", value: SC.filter, style: "width:220px" });
   search.addEventListener("input", debounce(() => { SC.filter = search.value; renderPlan(); }, 150));
   const only = h("input", { type: "checkbox", checked: SC.onlyProfiles });
   only.addEventListener("change", () => { SC.onlyProfiles = only.checked; renderPlan(); });
+  const sizes = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Model sizes"), h("span", { class: "spacer" }), search, h("label", { class: "check" }, only, "profiles only")),
+    h("p", { class: "hint" }, "What each model needs on a GPU. Argos measures it every time a model loads; until then it estimates from the file. Type a size only to override both. Right-click a model for keep loaded, one at a time and answer first."),
+    D.skipped.length ? h("p", { class: "hint" }, "Waiting for the engine to list ", D.skipped.join(", "), ".") : null,
+    h("div", { class: "table-wrap capped" }, table));
 
+  const off = !P.enabled ? h("div", { class: "card" }, h("p", { class: "hint", style: "margin:0" }, "Scheduling is off: the engine keeps its own router and nothing on this page applies."),
+    toggle("enabled", "Use the pool router")) : null;
+  bindLiveContextMenu(el);
   fill(el,
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "Rules the scheduler follows"), h("span", { class: "spacer" }),
-        SC.dirty ? h("span", { class: "pill warn" }, "unsaved changes") : appliedPill(D),
-        Object.assign(btn("Reset to defaults", () => {
-          const d = D.defaults || {};
-          Object.keys(d).forEach((k) => { if (k in SC.plan) SC.plan[k] = d[k]; });
-          touch(); renderPlan();
-          toast("Every rule is back to its default (your cards, sizes and model lists stay). Save plan to use them.", "ok");
-        }, "sm ghost", "refresh"), { title: "Waits, protect time, reserve, share guard, answer first, placement and unload time back to their defaults. Cards, sizes and the per-model lists are kept." }),
-        btn("Save plan", () => savePlan(), "sm primary", "save")),
-      h("p", { class: "hint" }, "What this page does: it sets the rules for how models share your GPUs. When a request needs a model that is not loaded, the scheduler loads it beside the others if the GPU has room. If not, it unloads the model that is cheapest to reload and has been idle longest, never one that is busy. The Live tab shows what it did; this tab is where you change the rules. Saving sends them to the engine."),
-      h("div", { class: "fields" },
-        h("label", { class: "check wide" }, enable, "Use the pool router (when off, the engine keeps its own router)"),
-        cardsInput,
-        field("Reserve (GiB)", "reserve_gib", { type: "number", step: "0.5", min: "0" }, "left free for KV growth and buffers"),
-        field("Estimate buffer (GiB)", "buffer_gib", { type: "number", step: "0.25", min: "0" }, "added to every estimate for compute buffers; a Measure run replaces the estimate"),
-        field("Estimate buffer (% of weights)", "buffer_percent", { type: "number", step: "1", min: "0", max: "100" }, "plus this share of the model's weights"),
-        (() => { const c = h("input", { type: "checkbox", checked: P.share_guard });
-          c.addEventListener("change", () => { P.share_guard = c.checked; touch(); });
-          return h("label", { class: "check wide", title: "Learned from the logs: each model's answer speed alone, and beside each other model on the same GPU (Live → Sharing a GPU)" },
-            c, "Share guard: hold a model's request while another model on the same GPU answers, if that model slows down a lot beside it"); })(),
-        field("Share guard: slowdown from (%)", "share_guard_slowdown", { type: "number", step: "5", min: "1", max: "99" }, "a model answering this much slower beside another is protected"),
-        field("Share guard: longest wait (s)", "share_guard_max_wait_s", { type: "number", step: "30", min: "1" }, "then the request goes anyway"),
-        (() => { const c = h("input", { type: "checkbox", checked: P.busy_guard });
-          c.addEventListener("change", () => { P.busy_guard = c.checked; touch(); });
-          return h("label", { class: "check wide", title: "Read live from rocm-smi, nvidia-smi or the card's sysfs, only while no Argos model on the card is working. A card can have little VRAM in use and still be 100% busy." },
-            c, "Busy guard: put a new model on a GPU another app keeps busy only when no other GPU has room"); })(),
-        field("Busy guard: busy from (%)", "busy_guard_percent", { type: "number", step: "5", min: "1", max: "100" }, "how busy other work keeps the card for about 20 s"),
-        (() => { const c = h("input", { type: "checkbox", checked: P.dip_guard });
-          c.addEventListener("change", () => { P.dip_guard = c.checked; touch(); });
-          return h("label", { class: "check wide", title: "For models with --parallel 2 or more. Each chat's answer speed comes from the log (per slot), compared with the model's speed alone; Live → Chats at once shows what it learned." },
-            c, "Dip guard: hold a new chat for a model while its chats answer too much slower than one alone (or would with one more)"); })(),
-        field("Dip guard: slowest allowed (% slower)", "dip_guard_percent", { type: "number", step: "5", min: "1", max: "99" }, "lower keeps each chat fast, higher lets more run at once"),
-        field("Dip guard: always let in (chats)", "dip_guard_min_chats", { type: "number", step: "1", min: "1" }, "this many run together however slow"),
-        field("Dip guard: longest wait (s)", "dip_guard_max_wait_s", { type: "number", step: "10", min: "1" }, "then the chat goes anyway"),
-        field("Answer first: prompts from (tokens)", "answer_first_min_tokens", { type: "number", step: "500", min: "1" }, "a shorter new prompt goes straight in"),
-        field("Answer first: longest wait (s)", "answer_first_max_wait_s", { type: "number", step: "30", min: "1" }, "then it goes anyway"),
-        field("Protect (seconds)", "protect_seconds", { type: "number", step: "30", min: "0" }, P.protect_waits ? "a model used this recently stays loaded" : "a model used this recently is evicted last"),
-        (() => { const c = h("input", { type: "checkbox", checked: P.protect_waits });
-          c.addEventListener("change", () => { P.protect_waits = c.checked; touch(); renderPlan(); });
-          return h("label", { class: "check wide", title: "Off: protection only decides which model goes first, and a request for another model unloads a protected one the moment it is idle" },
-            c, "Protected models stay loaded: a request for another model waits instead of unloading one used within Protect (Go next on Live sends it anyway)"); })(),
-        P.protect_waits ? field("Wait for its next prompt (s)", "protect_wait_s", { type: "number", step: "5", min: "0" }, "how long another model's request waits once the protected model is idle: the gap between a chat's prompts. 0 = the whole Protect time") : null,
-        P.protect_waits ? field("Longest wait (s)", "max_wait_s", { type: "number", step: "15", min: "0" }, "a request waiting this long goes next even while the protected model stays busy: it finishes the prompt it is on, then the other model loads. 0 = no limit") : null,
-        field("Unload after (min)", "idle_unload_min", { type: "number", step: "5", min: "0" }, "a model unused this long is unloaded; 0 = never"),
-        h("label", { class: "field wide" }, h("span", {}, "Placement"), placement)),
-      useDetected && h("div", { class: "row", style: "margin-top:8px" }, useDetected)),
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "How much VRAM each model needs"), h("span", { class: "spacer" }), search,
-        h("label", { class: "check" }, only, "profiles only")),
-      h("p", { class: "hint" }, "The scheduler decides what fits using these sizes. Estimate is worked out from the file, context length and cache type. Measured is what the GPU really used the last time the model loaded (it is recorded automatically, or with Measure) and replaces the estimate. Type a size in the box only to override both."),
-      D.skipped.length ? h("p", { class: "hint" }, "Waiting for the engine to list ", D.skipped.join(", "), ". They join the plan once it does (a new profile appears within a minute).") : null,
-      h("div", { class: "table-wrap capped" }, table)),
-    h("details", { class: "card" }, h("summary", { class: "strong" }, "What the engine reads"),
+    h("div", { class: "plan-bar" }, h("h2", { style: "margin:0" }, "Plan"), h("span", { class: "muted" }, "how models share your GPUs"), h("span", { class: "spacer" }), headBox),
+    off, pick, room, heat, keep, share, sizes,
+    h("details", { class: "card" }, h("summary", { class: "strong" }, "Advanced: the engine's settings file"),
+      P.enabled ? toggle("enabled", "Use the pool router (off: the engine keeps its own router)") : null,
       h("div", { class: "row", style: "margin:8px 0" }, h("span", { class: "hint", style: "flex:1;margin:0" }, D.known_from
         ? "Model ids are checked against the engine's live list." : "The engine is not answering, so model ids are not checked."), btn("Copy", () => copyText(D.fragment), "sm", "copy")),
       h("pre", { class: "pre" }, D.fragment)));
@@ -9272,67 +9309,145 @@ async function startMeasure(row) {
 }
 
 // ----- simulate --------------------------------------------------------------------------
+// Three ways to try the plan, all through the engine's own router (nothing loads): pick models and see where each
+// lands; replay the last hour of real requests, with the saved plan and with the Plan tab's changes; or type steps.
 function renderSim() {
   const D = SC.data, el = $("#scSim");
+  if (!SC.pick) SC.pick = { models: [], live: true, busy: false };
   const ids = D.rows.map((r) => r.id);
-  const steps = h("div", { class: "steps" }, SC.steps.map((s, i) => {
+  const draftPlan = () => { const P = SC.plan; return { reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, persistent: [...SC.persistent] }; };
+
+  // 1. what if I load...
+  const chosen = h("div", { class: "chips" }, SC.pick.models.map((m, i) => h("span", { class: "chip", style: `--c:${segColor(m)}` },
+    h("span", { class: "swatch", style: `--c:${segColor(m)}` }), mname(m),
+    iconBtn("x", `Take ${mname(m)} out`, () => { SC.pick.models.splice(i, 1); renderSim(); }, "ghost"))));
+  const add = h("input", { type: "text", list: "scModels", placeholder: "add a model…", spellcheck: "false", style: "width:280px" });
+  const addIt = () => { const v = add.value.trim(); if (!v) return; if (!ids.includes(v)) return toast(`${v} is not one of the models.`, "err");
+    SC.pick.models.push(v); renderSim(); };
+  add.addEventListener("change", addIt);
+  add.addEventListener("keydown", (e) => { if (e.key === "Enter") addIt(); });
+  const opt = (key, label, title) => { const c = h("input", { type: "checkbox", checked: SC.pick[key] });
+    c.addEventListener("change", () => { SC.pick[key] = c.checked; }); return h("label", { class: "check", title }, c, label); };
+  const runPick = async () => {
+    if (!SC.pick.models.length) return toast("Add a model first.", "err");
+    const steps = SC.pick.models.flatMap((m) => SC.pick.busy ? [{ op: "request", model: m }] : [{ op: "request", model: m }, { op: "finish", model: m }]);
+    try { SC.sim = { kind: "pick", ...(await api("POST", "/api/schedule/simulate", { steps, plan: draftPlan(), sizes: SC.sizes, live: SC.pick.live })) }; SC.simAt = null; renderSim(); }
+    catch (e) { fail(e); }
+  };
+  const pick = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "What if I load…"), h("span", { class: "spacer" }), btn("Run", runPick, "sm primary", "play")),
+    h("p", { class: "hint" }, "Pick models in the order they would be asked for. You see which PC and GPU each one lands on, what gets unloaded for it, and what has to wait."),
+    h("datalist", { id: "scModels" }, ids.map((m) => h("option", { value: m }))),
+    h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, add, btn("Add", addIt, "sm", "plus"),
+      opt("live", "start from what is loaded now", "Off: start with every GPU empty"),
+      opt("busy", "keep them all answering", "Each stays busy, so nothing it holds can be unloaded: shows what would wait")),
+    SC.pick.models.length ? chosen : null);
+
+  // 2. replay real traffic
+  if (!SC.replay) SC.replay = { minutes: 60 };
+  const mins = h("select", {}, [[15, "last 15 minutes"], [60, "last hour"], [240, "last 4 hours"], [1440, "last day"]].map(([v, l]) => h("option", { value: v }, l)));
+  mins.value = String(SC.replay.minutes);
+  mins.addEventListener("change", () => { SC.replay.minutes = Number(mins.value); });
+  const runReplay = async () => {
+    try { SC.sim = { kind: "replay", ...(await api("POST", "/api/schedule/replay", { minutes: SC.replay.minutes, ...(SC.dirty ? { plan: draftPlan() } : {}) }, 0)) }; SC.simAt = null; renderSim(); }
+    catch (e) { fail(e); }
+  };
+  const replay = h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Replay real traffic"), h("span", { class: "spacer" }), mins, btn("Run", runReplay, "sm primary", "play")),
+    h("p", { class: "hint" }, SC.dirty
+      ? "Runs the requests your apps really sent through the engine's router twice: with the saved plan, and with your unsaved changes on the Plan tab, side by side."
+      : "Runs the requests your apps really sent through the engine's router, with the saved plan: how often models were loaded and unloaded, and what had to wait. Change something on the Plan tab to compare."));
+
+  // 3. custom steps (the old editor)
+  const steps = h("div", { class: "steps" }, SC.steps.map((st, i) => {
     const op = h("select", {}, [["request", "a request arrives for"], ["finish", "a request finishes on"], ["unload", "unload"], ["wait", "wait (minutes)"]].map(([v, l]) => h("option", { value: v }, l)));
-    op.value = s.op;
-    op.addEventListener("change", () => { s.op = op.value; renderSim(); });
-    const model = h("input", { type: "text", class: "model", list: "scModels", value: s.model || "", placeholder: "model id", spellcheck: "false" });
-    model.addEventListener("input", () => { s.model = model.value; });
-    const mins = h("input", { type: "number", min: "0", step: "1", value: s.minutes ?? 10 });
-    mins.addEventListener("input", () => { s.minutes = parseFloat(mins.value) || 0; });
-    return h("div", { class: "step" }, h("span", { class: "n" }, `${i + 1}.`), op, s.op === "wait" ? mins : model,
+    op.value = st.op;
+    op.addEventListener("change", () => { st.op = op.value; renderSim(); });
+    const model = h("input", { type: "text", class: "model", list: "scModels", value: st.model || "", placeholder: "model id", spellcheck: "false" });
+    model.addEventListener("input", () => { st.model = model.value; });
+    const m = h("input", { type: "number", min: "0", step: "1", value: st.minutes ?? 10 });
+    m.addEventListener("input", () => { st.minutes = parseFloat(m.value) || 0; });
+    return h("div", { class: "step" }, h("span", { class: "n" }, `${i + 1}.`), op, st.op === "wait" ? m : model,
       iconBtn("x", "Remove step", () => { SC.steps.splice(i, 1); if (!SC.steps.length) SC.steps.push({ op: "request", model: "" }); renderSim(); }, "ghost"));
   }));
-  const addExample = () => {
-    const run = D.rows.filter((r) => r.effective_gib > 0).sort((a, b) => b.effective_gib - a.effective_gib).slice(0, 3).map((r) => r.id);
-    if (!run.length) return toast("Give some models a size first.", "err");
-    SC.steps = [...run.map((m) => ({ op: "request", model: m })), ...run.map((m) => ({ op: "finish", model: m }))];
-    SC.sim = null; renderSim();
-  };
-  fill(el,
-    h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "Try the plan"), h("span", { class: "spacer" }),
-        btn("Example", addExample, "sm ghost"), btn("Add step", () => { SC.steps.push({ op: "request", model: "" }); renderSim(); }, "sm", "plus"),
-        btn("Run", runSim, "sm primary", "play")),
-      h("p", { class: "hint" }, "Runs the steps through the engine's pool router (every PC's GPUs, node picks, CPU models) without loading anything, with the Plan tab's reserve, protect time, kept-loaded models and sizes as they are now (saved or not). Loading takes the measured load time, or one second per GiB."),
-      h("datalist", { id: "scModels" }, ids.map((m) => h("option", { value: m }))),
-      steps),
-    SC.sim ? renderSimResult() : null);
+  const custom = h("details", { class: "card" }, h("summary", { class: "strong" }, "Custom steps"),
+    h("div", { class: "row", style: "gap:8px;margin:8px 0" }, btn("Add step", () => { SC.steps.push({ op: "request", model: "" }); renderSim(); }, "sm", "plus"),
+      btn("Run", runSim, "sm primary", "play")), steps);
+
+  fill(el, pick, replay, custom, SC.sim ? renderSimResult() : null);
 }
 async function runSim() {
-  const P = SC.plan;
   const clean = SC.steps.filter((s) => s.op === "wait" || (s.model || "").trim());
   if (!clean.length) return toast("Add a model to a step first.", "err");
+  const P = SC.plan;
   try {
-    SC.sim = await api("POST", "/api/schedule/simulate", { steps: clean.map((s) => ({ op: s.op, model: (s.model || "").trim(), minutes: s.minutes ?? 10 })),
-      plan: { cards: P.cards, reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, placement: P.placement, persistent: [...SC.persistent] }, sizes: SC.sizes });
-    SC.simAt = SC.sim.results.length - 1;
-    renderSim();
+    SC.sim = { kind: "custom", ...(await api("POST", "/api/schedule/simulate", { steps: clean.map((s) => ({ op: s.op, model: (s.model || "").trim(), minutes: s.minutes ?? 10 })),
+      plan: { cards: P.cards, reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, placement: P.placement, persistent: [...SC.persistent] }, sizes: SC.sizes })) };
+    SC.simAt = null; renderSim();
   } catch (e) { fail(e); }
 }
+/** The result: a summary, then one lane per GPU (grouped by PC) across the steps, then what each step did. */
 function renderSimResult() {
-  const R = SC.sim.results, at = R[Math.min(SC.simAt, R.length - 1)], st = at.state;
+  const S = SC.sim;
+  if (S.kind === "replay") {
+    if (!S.saved) return h("div", { class: "card" }, h("p", { class: "hint", style: "margin:0" }, S.note || "Nothing to replay."));
+    const sum = (x) => x && x.summary;
+    const row = (label, k, unit = "") => [label, `${sum(S.saved)[k]}${unit}`, S.draft ? `${sum(S.draft)[k]}${unit}` : null].filter((v) => v !== null);
+    const head = ["", "Saved plan", ...(S.draft ? ["Your changes"] : [])];
+    const info = S.info || {};
+    const which = S.draft && SC.simSide === "draft" ? S.draft : S.saved;
+    return h("div", {},
+      h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Replay: ${info.requests || 0} requests, last ${S.minutes >= 60 ? `${num(S.minutes / 60, 0)} h` : `${S.minutes} min`}`)),
+        h("p", { class: "hint" }, `${(info.models || []).length} models, ${info.stretches} busy stretches (requests to a model less than a minute apart count as one)${info.trimmed ? " · trimmed to the first 480 steps" : ""}.`),
+        h("div", { class: "table-wrap" }, simpleTable(head, [row("Model loads", "loads"), row("Models unloaded for another", "evictions"),
+          row("Requests that waited for room", "waits"), row("Time spent loading", "load_seconds", " s"), row("Loaded on the CPU", "on_cpu")])),
+        S.draft ? h("div", { class: "row", style: "gap:6px;margin-top:8px" }, ["saved", "draft"].map((k) => h("button", { class: `chip${(SC.simSide || "saved") === k ? " on" : ""}`,
+          onclick: () => { SC.simSide = k; renderSim(); } }, k === "saved" ? "Show the saved plan" : "Show your changes"))) : null),
+      simLanes(which.results));
+  }
+  return simLanes(S.results || []);
+}
+/** One lane per GPU, grouped by PC, a column per step: who is on the card after it, and how full it is. */
+function simLanes(R) {
+  if (!R.length) return null;
+  const ix = LIVEPC;
+  const cards = (R[0].state && R[0].state.cards) || [];
+  const pcName = (id) => (ix ? ix.cardPc(id).short : (String(id).includes(":") ? String(id).split(":")[0] : "This PC"));
+  const cardLabel = (id) => (ix ? ix.cardName(id) : `GPU ${id}`);
+  const at = SC.simAt == null ? R.length - 1 : Math.min(SC.simAt, R.length - 1);
+  const col = (i) => h("div", { class: `sim-col${i === at ? " sel" : ""}`, title: `${R[i].step}. ${R[i].op === "wait" ? R[i].note : `${R[i].op} ${R[i].model}`}: ${R[i].result}${R[i].note && R[i].op !== "wait" ? ` · ${R[i].note}` : ""}`,
+    onclick: () => { SC.simAt = i; renderSim(); } });
+  const resultMark = (r) => ({ loaded: "▲", queued: "⏸", error: "✕", unloaded: "▼" }[r.result] || "");
+  const groups = [];
+  for (const c of cards) { const pc = pcName(c.id); let g = groups.find((x) => x.pc === pc); if (!g) groups.push(g = { pc, cards: [] }); g.cards.push(c.id); }
+  const lane = (cid) => h("div", { class: "sim-lane" }, h("div", { class: "sim-lane-name", title: cid }, cardLabel(cid)),
+    h("div", { class: "sim-cells" }, R.map((r, i) => {
+      const c = (r.state.cards || []).find((x) => x.id === cid) || { cap_gib: 1, use: {}, models: [] };
+      const cell = col(i);
+      for (const m of c.models || []) {
+        const g = (c.use || {})[m] ?? 0;
+        cell.append(h("i", { style: `height:${Math.max(6, Math.min(100, (g / (c.cap_gib || 1)) * 100))}%; background:${segColor(m)}`, title: `${mname(m)}: ${num(g)} GiB` }));
+      }
+      return cell;
+    })));
+  const marks = h("div", { class: "sim-lane marks" }, h("div", { class: "sim-lane-name muted" }, "step"),
+    h("div", { class: "sim-cells" }, R.map((r, i) => { const c = col(i); c.textContent = resultMark(r); return c; })));
+  const cur = R[at];
   const table = h("table");
   renderTable(table, [
     { label: "#", num: true, cell: (r) => r.step },
-    { label: "Step", cell: (r) => (r.op === "wait" ? r.note : `${r.op} ${mname(r.model)}`) },
+    { label: "Step", cell: (r) => (r.op === "wait" ? r.note : h("span", {}, `${r.op} `, h("span", { class: "swatch", style: `--c:${segColor(r.model)}` }), mname(r.model))) },
     { label: "Result", cell: (r) => resultPill(r.result) },
-    { label: "GPU", cell: (r) => (r.on_cpu ? "CPU" : r.cards && r.cards.length ? r.cards.join(", ") : DASH) },
+    { label: "Where", cell: (r) => (r.on_cpu ? "CPU" : r.cards && r.cards.length ? r.cards.map((c) => `${pcName(c)} · ${cardLabel(c)}`).join(" + ") : DASH) },
     { label: "What happened", cell: (r) => [r.op === "wait" ? "" : r.note, ...(r.drained || []).map((d) => ` · then ${d}`)].join("") },
-  ], R, { key: null }, "", { onRow: (r) => { SC.simAt = R.indexOf(r); renderSim(); }, rowClass: (r) => (r === at ? "sel" : "") });
-  const sized = Object.fromEntries(st.running.map((r) => [r.id, r]));
-  const sizes = (id) => (SC.data.rows.find((r) => r.id === id) || {}).effective_gib || SC.sizes[id] || 0;
-  const cards = SC.sim.placement ? st.cards : [{ id: "pool", cap_gib: st.budget_gib, used_gib: st.used_gib, models: st.running.map((r) => r.id) }];
-  const usage = (id, c) => (c.use ? c.use[id] || 0
-    : SC.sim.placement ? (sizes(id) || c.cap_gib) / Math.max((sized[id] && sized[id].cards.length) || 1, 1) : sizes(id));
-  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `After step ${at.step}`), h("span", { class: "spacer" }),
-      h("span", { class: "hint" }, `${SC.sim.source === "engine" ? "the engine's own placement" : "estimate (the engine could not be asked)"} · clock ${num(st.clock_s / 60, 1)} min · click a row to look at another step`)),
-    cardBars(cards, usage),
-    st.queue.length ? h("p", { class: "hint" }, `Waiting: ${st.queue.join(", ")}`) : null,
-    h("div", { class: "table-wrap" }, table));
+  ], R, { key: null }, "", { onRow: (r) => { SC.simAt = R.indexOf(r); renderSim(); }, rowClass: (r) => (r === cur ? "sel" : "") });
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "GPUs over the steps"), h("span", { class: "spacer" }),
+      h("span", { class: "hint", style: "margin:0" }, `▲ loaded · ▼ unloaded · ⏸ waited · ✕ error · click a column or row · clock ${num((cur.state.clock_s || 0) / 60, 1)} min`)),
+    h("div", { class: "sim-grid" }, marks, groups.flatMap((g) => [h("div", { class: "sim-pc" }, g.pc), ...g.cards.map(lane)])),
+    h("p", { class: "hint", style: "margin:8px 0 4px" }, `After step ${cur.step}: `, cur.state.queue && cur.state.queue.length ? `waiting: ${cur.state.queue.map(mname).join(", ")} · ` : "",
+      `${(cur.state.running || []).length} model(s) loaded`),
+    h("div", { class: "table-wrap capped" }, table));
 }
 
 /** The ⋯ menu on a Live row. */

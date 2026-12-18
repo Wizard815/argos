@@ -70,6 +70,12 @@ DEFAULT_PLAN: dict[str, Any] = {
     # long. 0 = never. This is the schedule's counterpart to the assistant's
     # idle_unload_min: the timing lives here, not as a per-model ttl in the config.
     "idle_unload_min": 30,
+    # hold-back for "Any PC" models: a PC with a card this hot, or its CPU or RAM this full, is skipped while another
+    # PC has room (the engine's pool.holdBack)
+    "hold_back": True,
+    "hold_back_temp_c": 80,
+    "hold_back_cpu_percent": 90,
+    "hold_back_ram_percent": 92,
     "sizes": {},             # model id -> GiB, set by hand
     "measured": {},          # model id -> {"gib", "per_card", "at", "load_seconds"}, set by Measure
 }
@@ -185,7 +191,7 @@ def clean_plan(values: dict) -> dict:
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "share_guard", "protect_waits", "busy_guard", "dip_guard"):
+        if key in ("enabled", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -218,6 +224,12 @@ def clean_plan(values: dict) -> dict:
             out[key] = int(_num(v, key, 1))
             if out[key] > 99:
                 raise PlanError("dip_guard_percent must be at most 99 (%)")
+        elif key in ("hold_back_temp_c", "hold_back_cpu_percent", "hold_back_ram_percent"):
+            out[key] = int(_num(v, key, 1))
+            if key == "hold_back_temp_c" and out[key] > 110:
+                raise PlanError("hold_back_temp_c must be at most 110 (°C)")
+            if key != "hold_back_temp_c" and out[key] > 100:
+                raise PlanError(f"{key} must be at most 100 (%)")
         elif key == "busy_guard_percent":
             out[key] = int(_num(v, key, 1))
             if out[key] > 100:
@@ -424,6 +436,10 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
                         "maxDipPercent": int(plan.get("dip_guard_percent") or 50),
                         "minChats": int(plan.get("dip_guard_min_chats") or 1),
                         "maxWaitSeconds": int(plan.get("dip_guard_max_wait_s") or 60)}
+    pool["holdBack"] = {"enabled": bool(plan.get("hold_back", True)),
+                        "tempC": int(plan.get("hold_back_temp_c") or 80),
+                        "cpuPercent": int(plan.get("hold_back_cpu_percent") or 90),
+                        "ramPercent": int(plan.get("hold_back_ram_percent") or 92)}
     cpu = [m for m in dict.fromkeys(cpu_fallback or []) if m and keep(m)]
     if cpu:
         pool["cpuFallback"] = cpu

@@ -950,3 +950,23 @@ td.faded .place { opacity: .6; }
 button.chip[style*="--c"].on { background: var(--c); color: var(--bg); }
 button.pc-tag { font-family: inherit; cursor: pointer; }
 .gpu-card .head { flex-wrap: wrap; row-gap: 4px; }
+
+/* Plan page: a bar with Save, then one card per kind of rule */
+.plan-bar { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; position: sticky; top: 0; z-index: 2;
+  background: var(--bg, inherit); padding: 6px 0; }
+.plan-more { margin-top: 8px; }
+.plan-more > summary { cursor: pointer; font-size: 12px; }
+.guard { padding: 8px 0; border-top: 1px solid var(--border, rgba(127,127,127,.2)); }
+.guard:first-of-type { border-top: 0; }
+
+/* Simulate: one lane per GPU, a column per step */
+.sim-grid { display: flex; flex-direction: column; gap: 3px; overflow-x: auto; padding-bottom: 4px; }
+.sim-pc { font-size: 12px; font-weight: 600; margin-top: 6px; opacity: .8; }
+.sim-lane { display: flex; align-items: stretch; gap: 8px; }
+.sim-lane-name { width: 140px; flex: none; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; align-self: center; }
+.sim-cells { display: flex; gap: 2px; }
+.sim-col { width: 14px; height: 34px; display: flex; flex-direction: column-reverse; gap: 1px; cursor: pointer;
+  background: var(--surface-2, rgba(127,127,127,.08)); border-radius: 2px; }
+.sim-col i { display: block; width: 100%; border-radius: 1px; }
+.sim-col.sel { outline: 2px solid var(--accent, #4a9eff); }
+.sim-lane.marks .sim-col { height: 16px; background: none; font-size: 10px; line-height: 16px; text-align: center; display: block; }

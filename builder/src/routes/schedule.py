@@ -178,7 +178,8 @@ def schedule_simulate():
         # the engine's own router: node picks, node cards, CPU models and eviction exactly as a real swap
         engine_overrides = {"reserve_gib": plan["reserve_gib"], "protect_seconds": plan["protect_seconds"],
                             "persistent": list(plan["persistent"]),
-                            "sizes": {**{k: float(v) for k, v in plan["sizes"].items()}, **overrides}}
+                            "sizes": {**{k: float(v) for k, v in plan["sizes"].items()}, **overrides},
+                            "live": bool(d.get("live"))}  # start from what is loaded now
         try:
             results = engine_api.simulate(url, [{"op": s.get("op"), "model": (s.get("model") or "").strip(),
                                                  "minutes": float(s.get("minutes") or 0)} for s in steps],
@@ -205,6 +206,87 @@ def schedule_simulate():
                                                               for i, cap in eng.cards],
               budget_gib=round(eng.budget, 2), placement=bool(eng.cards),
               unknown=[m for m in sizes if not sizes[m]][:50])
+
+
+def replay_steps(rows: list[dict], since: float, gap_s: float = 60.0, max_steps: int = 480) -> tuple[list[dict], dict]:
+    """Real requests as simulator steps. Back-to-back requests to one model (less than ``gap_s`` apart) are one
+    busy stretch, so an hour of embeddings is a few steps, not thousands: each stretch is a request when it
+    starts and a finish when it ends, with waits for the time between. Returns the steps and what went in."""
+    spans: dict[str, list[list[float]]] = {}
+    n = 0
+    for r in sorted((r for r in rows if r.get("model") and r.get("ts") and r["ts"] >= since), key=lambda r: r["ts"]):
+        start, end = float(r["ts"]), float(r["ts"]) + max(float(r.get("duration_ms") or 0) / 1000, 0.5)
+        n += 1
+        mine = spans.setdefault(r["model"], [])
+        if mine and start - mine[-1][1] < gap_s:
+            mine[-1][1] = max(mine[-1][1], end)
+        else:
+            mine.append([start, end])
+    events = sorted([(a, "request", m) for m, ss in spans.items() for a, _ in ss] +
+                    [(b, "finish", m) for m, ss in spans.items() for _, b in ss], key=lambda e: (e[0], e[1] != "finish"))
+    steps: list[dict] = []
+    clock = since
+    for t, op, model in events:
+        if t - clock >= 30:
+            steps.append({"op": "wait", "minutes": round((t - clock) / 60, 2)})
+        clock = max(clock, t)
+        steps.append({"op": op, "model": model})
+    trimmed = len(steps) > max_steps
+    return steps[:max_steps], {"requests": n, "stretches": sum(len(v) for v in spans.values()),
+                               "models": sorted(spans), "trimmed": trimmed}
+
+
+def _sim_summary(results: list[dict]) -> dict:
+    loads = [r for r in results if r.get("result") == "loaded"]
+    return {"loads": len(loads), "evictions": sum(len(r.get("evicted") or []) for r in results),
+            "waits": sum(1 for r in results if r.get("result") == "queued"),
+            "load_seconds": round(sum(r.get("load_seconds") or 0 for r in loads), 1),
+            "on_cpu": sum(1 for r in loads if r.get("on_cpu"))}
+
+
+@bp.post("/api/schedule/replay")
+def schedule_replay():
+    """Replay the engine's real requests from the last ``minutes`` through its own pool router, twice: with the
+    saved plan, and with ``plan`` (the Plan tab as it is now) when given. Nothing loads."""
+    from ..telemetry import fetch_activity
+    c, d = ctx(), body()
+    url = c.settings.get("integrations").get("engine_url") or ""
+    if not url:
+        return err("the engine is not connected: replay needs its request history and its router")
+    try:
+        minutes = max(1.0, min(float(d.get("minutes") or 60), 24 * 60))
+        draft = {**c.plans.get(), **clean_plan(d.get("plan") or {})}
+    except (PlanError, TypeError, ValueError) as exc:
+        return err(str(exc))
+    since = time.time() - minutes * 60
+    rows: list[dict] = []
+    try:
+        page = fetch_activity(url, 0, limit=999, order="desc")
+        rows = page
+        # older pages until the window is covered (the engine keeps a few thousand)
+        while page and min(r["ts"] or 0 for r in page) > since and len(rows) < 20000:
+            low = min(r["source_id"] for r in page if r.get("source_id"))
+            page = [r for r in fetch_activity(url, max(low - 1000, 0), limit=999, order="asc") if r["source_id"] < low]
+            if not page:
+                break
+            rows += page
+    except Exception as exc:  # noqa: BLE001
+        return err(f"could not read the engine's requests: {exc}", 502)
+    steps, info = replay_steps(rows, since)
+    if not steps:
+        return ok(info=info, steps=0, saved=None, draft=None, note=f"No requests in the last {minutes:g} minutes.")
+    def run(plan):
+        ov = {"reserve_gib": plan["reserve_gib"], "protect_seconds": plan["protect_seconds"], "persistent": list(plan["persistent"]),
+              "sizes": {k: float(v) for k, v in plan["sizes"].items()}}
+        res = engine_api.simulate(url, steps, ov, timeout=60)
+        return {"summary": _sim_summary(res), "results": res}
+    try:
+        saved = run(c.plans.get())
+        changed = d.get("plan") is not None
+        other = run(draft) if changed else None
+    except Exception as exc:  # noqa: BLE001
+        return err(f"the engine could not simulate: {exc}", 502)
+    return ok(info=info, steps=len(steps), saved=saved, draft=other, minutes=minutes)
 
 
 # ----- measure -----------------------------------------------------------------------

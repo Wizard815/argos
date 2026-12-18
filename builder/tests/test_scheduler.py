@@ -139,6 +139,7 @@ def test_fragment_is_the_routing_block_engine_reads():
                     "protectWaitSeconds": 15, "maxWaitSeconds": 60, "placement": "auto",
                     "persistent": ["whisper"], "busyGuard": {"enabled": True, "minBusyPercent": 50},
                     "dipGuard": {"enabled": True, "maxDipPercent": 50, "minChats": 1, "maxWaitSeconds": 60},
+                    "holdBack": {"enabled": True, "tempC": 80, "cpuPercent": 90, "ramPercent": 92},
                     "sizes": {"a": 26.0, "whisper": 4.0}}
     assert text.startswith("# Written by Argos")
 
@@ -363,3 +364,17 @@ def test_estimate_buffer_comes_from_the_plan(tmp_path):
     with pytest.raises(scheduler.PlanError):
         plans.update({"buffer_percent": 150})
     plans.update({"buffer_gib": 1, "buffer_percent": 10})
+
+
+def test_hold_back_goes_to_the_engine_and_is_checked():
+    from src.scheduler import render_fragment
+    plan = {**DEFAULT_PLAN, "enabled": True, **clean_plan({"hold_back_temp_c": 75, "hold_back": "on"})}
+    text, _ = render_fragment(plan)
+    hb = yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]["holdBack"]
+    assert hb == {"enabled": True, "tempC": 75, "cpuPercent": 90, "ramPercent": 92}
+    for bad in ({"hold_back_temp_c": 200}, {"hold_back_cpu_percent": 150}, {"hold_back_ram_percent": 0}):
+        try:
+            clean_plan(bad)
+        except PlanError:
+            continue
+        raise AssertionError(f"accepted {bad}")

@@ -536,3 +536,24 @@ def test_live_names_the_pc_of_every_card_and_request(app, client):
 def test_live_this_pc_name_is_one_line(client):
     assert client.put("/api/gpu/names", json={"names": {"@this": "a\nb"}}).status_code == 400
     assert client.put("/api/gpu/names", json={"names": {"@other": "x"}}).status_code == 400
+
+
+def test_replay_merges_back_to_back_requests_into_busy_stretches():
+    from src.routes.schedule import replay_steps
+    t0 = 1_000_000.0
+    rows = [{"model": "embed", "ts": t0 + i * 5, "duration_ms": 1000} for i in range(100)]  # 100 calls, 5 s apart
+    rows += [{"model": "chat", "ts": t0 + 120, "duration_ms": 30000}, {"model": "chat", "ts": t0 + 900, "duration_ms": 1000}]
+    rows += [{"model": "old", "ts": t0 - 10, "duration_ms": 1000}]  # before the window
+    steps, info = replay_steps(rows, t0)
+    assert info["requests"] == 102 and info["models"] == ["chat", "embed"]
+    assert info["stretches"] == 3, "embed's 100 calls are one stretch; chat has two, 13 minutes apart"
+    ops = [(s["op"], s.get("model")) for s in steps if s["op"] != "wait"]
+    assert ops.count(("request", "embed")) == 1 and ops.count(("finish", "embed")) == 1
+    assert ops.count(("request", "chat")) == 2
+    assert any(s["op"] == "wait" for s in steps), "the quiet minutes between are waits"
+    assert steps[0] == {"op": "request", "model": "embed"}
+
+
+def test_replay_needs_the_engine(client):
+    r = client.post("/api/schedule/replay", json={"minutes": 60})
+    assert r.status_code == 400 and "engine" in r.get_json()["error"]
