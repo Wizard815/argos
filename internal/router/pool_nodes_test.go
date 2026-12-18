@@ -199,3 +199,32 @@ func TestPool_NodeOnlyModelWithNoNodeStaysHere(t *testing.T) {
 
 	assert.Equal(t, []string{"local"}, p.machinesFor("other"), "no node has it: llama-server says the file is missing")
 }
+
+func TestPool_NodeOnlyModelTooBigStillTriesItsNode(t *testing.T) {
+	// big.gguf (22 GiB guess) is listed only on pc2's 15 GiB card. It fits nowhere,
+	// but the load is tried on pc2, never counted on this machine's cards.
+	p, _ := newNodePool(t, map[string]float64{"big": 22},
+		map[string]string{"big": "/app/models/qwen/big.gguf"},
+		map[string][]string{"big": {"pc2"}})
+
+	assert.Equal(t, []string{"pc2:0"}, start(p, "big"))
+}
+
+func TestPool_TooBigWithThisMachineListedStaysHere(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"big": 70},
+		map[string]string{"big": "/app/models/qwen/big.gguf"},
+		map[string][]string{"big": {"pc2", "local"}})
+
+	assert.Equal(t, []string{"0", "1"}, start(p, "big"), "this machine is in its list: as before")
+}
+
+func TestPool_NodeSizeCountsEverySplitShard(t *testing.T) {
+	p, reg := newNodePool(t, nil,
+		map[string]string{"split": "/app/models/q/split-00001-of-00002.gguf"},
+		map[string][]string{"split": {"pc2"}})
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", ReserveGiB: 1,
+		GPUs:  []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16}},
+		Files: []nodes.File{{Path: "q/split-00001-of-00002.gguf", Bytes: 5 << 30}, {Path: "q/split-00002-of-00002.gguf", Bytes: 5 << 30}}}))
+
+	assert.InDelta(t, 10*1.2+1, p.sizeOn("split", "pc2"), 0.01, "both 5 GiB shards, not only the first")
+}

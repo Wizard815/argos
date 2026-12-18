@@ -881,10 +881,46 @@ func (p *poolSwapper) sizeOn(target, m string) float64 {
 	if s := p.sizes[target]; s > 0 {
 		return s
 	}
+	// a split GGUF: the node's copy of every shard counts, not just the first
+	if sm := shardPattern.FindStringSubmatch(filepath.Base(file)); sm != nil {
+		n, _ := strconv.Atoi(sm[3])
+		dir := filepath.Dir(file)
+		for i := 2; i <= n; i++ {
+			if b, ok := p.nodes.HasFile(m, filepath.Join(dir, fmt.Sprintf("%s-%05d-of-%s.gguf", sm[1], i, sm[3]))); ok {
+				bytes += b
+			}
+		}
+	}
 	if bytes <= 0 {
 		return 0
 	}
 	return float64(bytes)/(1<<30)*1.2 + 1
+}
+
+// tryAnywayCards is where target loads when it fits nowhere even after the
+// evictions: the load is tried and llama-server says whether it fits. A model
+// whose list leaves this machine out tries the first of its nodes that has
+// its file, so it is not counted on (and run against) this machine's cards
+// when its own size guess is only too high for the node.
+func (p *poolSwapper) tryAnywayCards(target string) []string {
+	ms := p.machinesFor(target)
+	if p.nodes != nil && len(ms) > 0 && !slices.Contains(ms, nodes.Local) {
+		for _, m := range ms {
+			if p.sizeOn(target, m) == 0 {
+				continue
+			}
+			var ids []string
+			for _, c := range p.allCards() {
+				if c.node == m {
+					ids = append(ids, c.id)
+				}
+			}
+			if len(ids) > 0 {
+				return ids
+			}
+		}
+	}
+	return cardIDs(p.allowedCards(target))
 }
 
 // onNode reports whether id was placed on another machine.
@@ -1092,7 +1128,7 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 	if len(p.cards) > 0 {
 		ok, cards := p.fits(target, staying)
 		if !ok {
-			cards = cardIDs(p.allowedCards(target))
+			cards = p.tryAnywayCards(target)
 		}
 		p.placed[target] = cards
 		delete(p.shares, target)

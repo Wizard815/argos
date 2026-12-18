@@ -158,6 +158,16 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 			InFlight:   sched.InFlight[id],
 			Persistent: p.persistent[id],
 		}
+		if m.SizeGiB == 0 && p.nodes != nil {
+			// a model with no size here (its file is only on a node): the node's guess,
+			// so the page does not show 0 GiB for a model that fills a card
+			for _, mc := range p.machinesFor(id) {
+				if s := p.sizeOn(id, mc); s > 0 {
+					m.SizeGiB = s
+					break
+				}
+			}
+		}
 		if st, ok := running[id]; ok {
 			m.State = string(st)
 			m.OnCPU = p.onCPU[id] || p.cpuOnly[id]
