@@ -5563,7 +5563,7 @@ function slotsCard(models) {
   return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Slots"), h("span", { class: "spacer" }),
       h("span", { class: "hint" }, "each ID of a model run with -np, from its log · Logs → per slot for one ID's lines")),
     multi.map((m) => h("div", { style: "margin-bottom:10px" },
-      h("div", { class: "row", style: "gap:8px; margin:4px 0" }, h("span", { class: "swatch", style: `--c:${segColor(m.model)}` }), h("span", { class: "strong mono-sm", title: m.model }, mname(m.model))),
+      h("div", { class: "row", style: "gap:8px; margin:4px 0" }, h("span", { class: "swatch", style: `--c:${segColor(m.model)}` }), h("span", { class: "strong mono-sm", "data-model": m.model, title: `${m.model}\nRight-click: the model's menu` }, mname(m.model))),
       h("div", { class: "table-wrap" }, slotTable(m.slots)))));
 }
 /** "prefill 40%", "generating" or "idle": what a slot is doing as of its log's last line. */
@@ -8609,10 +8609,10 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false) {
           c.busy ? `busy with other work ${num(c.other_busy_pct, 0)}%` : `${num(c.busy_pct, 0)}% busy`) : null),
       nums,
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
-        parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}` })),
+        parts.map((p) => h("i", { "data-model": p.id, style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}\nRight-click: the model's menu` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
           title: `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
-      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { style: `--c:${segColor(p.id)}`, title: p.id }, `${mname(p.id)} ${num(p.gib)}`)),
+      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { "data-model": p.id, style: `--c:${segColor(p.id)}`, title: `${p.id}\nRight-click: the model's menu` }, `${mname(p.id)} ${num(p.gib)}`)),
         other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
         other && !c.node ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
@@ -8990,7 +8990,7 @@ function chatsNowCard() {
       const speeds = answering.map((x) => x.gen_tokens_per_second).filter(Boolean);
       const spread = speeds.length > 1 ? Math.max(...speeds) / Math.max(Math.min(...speeds), 0.01) : 1;
       return h("div", { style: "margin:8px 0 12px" },
-        h("div", { class: "row", style: "gap:8px;align-items:center" }, h("b", { class: "mono-sm", title: m.model }, mname(m.model)),
+        h("div", { class: "row", style: "gap:8px;align-items:center" }, h("b", { class: "mono-sm", "data-model": m.model, title: `${m.model}\nRight-click: the model's menu` }, mname(m.model)),
           LIVEPC ? placeCell(LIVEPC.modelPlace(m.model), LIVEPC, { none: "" }) : null,
           h("span", { class: "chip" }, `${m.slots.length} of ${m.parallel} slot${m.parallel > 1 ? "s" : ""} busy`),
           m.answer_first ? h("span", { class: "chip", title: "A long new prompt waits while another chat on this model answers (Plan → answer first)" }, "answer first") : null,
@@ -9029,6 +9029,7 @@ function machinesBlock(ix, P, L, cards, usage) {
 }
 function renderLive() {
   const el = $("#scLive"), L = SC.live;
+  bindLiveContextMenu(el);
   if (!L) return fill(el, h("div", { class: "empty" }, "Loading…"));
   if (!L.connected) {
     return fill(el, h("div", { class: "card" }, h("div", { class: "empty" }, h("b", {}, "Not connected."), h("br"), L.error || "",
@@ -9048,7 +9049,7 @@ function renderLive() {
   const rows = P.models.slice().sort((a, b) => (a.state === "stopped") - (b.state === "stopped") || a.id.localeCompare(b.id));
   const table = h("table");
   renderTable(table, [
-    { label: "Model", cell: (m) => h("td", { class: "cell-model", title: m.id }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
+    { label: "Model", cell: (m) => h("td", { class: "cell-model", "data-model": m.id, title: `${m.id}\nRight-click: the model's menu` }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
       return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
@@ -9348,6 +9349,20 @@ async function watchLoad(id) {
       if (m.state === "stopped" && Date.now() - t0 > 8000) { toast(`${id} did not start. Check its log: ⋯ → Check logs.`, "err"); loadLive(); return; }
     } catch { return; }
   }
+}
+/** Right-click a model's name anywhere on the Live view (the GPU cards, Chats right now, the models table):
+ * the same menu as its ⋯ button. Bound once to the view; each name carries data-model. */
+function bindLiveContextMenu(el) {
+  if (!el || el.dataset.ctxBound) return;
+  el.dataset.ctxBound = "1";
+  el.addEventListener("contextmenu", (e) => {
+    const t = e.target.closest("[data-model]");
+    const P = SC.live && SC.live.pool;
+    const m = t && P && (P.models || []).find((x) => x.id === t.dataset.model);
+    if (!m) return;  // not a model, or one the engine does not list: the browser's own menu
+    e.preventDefault();
+    liveMenu(t, m);
+  });
 }
 function liveMenu(anchor, m) {
   const loaded = m.state === "ready" || m.state === "starting";
