@@ -36,6 +36,8 @@ services:
       - ARGOS_NODE_ADVERTISE=${ARGOS_NODE_ADVERTISE:?set ARGOS_NODE_ADVERTISE to http://<this PC's LAN IP>:8089}
       - ARGOS_NODE_LLAMA_SERVER=${ARGOS_NODE_LLAMA_SERVER:-/app/llama-server}
       - ARGOS_NODE_RESERVE_GIB=${ARGOS_NODE_RESERVE_GIB:-1}
+      - ARGOS_NODE_PC=${ARGOS_NODE_PC:-}            # the PC's name: nodes on one PC show as one PC
+      - ARGOS_NODE_GPU_NAMES=${ARGOS_NODE_GPU_NAMES:-}  # names for cards the driver leaves unnamed
       # split across PCs: listen inside the container, tell Argos the link address
       - ARGOS_NODE_RPC_HOST=0.0.0.0
       - ARGOS_NODE_RPC_ADVERTISE=${RPC_LINK_IP:-127.0.0.1}

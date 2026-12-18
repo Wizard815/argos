@@ -38,6 +38,8 @@ services:
       - ARGOS_NODE_NAME=${ARGOS_NODE_NAME:?set ARGOS_NODE_NAME, e.g. pc2-t400}
       - ARGOS_NODE_ADVERTISE=${ARGOS_NODE_ADVERTISE:?set ARGOS_NODE_ADVERTISE to http://<this PC's LAN IP>:<NODE_PORT>}
       - ARGOS_NODE_RESERVE_GIB=${ARGOS_NODE_RESERVE_GIB:-0.5}
+      - ARGOS_NODE_PC=${ARGOS_NODE_PC:-}            # the PC's name: nodes on one PC show as one PC
+      - ARGOS_NODE_GPU_NAMES=${ARGOS_NODE_GPU_NAMES:-}  # names for cards the driver leaves unnamed
       - ARGOS_NODE_RPC_HOST=0.0.0.0
       - ARGOS_NODE_RPC_ADVERTISE=${RPC_LINK_IP:-127.0.0.1}
       - ARGOS_NODE_RPC_PORT=${RPC_PORT:-50053}
