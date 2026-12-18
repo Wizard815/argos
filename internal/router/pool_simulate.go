@@ -150,7 +150,11 @@ func (p *poolSwapper) simulate(steps []SimStep, o SimOverrides, running []string
 			where = "on the CPU"
 		} else if len(res.Cards) > 0 && s.onNode(model) {
 			n, _ := nodes.SplitCard(res.Cards[0])
-			where = "on " + n + " GPU " + strings.Join(res.Cards, ",")
+			ids := make([]string, len(res.Cards))
+			for i, c := range res.Cards {
+				_, ids[i] = nodes.SplitCard(c)
+			}
+			where = "on " + n + " GPU " + strings.Join(ids, ",")
 		}
 		res.Note = fmt.Sprintf("loaded %s in %.0fs", where, took.Seconds())
 		if len(evict) > 0 {
