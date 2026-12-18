@@ -5132,20 +5132,129 @@ function askAboutEvent(ev) {
   [{ label: "Close", run: (c) => c() }]);
   ask();
 }
+// Events: errors and warnings first, the same message folded into one line with its count, routine noise hidden.
+const EV_ROUTINE = [/^applied the scheduling plan/, /host facts changed/, /^converted .* -> WAV/, / loaded on GPU /, / unloaded$/,
+  /^loaded the assistant's chat model/, /^chat reset/, /^rescanned the models folder/];
+const isRoutine = (e) => e.level === "info" && EV_ROUTINE.some((re) => re.test(e.message));
+// "GPU codebox:0" and "GPU 0,1" in old messages read with the cards' names now ("codebox · Radeon Pro VII")
+const evText = (msg) => (!LIVEPC ? msg : msg.replace(/GPU ((?:[a-z0-9_-]+:)?\d+(?:,(?:[a-z0-9_-]+:)?\d+)*)/g, (_, ids) =>
+  ids.split(",").map((id) => `${LIVEPC.cardPc(id).short} · ${LIVEPC.cardName(id)}`).join(" + ")));
+// the same message with its numbers taken out is the same event ("loaded in 12s" and "loaded in 9s")
+const evKey = (e) => `${e.kind}|${e.level}|${e.message.replace(/\d+(\.\d+)?/g, "#").replace(/“[^”]*”/g, "“…”")}`;
+let EVK = "";  // the kind chip picked
 async function loadEvents() {
-  const qs = new URLSearchParams({ limit: "500" });
-  for (const [k, id] of [["kind", "#eKind"], ["level", "#eLevel"], ["q", "#eQuery"]]) if ($(id).value.trim()) qs.set(k, $(id).value.trim());
+  const qs = new URLSearchParams({ limit: "2000" });
+  for (const [k, id] of [["level", "#eLevel"], ["q", "#eQuery"]]) if ($(id).value.trim()) qs.set(k, $(id).value.trim());
+  if ($("#eKind").value.trim()) EVK = $("#eKind").value.trim();
   let res;
   try { res = await api("GET", `/api/events?${qs}`); } catch (e) { fail(e); return; }
   lastEvents = res.events;
+  for (const id of ["#eRoutine", "#eFold"]) { const el = $(id); if (el && !el.dataset.wired) { el.dataset.wired = "1"; el.addEventListener("change", () => loadEvents()); } }
+  const routine = $("#eRoutine") && $("#eRoutine").checked, fold = !$("#eFold") || $("#eFold").checked;
+  const all = res.events.filter((e) => routine || !isRoutine(e));
+  // kind chips, with counts, for what is shown
+  const kinds = Object.entries(all.reduce((a, e) => { a[e.kind] = (a[e.kind] || 0) + 1; return a; }, {})).sort((x, y) => y[1] - x[1]);
+  const hiddenN = res.events.length - all.length;
+  fill($("#eChips"), [["", `All ${all.length}`], ...kinds.map(([k, n]) => [k, `${k} ${n}`])].map(([k, l]) => h("button", { class: `chip${EVK === k ? " on" : ""}`,
+    onclick: () => { EVK = k; $("#eKind").value = ""; loadEvents(); } }, l)),
+    hiddenN && !routine ? h("span", { class: "muted", style: "margin-left:6px" }, `${hiddenN} routine hidden`) : null);
+  const shown = all.filter((e) => !EVK || e.kind === EVK);
+  // fold: one row per message, newest first, with how often and when it first and last happened
+  let rows = shown.map((e) => ({ ...e, n: 1, first: e.ts, last: e.ts, items: [e] }));
+  if (fold) {
+    const by = new Map();
+    for (const e of shown) { const k = evKey(e); const g = by.get(k);
+      if (g) { g.n++; g.first = Math.min(g.first, e.ts); g.items.push(e); } else by.set(k, { ...e, n: 1, first: e.ts, last: e.ts, items: [e] }); }
+    rows = [...by.values()];
+  }
+  const rank = { error: 0, warn: 1, info: 2 };
+  const problems = rows.filter((r) => r.level !== "info").sort((x, y) => rank[x.level] - rank[y.level] || y.last - x.last);
+  fill($("#eTop"), problems.length ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Errors and warnings"), h("span", { class: "spacer" }),
+    h("span", { class: "hint", style: "margin:0" }, `${problems.length}${fold ? " different" : ""}, newest first`)),
+    h("div", { class: "stack", style: "gap:6px" }, problems.slice(0, 12).map((r) => h("div", { class: "row", style: "gap:8px;align-items:flex-start" },
+      h("span", { class: `pill ${r.level === "error" ? "bad" : "warn"}` }, r.level), h("span", { class: "chip" }, r.kind),
+      h("span", { style: "flex:1" }, evText(r.message), r.n > 1 ? h("span", { class: "muted" }, ` ×${r.n}`) : null),
+      h("span", { class: "muted nowrap", title: new Date(r.last * 1000).toLocaleString() }, ago(r.last)),
+      iconBtn("message", "Ask the assistant about this", () => askAboutEvent(r), "ghost"))))) : null);
   const lvl = { error: "bad", warn: "warn", info: "" };
+  const detail = (r) => { const d = r.items.slice(0, 20).map((e) => `${new Date(e.ts * 1000).toLocaleString()}  ${e.message}${e.data ? `\n    ${typeof e.data === "string" ? e.data : JSON.stringify(e.data)}` : ""}`).join("\n");
+    modal(`${r.kind}: ${r.n} time${r.n === 1 ? "" : "s"}`, h("pre", { class: "pre", style: "max-height:60vh;overflow:auto;white-space:pre-wrap" }, d + (r.n > 20 ? `\n… and ${r.n - 20} more` : "")), [{ label: "Close", run: (c) => c() }]); };
   renderTable($("#evTable"), [
-    { key: "ts", label: "When", cell: (e) => h("span", { class: "muted", title: new Date(e.ts * 1000).toLocaleString() }, new Date(e.ts * 1000).toLocaleString()) },
-    { key: "level", label: "Level", cell: (e) => h("span", { class: `pill ${lvl[e.level] || ""}` }, e.level) },
-    { key: "kind", label: "Kind", cell: (e) => h("span", { class: "chip" }, e.kind) },
-    { label: "Message", cell: (e) => h("td", { style: "white-space:normal;min-width:280px" }, e.message) },
-    { label: "", cell: (e) => h("td", { class: "actions" }, iconBtn("message", "Ask the assistant about this entry", () => askAboutEvent(e), "ghost")) },
-  ], res.events, { key: null, asc: false }, "Nothing logged yet.");
+    { key: "last", label: "Last", sort: (r) => r.last, cell: (r) => h("span", { class: "muted nowrap", title: new Date(r.last * 1000).toLocaleString() }, ago(r.last)) },
+    { key: "level", label: "", cell: (r) => (r.level === "info" ? h("span", { class: "muted" }, "·") : h("span", { class: `pill ${lvl[r.level] || ""}` }, r.level)) },
+    { key: "kind", label: "Kind", cell: (r) => h("span", { class: "chip" }, r.kind) },
+    { label: "What happened", cell: (r) => h("td", { style: "white-space:normal;min-width:280px" }, evText(r.message),
+      r.n > 1 ? h("span", { class: "muted" }, ` ×${r.n} · first ${ago(r.first)}`) : null) },
+    { label: "", cell: (r) => h("td", { class: "actions" }, iconBtn("eye", "Every time it happened, with its details", () => detail(r), "ghost"),
+      iconBtn("message", "Ask the assistant about this entry", () => askAboutEvent(r), "ghost")) },
+  ], rows, { key: "last", asc: false }, routine ? "Nothing logged yet." : "Nothing but routine events. Turn on Show routine to see them.");
+}
+
+// ----- Usage → Overview: what the models were asked for, by whom, over a range -------------------------------
+const UO = { range: (() => { try { return localStorage.getItem("usageRange") || "24h"; } catch (e) { return "24h"; } })(), data: null };
+const UO_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]];
+const kfmt = (n) => (n >= 1e6 ? `${num(n / 1e6, 1)}M` : n >= 1e4 ? `${num(n / 1e3, 0)}k` : num(n || 0, 0));
+async function loadUsageOverview() {
+  fill($("#uoRange"), UO_RANGES.map(([v, l]) => h("button", { class: UO.range === v ? "on" : "", onclick: () => {
+    UO.range = v; try { localStorage.setItem("usageRange", v); } catch (e) { /* private window */ } loadUsageOverview(); } }, l)));
+  try { UO.data = await api("GET", `/api/usage?range=${UO.range}`); } catch (e) { fill($("#uoBody"), h("div", { class: "card" }, h("p", { class: "hint" }, e.message))); return; }
+  if (!LIVEPC) { try { const L = await api("GET", "/api/schedule/live"); LIVEPC = pcIndex(L, L.pool); } catch (e) { /* names stay ids */ } }
+  renderUsageOverview();
+}
+function renderUsageOverview() {
+  const d = UO.data, t = d.total;
+  const tile = (label, value, sub = "") => h("div", { class: "stat" }, h("div", { class: "k" }, label), h("div", { class: "v" }, value), sub ? h("div", { class: "muted", style: "font-size:11px" }, sub) : null);
+  const tiles = h("div", { class: "stats", style: "grid-template-columns:repeat(auto-fill,minmax(170px,1fr));margin-bottom:12px" },
+    tile("Requests", kfmt(t.requests), `${t.models} model${t.models === 1 ? "" : "s"} · ${t.apps} app${t.apps === 1 ? "" : "s"}`),
+    tile("Tokens in", kfmt(t.input_tokens), "prompts, documents, audio"),
+    tile("Tokens out", kfmt(t.output_tokens), "answers"),
+    tile("Errors", t.errors ? h("span", { style: "color:var(--red)" }, kfmt(t.errors)) : "0", t.requests ? `${num((t.errors / t.requests) * 100, 1)}% of requests` : ""),
+    tile("Busiest model", t.busiest ? mname(t.busiest) : DASH, t.busiest && d.models[0] ? `${kfmt(d.models[0].requests)} requests` : ""));
+  // requests over time, stacked by model
+  const tl = d.timeline, n = tl.series.length ? tl.series[0].counts.length : 0;
+  const tot = Array.from({ length: n }, (_, i) => tl.series.reduce((a, s) => a + s.counts[i], 0));
+  const peak = Math.max(1, ...tot);
+  const colOf = (m) => (m === "other" ? "var(--muted, #888)" : segColor(m));
+  const when = (i) => new Date((tl.start + i * tl.step) * 1000);
+  const fmtWhen = (dt) => (tl.step * n > 2 * 86400 ? dt.toLocaleDateString([], { month: "short", day: "numeric" }) : dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  const bars = h("div", { class: "uo-bars" }, Array.from({ length: n }, (_, i) => h("div", { class: "uo-bar", title: `${fmtWhen(when(i))}: ${tot[i]} request${tot[i] === 1 ? "" : "s"}\n` +
+      tl.series.filter((s) => s.counts[i]).map((s) => `${s.model === "other" ? "other models" : mname(s.model)}: ${s.counts[i]}`).join("\n") },
+    tl.series.map((s) => (s.counts[i] ? h("i", { style: `height:${(s.counts[i] / peak) * 100}%;background:${colOf(s.model)}` }) : null)))));
+  const legend = h("div", { class: "vbar-legend" }, tl.series.map((s) => h("span", { style: `--c:${colOf(s.model)}`, "data-model": s.model === "other" ? null : s.model }, s.model === "other" ? "other models" : mname(s.model))));
+  const timeline = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Requests over time"), h("span", { class: "spacer" }),
+    h("span", { class: "hint", style: "margin:0" }, n ? `${fmtWhen(when(0))} – now · peak ${peak} per ${tl.step >= 3600 ? `${num(tl.step / 3600, 0)} h` : `${num(tl.step / 60, 0)} min`}` : "")),
+    t.requests ? [bars, legend] : h("p", { class: "hint" }, "No requests in this range."));
+  // per model
+  const where = (id) => { const m = ((SC.live && SC.live.pool && SC.live.pool.models) || []).find((x) => x.id === id);
+    return m && m.state !== "stopped" && LIVEPC ? placeCell(LIVEPC.modelPlace(id), LIVEPC, { none: DASH }) : h("span", { class: "muted" }, m ? "not loaded" : DASH); };
+  const mt = h("table");
+  renderTable(mt, [
+    { key: "model", label: "Model", sort: (r) => r.model, cell: (r) => h("td", { class: "cell-model", "data-model": r.model, title: r.model }, h("span", { class: "swatch", style: `--c:${segColor(r.model)}` }), mname(r.model),
+      r.apps.length ? h("div", { class: "cell-sub" }, `from ${r.apps.join(", ")}`) : null) },
+    { key: "requests", label: "Requests", num: true, sort: (r) => r.requests, cell: (r) => kfmt(r.requests) },
+    { key: "tin", label: "Tokens in", num: true, sort: (r) => r.input_tokens, cell: (r) => kfmt(r.input_tokens) },
+    { key: "tout", label: "Tokens out", num: true, sort: (r) => r.output_tokens, cell: (r) => (r.output_tokens ? kfmt(r.output_tokens) : DASH) },
+    { key: "tps", label: "Speed", num: true, sort: (r) => r.tps_avg || 0, cell: (r) => (r.tps_avg ? `${num(r.tps_avg, 0)} t/s` : DASH) },
+    { key: "p95", label: "Slowest 5%", num: true, sort: (r) => r.seconds_p95 || 0, cell: (r) => (r.seconds_p95 != null ? `${num(r.seconds_p95, r.seconds_p95 < 10 ? 1 : 0)} s` : DASH) },
+    { key: "err", label: "Errors", num: true, sort: (r) => r.errors, cell: (r) => (r.errors ? h("span", { class: "bad" }, r.errors) : DASH) },
+    { label: "Running on", cell: (r) => h("td", {}, where(r.model)) },
+    { key: "last", label: "Last", sort: (r) => r.last_ts, cell: (r) => ago(r.last_ts) },
+  ], d.models, { key: "requests", asc: false }, "No requests in this range.");
+  const at = h("table");
+  renderTable(at, [
+    { key: "app", label: "App", sort: (r) => r.app, cell: (r) => h("b", {}, r.app) },
+    { key: "requests", label: "Requests", num: true, sort: (r) => r.requests, cell: (r) => kfmt(r.requests) },
+    { key: "tokens", label: "Tokens", num: true, sort: (r) => r.tokens, cell: (r) => kfmt(r.tokens) },
+    { key: "err", label: "Errors", num: true, sort: (r) => r.errors, cell: (r) => (r.errors ? h("span", { class: "bad" }, r.errors) : DASH) },
+    { label: "Mostly asks", cell: (r) => h("td", { style: "white-space:normal" }, r.models.map((m) => h("span", { class: "chip", style: "margin:1px" }, `${mname(m.model)} ${kfmt(m.requests)}`))) },
+    { key: "last", label: "Last", sort: (r) => r.last_ts, cell: (r) => ago(r.last_ts) },
+  ], d.apps, { key: "requests", asc: false }, "No apps in this range.");
+  $("#uoNote").textContent = "from the engine's request history · right-click a model for its menu";
+  bindLiveContextMenu($("#uoBody"));
+  fill($("#uoBody"), tiles, timeline,
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Models")), h("div", { class: "table-wrap capped" }, mt)),
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Apps"), h("span", { class: "spacer" }), h("span", { class: "hint", style: "margin:0" }, "who calls what, by each request's app name or address")),
+      h("div", { class: "table-wrap" }, at)));
 }
 
 async function refreshLogsNav() {
@@ -5172,8 +5281,9 @@ function wireUsageControls() {
   };
 }
 function loadLogs() {
-  const pane = $(".tabs[data-tabs=logs] button.on")?.dataset.pane || "gpu";
+  const pane = $(".tabs[data-tabs=logs] button.on")?.dataset.pane || "overview";
   wireUsageControls();
+  if (pane === "overview") return loadUsageOverview();
   if (pane === "gpu") return loadGpu();
   if (pane === "requests") return loadRequests();
   if (pane === "offargos") return loadOffArgos();

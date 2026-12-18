@@ -560,7 +560,7 @@
         </div>
       </div>
       <div class="tabs" data-tabs="logs">
-        <button data-pane="gpu" class="on">GPU</button><button data-pane="requests">Requests</button><button data-pane="events">Events</button><button data-pane="offargos">Off-Argos</button>
+        <button data-pane="overview" class="on">Overview</button><button data-pane="gpu">GPUs</button><button data-pane="events">Events</button>
       </div>
       <div class="pane" data-pane="offargos">
         <div class="card">
@@ -573,7 +573,14 @@
         </div>
         <div id="oaWatch"></div>
       </div>
-      <div class="pane on" data-pane="gpu">
+      <div class="pane on" data-pane="overview">
+        <div class="row" style="margin-bottom:12px">
+          <div class="seg" id="uoRange" role="group" aria-label="Range"></div>
+          <span class="hint" id="uoNote" style="margin:0"></span>
+        </div>
+        <div id="uoBody"></div>
+      </div>
+      <div class="pane" data-pane="gpu">
         <div class="row" style="margin-bottom:12px">
           <div class="seg" id="gRange" role="group" aria-label="Range"></div>
           <div class="seg" id="gPc" role="group" aria-label="Which PC" hidden title="Which PC's GPUs to show: each PC in the cluster, or all of them"></div>
@@ -604,6 +611,8 @@
           <select id="eKind" style="width:auto" aria-label="Kind"><option value="">All kinds</option><option>launch</option><option>bench</option><option>profile</option><option>download</option><option>assistant</option><option>telemetry</option><option>export</option><option>settings</option><option>inventory</option><option>schedule</option><option>measure</option></select>
           <select id="eLevel" style="width:auto" aria-label="Level"><option value="">All levels</option><option value="error">Errors</option><option value="warn">Warnings</option><option value="info">Info</option></select>
           <input type="search" id="eQuery" placeholder="Search messages…" style="width:240px">
+          <label class="check" title="Plan applied, host facts changed, audio converted, models loading: hidden unless this is on"><input type="checkbox" id="eRoutine"> Show routine</label>
+          <label class="check" title="Each different message once, with how often it happened"><input type="checkbox" id="eFold" checked> Fold repeats</label>
         </div>
         <div class="card">
           <div class="row" style="flex-wrap:nowrap">
@@ -612,6 +621,8 @@
           </div>
           <div id="eAnswer"></div>
         </div>
+        <div class="chips" id="eChips" style="margin-bottom:10px"></div>
+        <div id="eTop"></div>
         <div class="card"><div class="table-wrap"><table id="evTable"></table></div></div>
       </div>
     </section>

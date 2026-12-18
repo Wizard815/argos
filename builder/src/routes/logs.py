@@ -250,6 +250,17 @@ def request_action(inflight_id, action):
     return ok()
 
 
+@bp.get("/api/usage")
+def usage_summary():
+    """Totals, per model, per app and a timeline of requests over ``range`` (the Usage page)."""
+    from ..usage import summarize
+    a = request.args
+    span = RANGES.get(a.get("range", "24h"), RANGES["24h"])[0]
+    now = time.time()
+    rows = ctx().store.list_requests(since=now - span, limit=100000)
+    return ok(range=a.get("range", "24h"), **summarize(rows, now - span, now))
+
+
 @bp.get("/api/requests")
 def requests_list():
     a = request.args

@@ -970,3 +970,9 @@ button.pc-tag { font-family: inherit; cursor: pointer; }
 .sim-col i { display: block; width: 100%; border-radius: 1px; }
 .sim-col.sel { outline: 2px solid var(--accent, #4a9eff); }
 .sim-lane.marks .sim-col { height: 16px; background: none; font-size: 10px; line-height: 16px; text-align: center; display: block; }
+
+/* Usage overview: requests over time, stacked by model */
+.uo-bars { display: flex; align-items: flex-end; gap: 2px; height: 140px; margin: 4px 0 8px; }
+.uo-bar { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; min-width: 3px;
+  background: var(--surface-2, rgba(127,127,127,.06)); border-radius: 2px; }
+.uo-bar i { display: block; width: 100%; }
