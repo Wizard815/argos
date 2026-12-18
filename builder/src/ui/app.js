@@ -4690,8 +4690,9 @@ function nodeGpuBar(pc, g, names) {
   const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
   const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
   const pct = Math.max(0, Math.min(100, (used / total) * 100));
-  const key = `${pc}:${g.gpu}`, label = names[key] || `GPU${g.gpu}`;
-  const title = `${pc} · ${label !== `GPU${g.gpu}` ? label + " · " : ""}GPU${g.gpu} ${g.name || ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+  // a PC can have two nodes (codebox: a ROCm node and a CUDA node), so the card's own node keys its name
+  const key = `${g.machine || pc}:${g.gpu}`, label = names[key] || shortGpu(g.name) || `GPU${g.gpu}`;
+  const title = `${pc} · ${label}${g.name && shortGpu(g.name) !== label ? ` (${g.name})` : ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
     + (g.util != null ? `\n${Math.round(g.util)}% busy` : "") + (g.temp_c != null ? `\n${Math.round(g.temp_c)}°C` : "")
     + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "") + `\n(read by ${g.source === "peer" ? "its own Argos" : "argos-node"})\nClick the name to rename this card.`;
   const temp = g.temp_c;
@@ -7439,6 +7440,7 @@ async function loadNodes() {
   try { ND.mode = await api("GET", "/api/cluster/mode"); } catch (e) { ND.mode = null; }
   try { ND.files = Object.fromEntries((await api("GET", "/api/nodes/files")).nodes.map((n) => [n.name, n.files])); } catch (e) { ND.files = {}; }
   try {
+    try { ND.names = (await api("GET", "/api/gpu/latest")).names || {}; } catch (e) { ND.names = ND.names || {}; }
     ND.data = await api("GET", "/api/nodes");
     const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
     $("#navNodes").textContent = ND.data.nodes.length ? ` ${on}/${ND.data.nodes.length}` : "";
@@ -7654,8 +7656,15 @@ function renderNodes() {
         + "The guide is in Help → GPU nodes (docs/kb/guides/routing/gpu-nodes.md).")));
   }
   if (!d.placement) out.push(h("p", { class: "hint" }, "The pool does not place models on cards (no pool router, or placement: off), so nodes are not used."));
-  out.push(ndMachine("This machine", h("span", { class: "pill ok" }, "main"), d.local));
-  for (const n of d.nodes) {
+  // one PC per heading: a node names its PC (ARGOS_NODE_PC); this PC's own nodes (the P4's CUDA node) come right
+  // after it, then the other PCs, each PC's nodes together, so "codebox" and "codebox-t400" read as one PC
+  const thisName = (ND.names && ND.names["@this"]) || "";
+  const pcOf = (n) => (n.host && !/^[0-9a-f]{12}$/.test(n.host) ? n.host : n.name);
+  const onThis = (n) => thisName && pcOf(n).toLowerCase() === thisName.toLowerCase();
+  const gpuLabel = (n, g) => (ND.names && ND.names[`${n.name}:${g.id}`]) || shortGpu(g.name) || `GPU ${g.id}`;
+  out.push(ndMachine(`${thisName || "This PC"} · ${(d.local || []).length} GPU${(d.local || []).length === 1 ? "" : "s"}`, h("span", { class: "pill ok" }, "main: runs Argos"), d.local));
+  const sorted = [...d.nodes].sort((a, b) => (onThis(b) - onThis(a)) || pcOf(a).localeCompare(pcOf(b)) || a.name.localeCompare(b.name));
+  for (const n of sorted) {
     const sub = [h("span", { class: `pill ${n.online ? "ok" : "bad"}` }, n.online ? "online" : `offline · last seen ${ago(Date.parse(n.last_seen) / 1000)}`),
       svSmall(`${n.url}${n.backend ? ` · ${n.backend}` : ""}${n.version ? ` · argos-node ${n.version}` : ""}`),
       n.problem ? h("span", { class: "pill bad", title: n.problem }, n.problem) : null];
@@ -7670,7 +7679,9 @@ function renderNodes() {
     }, n.disabled ? "sm primary" : "sm danger", "power");
     if (n.disabled) sub.unshift(h("span", { class: "pill bad" }, "switched off"));
     const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
-    out.push(ndMachine(n.name, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget), ndDetails(n)));
+    const title = `${pcOf(n)} · ${(n.gpus || []).map((g) => gpuLabel(n, g)).join(" + ") || n.name}`;
+    sub.unshift(h("span", { class: "muted", title: "the argos-node agent that lends this GPU; picks on this page use its name" }, `node ${n.name}${onThis(n) ? " (on this PC)" : ""}`));
+    out.push(ndMachine(title, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget), ndDetails(n)));
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
@@ -8441,7 +8452,7 @@ const pcView = () => { try { return localStorage.getItem(PCV_KEY) === "all" ? "a
 const PC_HUES = [200, 30, 140, 280, 340, 90, 250, 10];
 const pcColor = (pc) => (pc.key === "" ? "var(--series-1)" : `hsl(${PC_HUES[(pc.i || 0) % PC_HUES.length]} 60% 58%)`);
 // "AMD Instinct MI50" -> "MI50", "NVIDIA T400" -> "T400": short enough for a card's head
-const shortGpu = (n) => String(n || "").replace(/^(AMD|NVIDIA)\s+/i, "").replace(/^(Radeon\s+)?Instinct\s+/i, "").replace(/^Tesla\s+/i, "").replace(/\s*\(.*\)$/, "").trim();
+const shortGpu = (n) => String(n || "").replace(/^(AMD|NVIDIA)\s+/i, "").replace(/^(Radeon\s+)?Instinct\s+/i, "").replace(/^Tesla\s+/i, "").replace(/\s*\(.*\)$/, "").replace(/\s+\d+\s*GB$/i, "").trim();
 let LIVEPC = null;  // the index for the page now: the request, model and slot cards read it
 function pcIndex(L, P) {
   const M = (L && L.machines) || {}, names = M.names || {};
@@ -8454,8 +8465,12 @@ function pcIndex(L, P) {
   // nodes the pool lists cards for but /api/nodes did not (it timed out): their own PC each
   const nodes = [...((M.nodes || []))];
   for (const c of (P && P.cards) || []) if (c.node && !nodes.some((n) => n.name === c.node)) nodes.push({ name: c.node, host: "", online: true, gpus: [] });
+  // a node names its PC in "host" (ARGOS_NODE_PC); one named like this PC is on this PC (the P4 node on RaidLab).
+  // A bare container id ("8548b8a0eaa6") names nothing, so such a node is its own PC until its PC is set.
+  const containerId = (h) => /^[0-9a-f]{12}$/.test(h || "");
+  const samePc = (h) => thisName && h && h.toLowerCase() === thisName.toLowerCase();
   for (const n of nodes) {
-    const key = local(n.host) && n.host ? "" : n.host ? `host:${n.host}` : `node:${n.name}`;
+    const key = (local(n.host) && n.host) || samePc(n.host) ? "" : n.host && !containerId(n.host) ? `host:${n.host.toLowerCase()}` : `node:${n.name}`;
     let pc = byKey.get(key);
     if (!pc) { pc = { key, kind: "node", nodes: [], gpus: [], online: false }; byKey.set(key, pc); list.push(pc); }
     pc.nodes.push(n); pc.online = pc.online || n.online;
@@ -8464,9 +8479,10 @@ function pcIndex(L, P) {
     for (const g of n.gpus || []) gpuName.set(`${n.name}:${g.id}`, g.name);
   }
   for (const pc of list) if (pc.kind === "node") {
-    // "codebox" and "codebox-t400" are one PC: called by the name the others start with, else all of them
+    // the PC's own name when its nodes send one; else "codebox" for "codebox" + "codebox-t400" (the name the others start with)
     const ns = pc.nodes.map((n) => n.name).sort((a, b) => a.length - b.length || a.localeCompare(b));
-    pc.short = ns.every((x) => x.startsWith(ns[0])) ? ns[0] : ns.join(" + ");
+    const host = pc.key.startsWith("host:") ? pc.nodes[0].host : "";
+    pc.short = host || (ns.every((x) => x.startsWith(ns[0])) ? ns[0] : ns.join(" + "));
     pc.label = pc.short + (pc.online ? "" : " (offline)");
   }
   for (const p of M.peers || []) {
@@ -8477,12 +8493,15 @@ function pcIndex(L, P) {
   list.forEach((pc, i) => { pc.i = i; pc.color = pcColor(pc); });
   const many = list.length > 1;
   const cardPc = (id) => { const s = String(id), k = s.indexOf(":"); return k < 0 ? byKey.get("") : byKey.get(ofNode.get(s.slice(0, k)) ?? `node:${s.slice(0, k)}`) || byKey.get(""); };
-  // "GPU 0 · MI50", and the node's name when its PC has two nodes (both have a GPU 0)
+  // one name per card: the name you gave it, else its model ("MI50", "T400"), numbered when its PC has two alike
+  // ("MI50 #1", "MI50 #2"); "GPU 0" only for a card with neither. Which node runs it is not part of the name.
+  const pcCards = new Map();
+  for (const c of (P && P.cards) || []) { const pc = cardPc(c.id); if (!pcCards.has(pc)) pcCards.set(pc, []); pcCards.get(pc).push(String(c.id)); }
+  const baseName = (s) => names[s] || shortGpu(gpuName.get(s)) || `GPU ${s.includes(":") ? s.slice(s.indexOf(":") + 1) : s}`;
   const cardName = (id) => {
-    const s = String(id), k = s.indexOf(":"), node = k < 0 ? "" : s.slice(0, k), gpu = k < 0 ? s : s.slice(k + 1);
-    const own = names[s], model = shortGpu(gpuName.get(s));
-    const pc = cardPc(s);
-    return [`GPU ${gpu}`, own || model || null, node && pc.nodes.length > 1 ? `node ${node}` : null].filter(Boolean).join(" · ");
+    const s = String(id), base = baseName(s);
+    const alike = (pcCards.get(cardPc(s)) || [s]).filter((x) => baseName(x) === base);
+    return alike.length > 1 ? `${base} #${alike.indexOf(s) + 1}` : base;
   };
   // where a model runs: its cards (or "cpu"), as [{pc, cards: [ids]}] per PC; a peer's model is on that peer
   const placeOf = (cards, modelId) => {
@@ -8513,7 +8532,7 @@ function pcTag(pc, extra = "") {
 function placeCell(place, ix, { none = DASH, title = "" } = {}) {
   if (!place.length) return h("span", { class: "muted", title }, none);
   return h("span", { class: "place", title }, place.map((g, i) => h("span", { class: "nowrap" }, i ? " + " : null, ix.many || g.pc.kind !== "this" ? pcTag(g.pc) : null, " ",
-    g.cpu ? "CPU" : g.cards.length ? g.cards.map((c) => ix.cardName(c).split(" · ").slice(0, g.pc.nodes.length > 1 ? 3 : 2).join(" · ")).join(" + ") : g.pc.kind === "peer" ? "its own Argos" : "")));
+    g.cpu ? "CPU" : g.cards.length ? g.cards.map((c) => ix.cardName(c)).join(" + ") : g.pc.kind === "peer" ? "its own Argos" : "")));
 }
 /** By PC / All together, on the status line. */
 function pcViewSwitch() {

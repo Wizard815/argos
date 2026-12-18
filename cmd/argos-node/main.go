@@ -38,6 +38,9 @@ Settings (environment):
   ARGOS_URL               the main Argos engine, e.g. http://192.168.20.5:8081 (required)
   ARGOS_NODE_TOKEN        shared secret, the same on Argos and every node (required)
   ARGOS_NODE_NAME         this node's name, e.g. pc2 (default: the host name)
+  ARGOS_NODE_PC           the PC it runs on, e.g. codebox: nodes with the same PC show as one PC
+                          (in Docker the host name is the container's, so set it there)
+  ARGOS_NODE_GPU_NAMES    the GPUs' names, comma separated, for a driver that reports none
   ARGOS_NODE_ADVERTISE    where Argos reaches this agent, e.g. http://192.168.20.6:8089
   ARGOS_NODE_LISTEN       address to listen on (default :8089)
   ARGOS_NODE_LLAMA_SERVER llama-server to run (default: on PATH, else /app/llama-server)

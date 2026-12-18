@@ -85,12 +85,20 @@ def gpu_latest():
     except Exception:  # noqa: BLE001 - the header shows the stored temperature then
         sensors = {}
     others = c.store.node_gpu_latest()
+    names = gpu_names(c)
+    pc_of = node_pcs(c)
+    this = (names.get("@this") or "").strip().lower()
     machines = []  # the other PCs, each with its cards, for the header's per-PC groups
     for r in others:
-        if not machines or machines[-1]["name"] != r["machine"]:
-            machines.append({"name": r["machine"], "gpus": []})
-        machines[-1]["gpus"].append(r)
-    return ok(latest=latest, sensors=sensors, names=gpu_names(c), machines=machines,
+        pc = pc_of.get(r["machine"]) or r["machine"]
+        if this and pc.lower() == this:
+            continue  # a node on this PC (the P4's CUDA node): its cards are already in this PC's own readings
+        group = next((m for m in machines if m["name"].lower() == pc.lower()), None)
+        if group is None:
+            group = {"name": pc, "gpus": []}
+            machines.append(group)
+        group["gpus"].append(r)
+    return ok(latest=latest, sensors=sensors, names=names, machines=machines,
               cpu={"power_w": cpu.get("power_w") if fresh else None, "util": cpu.get("util") if fresh else None,
                    "models": list(c.schedule_state.get("cpu_models") or [])})
 
@@ -102,6 +110,27 @@ def machine_names(rows: list[dict]) -> list[str]:
 
 GPU_NAMES_KEY = "_gpu_names"  # {"<gpu number>": "the name you gave it"}: the header shows it instead of GPU<n>
 THIS_PC = "@this"  # in the same names: what to call the PC this Argos runs on ("This PC" when unset)
+
+
+def node_pcs(c) -> dict:
+    """Each GPU node's PC, as the node names it (ARGOS_NODE_PC; a bare container id names none), cached a minute."""
+    import re
+    url = c.settings.get("integrations").get("engine_url") or ""
+    cached = c.export_state.get("_node_pcs")
+    if cached and cached["url"] == url and time.time() - cached["at"] < 60:
+        return cached["value"]
+    value = {}
+    if url:
+        try:
+            from ..integrations import engine_api
+            for n in engine_api.nodes(url, timeout=1.5).get("nodes") or []:
+                host = str(n.get("host") or "")
+                if host and not re.fullmatch(r"[0-9a-f]{12}", host):
+                    value[str(n.get("name"))] = host
+        except Exception:  # noqa: BLE001 - the engine did not answer: each node is its own PC this time
+            pass
+    c.export_state["_node_pcs"] = {"at": time.time(), "url": url, "value": value}
+    return value
 
 
 def gpu_names(c) -> dict:

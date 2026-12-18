@@ -42,7 +42,9 @@ type settings struct {
 	llama     string
 	models    []string
 	reserve   float64
-	bind      string // where llama-server listens, 127.0.0.1
+	bind      string   // where llama-server listens, 127.0.0.1
+	pc        string   // the PC's name (ARGOS_NODE_PC), sent as the host; "" sends the host name
+	gpuNames  []string // ARGOS_NODE_GPU_NAMES: names for cards the driver does not name
 
 	// RPC: lending this PC's GPUs to a model split across PCs
 	rpcBin   string // ggml-rpc-server; "" when not found or switched off
@@ -73,6 +75,10 @@ func loadSettings() (settings, error) {
 		reserve:   1,
 		advertise: strings.TrimRight(env("ARGOS_NODE_ADVERTISE", ""), "/"),
 		bind:      "127.0.0.1",
+		pc:        env("ARGOS_NODE_PC", ""),
+	}
+	for _, n := range strings.Split(env("ARGOS_NODE_GPU_NAMES", ""), ",") {
+		s.gpuNames = append(s.gpuNames, strings.TrimSpace(n))
 	}
 	for _, d := range strings.Split(env("ARGOS_NODE_MODELS", "/models"), ",") {
 		if d = strings.TrimSpace(d); d != "" {
@@ -176,6 +182,9 @@ func (a *agent) readGPUs() []nodes.GPU {
 		if i < len(a.names) {
 			g.Name = a.names[i]
 		}
+		if g.Name == "" && i < len(a.s.gpuNames) {
+			g.Name = a.s.gpuNames[i] // the driver gave no model name (rocm-smi in a container)
+		}
 		out = append(out, g)
 	}
 	return out
@@ -246,6 +255,9 @@ func (a *agent) rescan(force bool) {
 func (a *agent) info() nodes.Info {
 	a.rescan(false)
 	host, _ := os.Hostname()
+	if a.s.pc != "" {
+		host = a.s.pc // the PC's own name: two nodes on one PC show as one PC (in a container, the host name is the container's)
+	}
 	info := nodes.Info{Name: a.s.name, URL: a.s.advertise, Version: version, Host: host,
 		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), System: a.readSystem(),
 		RPC: a.s.rpcBin != "" && a.s.rpcHost != ""}
