@@ -40,7 +40,8 @@ if [[ "$name" == *@* ]]; then
   [[ $# -ge 1 ]] || { echo "usage: remote-llama user@host[:port] <program> <args...>" >&2; exit 2; }
   user="${name%%@*}"; host="${name#*@}"; sport=22
   if [[ "$host" == *:* ]]; then sport="${host##*:}"; host="${host%:*}"; fi
-  bin="$1"; shift
+  bin="$1"
+  [[ "$bin" == "--ps" ]] || shift  # remote-llama user@host --ps: the processes there, like the named form
 else
   host="$(get SSH_HOST "")"
   [[ -n "$host" ]] || { echo "remote-llama: ${NAME}_SSH_HOST is not set" >&2; exit 2; }
@@ -52,12 +53,12 @@ key="${REMOTE_SSH_KEY:-/run/secrets/argos_ssh_key}"
 known="${REMOTE_KNOWN_HOSTS:-/data/ssh_known_hosts}"
 passthru="${REMOTE_ENV_PASSTHRU:-HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION LLAMA_ENABLE_MTP_OPT}"
 
-# --ps: what the llama.cpp processes there use, for Argos's CPU view (no tty, nothing forwarded):
+# --ps: what the model server processes there use (llama.cpp, CrispASR, whisper, sd, Kokoro), for Argos's CPU view (no tty, nothing forwarded):
 # one line each, "<pid> <rss KiB> <cpu seconds so far> <command line>"
 if [[ "${1:-}" == "--ps" ]]; then
   exec ssh -i "$key" -p "$sport" \
     -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known" -o ConnectTimeout=5 \
-    "${user}@${host}" "ps -eo pid=,rss=,times=,args= 2>/dev/null | grep -E '[l]lama-(server|bench)' || true"
+    "${user}@${host}" "ps -eo pid=,rss=,times=,args= 2>/dev/null | grep -E '[l]lama-(server|bench)|[c]rispasr|[w]hisper-server|[s]d-server|-m [u]vicorn' || true"
 fi
 
 # llama-bench: the binary beside llama-server there (or <NAME>_SSH_BENCH_BIN), no port to forward

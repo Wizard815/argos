@@ -21,6 +21,17 @@ from .command import parse_command
 
 PORT = re.compile(r"--port[= ](\d+)")
 LLAMA = re.compile(r"llama-(server|bench)")
+# the other model servers Argos starts on the CPU: CrispASR, whisper.cpp, sd.cpp, and Kokoro (python -m uvicorn)
+SERVERS = re.compile(r"^(llama-(server|bench)|crispasr|whisper-server|sd-server)$")
+
+
+def is_server(argv0: str, args: str) -> bool:
+    """A model server's own process: by its program, or ``python -m uvicorn`` (Kokoro-FastAPI). Not a wrapper or
+    shell whose command line names one (remote-llama, the ssh it runs, ``sh -c``)."""
+    base = os.path.basename(argv0)
+    if SERVERS.match(base):
+        return True
+    return base.startswith("python") and " -m uvicorn " in f" {args} "
 
 
 def parse_ps(text: str) -> list[dict]:
@@ -30,7 +41,7 @@ def parse_ps(text: str) -> list[dict]:
         parts = line.split(None, 3)
         if len(parts) < 4 or not parts[0].isdigit() or not parts[1].isdigit() or not parts[2].isdigit():
             continue
-        if not LLAMA.search(os.path.basename(parts[3].split()[0])):
+        if not is_server(parts[3].split()[0], parts[3]):
             continue  # a wrapper or shell naming llama-server, not the process itself
         out.append({"pid": int(parts[0]), "rss_kib": int(parts[1]), "cpu_s": float(parts[2]), "args": parts[3]})
     return out
@@ -50,7 +61,7 @@ def local_ps(proc: str = "/proc") -> list[dict]:
                 argv = f.read().split(b"\0")
             args = b" ".join(argv).decode("utf-8", "replace").strip()
             # the program itself, not a wrapper whose command line names it (remote-llama, the ssh it runs, a shell)
-            if not argv or not LLAMA.search(os.path.basename(argv[0].decode("utf-8", "replace"))):
+            if not argv or not is_server(argv[0].decode("utf-8", "replace"), args):
                 continue
             with open(f"{proc}/{pid}/stat", encoding="utf-8") as f:
                 fields = f.read().rsplit(")", 1)[1].split()
@@ -128,7 +139,7 @@ class ModelProcs:
                 found = parse_ps(text)
                 procs += [(where, p) for p in found]
                 if not found:
-                    why = self._last_error or f"{os.path.basename(program)} {backend} --ps listed no llama.cpp process"
+                    why = self._last_error or f"{os.path.basename(program)} {backend} --ps listed no model server process"
                     for model in wrapper_models.get(key) or []:
                         self.errors[model] = why
             out: dict[str, dict] = {}
@@ -151,4 +162,4 @@ class ModelProcs:
             return out
 
 
-__all__ = ["ModelProcs", "local_ps", "parse_ps"]
+__all__ = ["ModelProcs", "is_server", "local_ps", "parse_ps"]

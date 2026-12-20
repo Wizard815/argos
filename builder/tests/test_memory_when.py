@@ -105,7 +105,7 @@ def test_ModelProcs_runs_ps_with_the_launch_env_and_says_why_it_failed():
     assert procs.sample(running, max_age=0) == {}
     assert seen[0][0] == ["/app/bin/remote-llama", "rocm_srv3", "--ps"]
     assert seen[0][1]["ROCM_SRV3_SSH_HOST"] == "llama-rocm", "the Servers host rides in the launch's env"
-    assert "listed no llama.cpp process" in procs.errors["emb"]
+    assert "listed no model server process" in procs.errors["emb"]
 
 
 def test_Benchmarks_live_lists_speeds_from_real_requests(app, client):

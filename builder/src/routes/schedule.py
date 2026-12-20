@@ -1,6 +1,7 @@
 """Scheduling: the plan, a simulator, VRAM measuring, and the live pool. Saving the plan applies it to the engine."""
 from __future__ import annotations
 
+import os
 import time
 from typing import Optional
 
@@ -377,10 +378,11 @@ def schedule_live():
         t = lap("running requests", t)
         pool = engine_api.pool_state(url)
         t = lap("engine pool", t)
-        procs, proc_errors = {}, {}
+        procs, proc_errors, launched = {}, {}, []
         if any(m.get("on_cpu") and m.get("state") != "stopped" for m in pool.get("models") or []):
             try:  # what each model on the CPU really uses: its own process's RAM and cores busy
-                procs = _model_procs.sample(_with_launch_env(url, engine_api.running(url)))
+                launched = _with_launch_env(url, engine_api.running(url))
+                procs = _model_procs.sample(launched)
                 proc_errors = dict(_model_procs.errors)
             except Exception as exc:  # noqa: BLE001 - the card shows the estimate then
                 procs, proc_errors = {}, {"*": f"could not read the processes: {exc}"}
@@ -391,13 +393,47 @@ def schedule_live():
             pcs = machines(ctx(), url, gpu_names(ctx()))
         except Exception:  # noqa: BLE001 - the page labels by card id alone then
             pcs = None
+        cpu_pcs = cpu_model_pcs(launched, (pcs or {}).get("nodes") or [],
+                                {m.get("id") for m in pool.get("models") or [] if m.get("on_cpu")})
         t = lap("PCs", t)
         took["total"] = round(time.monotonic() - t0, 3)
         return ok(connected=True, error="", pool=pool, at=time.time(), real_gib=real, activity=activity, machines=pcs,
                   cpu=ctx().store.cpu_latest(), procs=procs, proc_errors=proc_errors, embedder=_embedder_now(),
-                  runners=runners, requests=requests, running=running_now, gone=gone, took=took)
+                  runners=runners, requests=requests, running=running_now, gone=gone, took=took, cpu_pcs=cpu_pcs)
     except Exception as exc:  # noqa: BLE001
         return ok(connected=False, error=str(exc), pool=None, took={"total": round(time.monotonic() - t0, 3)})
+
+
+def cpu_model_pcs(running: list[dict], nodes: list[dict], on_cpu: set) -> dict[str, str]:
+    """{model: PC} for the models on the CPU of another PC. The engine says only "on the CPU", and means its own:
+    one started over SSH (remote-llama codebox ..., remote-llama root@host ...) runs on that host's CPU instead.
+    The launch's ARGOS_PC names the PC; else the wrapper's backend or host, when a GPU node or its PC has that
+    name. A model left out runs on this PC."""
+    names: dict[str, str] = {}
+    for n in nodes:
+        pc = str(n.get("pc") or n.get("name") or "")
+        for k in (n.get("pc"), n.get("name")):
+            if k:
+                names.setdefault(str(k).lower(), pc)
+    out: dict[str, str] = {}
+    for r in running:
+        model = r.get("model")
+        if model not in on_cpu:
+            continue
+        env = dict(str(e).partition("=")[::2] for e in r.get("env") or [])
+        if env.get("ARGOS_PC"):
+            out[model] = env["ARGOS_PC"]
+            continue
+        try:
+            pc = parse_command(r.get("cmd") or "")
+        except ValueError:
+            continue
+        if os.path.basename(pc.program or "") not in ("remote-llama", "docker-llama") or not pc.args or pc.args[0].flag:
+            continue
+        target = (pc.args[0].value or "").split("@")[-1].split(":")[0].lower()
+        if target in names:
+            out[model] = names[target]
+    return out
 
 
 @bp.get("/api/schedule/status")

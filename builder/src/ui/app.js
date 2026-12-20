@@ -8643,8 +8643,16 @@ function pcIndex(L, P) {
     return alike.length > 1 ? `${base} #${alike.indexOf(s) + 1}` : base;
   };
   // where a model runs: its cards (or "cpu"), as [{pc, cards: [ids]}] per PC; a peer's model is on that peer
+  // the PC whose CPU a model runs on: this one, unless it was started over SSH on another (L.cpu_pcs, by PC name)
+  const cpuPc = (modelId) => {
+    const name = String(((L && L.cpu_pcs) || {})[modelId] || "").toLowerCase();
+    if (!name) return byKey.get("");
+    if (thisName && name === thisName.toLowerCase()) return byKey.get("");
+    return list.find((pc) => pc.kind !== "this" && ((pc.short || "").toLowerCase() === name
+      || pc.nodes.some((n) => (n.pc || "").toLowerCase() === name || n.name.toLowerCase() === name))) || byKey.get("");
+  };
   const placeOf = (cards, modelId) => {
-    if (cards === "cpu") return [{ pc: byKey.get(""), cpu: true, cards: [] }];
+    if (cards === "cpu") return [{ pc: cpuPc(modelId), cpu: true, cards: [] }];
     const ids = Array.isArray(cards) ? cards : String(cards || "").split(",").filter(Boolean);
     if (!ids.length) {
       const pre = String(modelId || "").split("/")[0];
@@ -9040,7 +9048,7 @@ function embedderPill(m, emb) {
 }
 
 function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}, pc = null) {
-  if (!models.length) return null;
+  if (!models.length && !cpu) return null;  // every PC with a reading shows its CPU and RAM, models or not
   const gibOf = (mb) => (mb || 0) / 1024;
   const total = cpu ? gibOf(cpu.mem_total_mb) : 0, used = cpu ? gibOf(cpu.mem_used_mb) : 0;
   // each model's own process when it was found (its RAM, the cores it keeps busy), else the planned size
@@ -9061,6 +9069,7 @@ function cpuCard(models, cpu, procs = {}, errors = {}, embedder = {}, pc = null)
       h("div", { class: "vbar", title: `${num(Math.max(total - used, 0), 1)} GiB free` },
         parts.map((p) => h("i", { style: `width:${Math.min(100, (p.gib / total) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: about ${num(p.gib)} GiB\n${p.id}` })),
         other ? h("i", { style: `width:${Math.min(100, (other / total) * 100)}%; background:repeating-linear-gradient(45deg, var(--muted, #888) 0 4px, transparent 4px 8px)`, title: `everything else: ${num(other, 1)} GiB` }) : null)] : null,
+    !models.length ? h("p", { class: "hint", style: "margin:6px 0 0" }, "No model runs on this CPU now.") :
     h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", { class: "dense" },
       h("thead", {}, h("tr", {}, ["Model", "RAM (its own)", "CPU (its own)", "Planned", "Now"].map((x, i) => h("th", { class: i && i < 4 ? "num" : "" }, x)))),
       h("tbody", {}, models.map((m) => {
@@ -9153,7 +9162,17 @@ function chatsNowCard() {
 /** The GPUs and CPU: a section per PC (By PC), or every card in one grid with its PC on it (All together). */
 function machinesBlock(ix, P, L, cards, usage) {
   const cpuModels = P.models.filter((m) => m.on_cpu && m.state !== "stopped");
-  const cpu = () => cpuCard(cpuModels, L.cpu, L.procs || {}, L.proc_errors || {}, L.embedder || {}, ix.many ? ix.byKey.get("") : null);
+  // each PC's CPU and RAM: this one from its own reading, a GPU node's PC from its last heartbeat; and the
+  // models on that PC's CPU (one started over SSH on codebox is on codebox's, not this PC's)
+  const reading = (pc) => {
+    if (pc.kind === "this") return L.cpu || null;
+    const s = pc.system;
+    return s ? { util: s.cpu_percent, cores: s.cores, load1: s.load1, mem_used_mb: (s.ram_used_gib || 0) * 1024,
+      mem_total_mb: (s.ram_total_gib || 0) * 1024 } : null;
+  };
+  const cpuOf = (pc) => cpuCard(cpuModels.filter((m) => (ix.modelPlace(m.id)[0] || {}).pc === pc), reading(pc),
+    L.procs || {}, L.proc_errors || {}, L.embedder || {}, ix.many ? pc : null);
+  const cpu = () => ix.list.filter((pc) => pc.kind !== "peer").map(cpuOf);
   if (!ix.many) return [cardBars(cards, usage, L.real_gib, ix), cpu()];
   if (pcView() === "all") return [cardBars(cards, usage, L.real_gib, ix, true), cpu()];
   return ix.list.map((pc) => {
@@ -9163,7 +9182,7 @@ function machinesBlock(ix, P, L, cards, usage) {
       pc.kind === "peer" ? peerBars(pc)
         : mine.length ? cardBars(mine, usage, L.real_gib, ix)
         : h("p", { class: "hint", style: "margin:4px 0 8px" }, pc.kind === "node" ? (pc.online ? "Its cards are not in the pool: switched off on the Nodes page, or it has none." : "Offline: no heartbeat in the last 20 s. Models placed there move when they are next asked for.") : "No GPU in the pool on this PC."),
-      pc.kind === "this" ? cpu() : null);
+      pc.kind !== "peer" ? cpuOf(pc) : null);
   });
 }
 function renderLive() {
