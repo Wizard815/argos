@@ -20,6 +20,18 @@ bp = Blueprint("overview", __name__)
 PROBLEM_LEVELS = ("warn", "error")
 
 
+def _same_card(cards: list[dict], r: dict):
+    """This PC's reading of the card a node on this PC reports: the same model name (one card of that name), else
+    the one card of the same size."""
+    name = (r.get("name") or "").strip().lower()
+    total = r.get("mem_total_mb") or 0
+    by_name = [g for g in cards if name and name in (g.get("raw_name") or g.get("name") or "").lower()]
+    if len(by_name) == 1:
+        return by_name[0]
+    by_size = [g for g in cards if total and abs((g.get("mem_total_mb") or 0) - total) < 512]
+    return by_size[0] if len(by_size) == 1 else None
+
+
 def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
     """This PC first, then each other PC with the cards it reported in the last 30 s, and each PC's CPU and RAM:
     this PC's from its own readings, a node's from its last heartbeat (an online node only)."""
@@ -31,7 +43,7 @@ def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
 
     def card(r: dict, own: bool) -> dict:
         gid = str(r.get("gpu"))
-        return {"id": gid, "name": (names.get(gid) if own else "") or r.get("name") or f"GPU {gid}",
+        return {"id": gid, "name": (names.get(gid) if own else "") or r.get("name") or f"GPU {gid}", "raw_name": r.get("name") or "",
                 "util": r.get("util"), "mem_used_mb": r.get("mem_used_mb"), "mem_total_mb": r.get("mem_total_mb"),
                 "temp_c": r.get("temp_c"), "power_w": r.get("power_w")}
 
@@ -42,16 +54,23 @@ def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
         pc_of = node_pcs(c)
     except Exception:  # noqa: BLE001 - then each node is its own PC
         pc_of = {}
+    # what else runs on each node card (the node reads it: "unmanic: ffmpeg x4"), by node and card id
+    procs = {(n.get("name"), str(g.get("id"))): g.get("procs") or [] for n in nodes for g in (n.get("gpus") or [])}
+    this_keys = {this_name.lower(), (names.get("@this") or "").strip().lower()} - {""}
     for r in c.store.node_gpu_latest():
         pc = pc_of.get(r["machine"]) or r["machine"]
-        if pc.lower() in (this_name.lower(), (names.get("@this") or "").strip().lower()) and pc:
-            continue  # a node on this PC: its cards are already in this PC's readings
+        mine = procs.get((r["machine"], str(r.get("gpu")))) or []
+        if pc.lower() in this_keys and pc:
+            # a node on this PC: its cards are already in this PC's readings; give its card there what runs on it
+            twin = _same_card(this["gpus"], r)
+            if twin is not None and mine:
+                twin["procs"] = mine
+            continue
         group = next((m for m in out if m["name"].lower() == pc.lower()), None)
         if group is None:
             group = {"name": pc, "this": False, "gpus": [], "cpu": None}
             out.append(group)
-        group["gpus"].append(card(r, False))
-    this_keys = {this_name.lower(), (names.get("@this") or "").strip().lower()} - {""}
+        group["gpus"].append({**card(r, False), "procs": mine})
     for n in nodes:
         sys_ = n.get("system") or {}
         if not n.get("online") or not sys_.get("cores"):
@@ -119,7 +138,9 @@ def _engine(c) -> dict:
     try:
         nodes = engine_api.nodes(url, timeout=1.5).get("nodes") or []
         out["nodes"] = [{"name": n.get("name"), "online": bool(n.get("online")), "disabled": bool(n.get("disabled")),
-                         "system": n.get("system") if isinstance(n.get("system"), dict) else None} for n in nodes]
+                         "system": n.get("system") if isinstance(n.get("system"), dict) else None,
+                         "gpus": [{"id": str(g.get("id")), "procs": g.get("procs") or []} for g in (n.get("gpus") or [])
+                                  if isinstance(g, dict)]} for n in nodes]
     except Exception:  # noqa: BLE001 - no nodes, or an engine without them
         pass
     out["models"].sort(key=lambda m: (-m["busy"], m["id"] or ""))

@@ -175,10 +175,12 @@ func (a *agent) readGPUs() []nodes.GPU {
 	cards, _ := gpumem.Detect()
 	used := gpumem.Used()
 	stats := cardStats()
+	procs := cardProcs()
 	out := make([]nodes.GPU, 0, len(cards))
 	for i, c := range cards {
 		st := stats[c.ID]
-		g := nodes.GPU{ID: c.ID, TotalGiB: c.TotalGiB, UsedGiB: used[c.ID], TempC: st.temp, PowerW: st.power, BusyPct: st.busy}
+		g := nodes.GPU{ID: c.ID, TotalGiB: c.TotalGiB, UsedGiB: used[c.ID], TempC: st.temp, PowerW: st.power, BusyPct: st.busy,
+			Procs: procs[c.ID]}
 		if i < len(a.names) {
 			g.Name = a.names[i]
 		}

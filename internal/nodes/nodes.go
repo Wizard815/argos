@@ -58,6 +58,18 @@ type GPU struct {
 	TempC   float64 `json:"temp_c,omitempty"`
 	PowerW  float64 `json:"power_w,omitempty"`
 	BusyPct float64 `json:"busy_pct,omitempty"`
+	// Procs is what else runs on the card (not Argos's model servers), when
+	// the node can see it: NVIDIA cards with the host's process list.
+	Procs []GPUProc `json:"procs,omitempty"`
+}
+
+// GPUProc is one program on a card, outside Argos: "ffmpeg" in "unmanic",
+// Count of them, using UsedGiB of the card's VRAM between them.
+type GPUProc struct {
+	Name      string  `json:"name"`
+	Container string  `json:"container,omitempty"` // its container's name, or short id; "" = not in one
+	Count     int     `json:"count"`
+	UsedGiB   float64 `json:"used_gib"`
 }
 
 // System is the node's own machine, for the Cluster page. 0 = not known.

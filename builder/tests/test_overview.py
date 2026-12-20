@@ -141,3 +141,28 @@ def test_Overview_traffic_without_the_engine_keeps_the_history(app, client, monk
     t = client.get("/api/overview").get_json()["traffic"]
     assert t["recent"] == [] and "did not answer" in t["error"]
     assert sum(m["requests"] for m in t["minutes"]) == 1
+
+
+def test_Overview_names_what_else_runs_on_a_card(app, client, monkeypatch):
+    from src.integrations import engine_api
+    _engine(monkeypatch)
+    unmanic = [{"name": "ffmpeg", "container": "unmanic", "count": 4, "used_gib": 1.3}]
+    nodes = {"nodes": [
+        {"name": "p4", "host": "This PC", "online": True, "gpus": [{"id": "0", "name": "Tesla P4", "procs": unmanic}]},
+        {"name": "pc2", "host": "pc2", "online": True, "gpus": [{"id": "0", "name": "T400", "procs": [{"name": "Plex Transcoder", "count": 1, "used_gib": 0.4}]}]}]}
+    monkeypatch.setattr(engine_api, "nodes", lambda url, timeout=3.0: nodes)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    st = app.extensions["pb"].store
+    now = time.time()
+    st.add_gpu_samples([{"ts": now, "gpu": 0, "name": "MI50", "util": 0, "mem_used_mb": 100, "mem_total_mb": 32768, "source": "local"},
+                        {"ts": now, "gpu": 1, "name": "Tesla P4", "util": 12, "mem_used_mb": 1300, "mem_total_mb": 8192, "source": "local"}])
+    st.add_node_gpu_samples([{"ts": now, "machine": "p4", "gpu": "0", "name": "Tesla P4", "util": 12, "mem_used_mb": 1300,
+                              "mem_total_mb": 8192, "source": "node"},
+                             {"ts": now, "machine": "pc2", "gpu": "0", "name": "T400", "util": 3, "mem_used_mb": 400,
+                              "mem_total_mb": 4096, "source": "node"}])
+    pcs = client.get("/api/overview").get_json()["pcs"]
+    here = {g["name"]: g for g in pcs[0]["gpus"]}
+    assert here["Tesla P4"]["procs"] == unmanic, "a node on this PC gives this PC's own card what runs on it"
+    assert "procs" not in here["MI50"]
+    pc2 = next(p for p in pcs if p["name"] == "pc2")
+    assert pc2["gpus"][0]["procs"][0]["name"] == "Plex Transcoder"
