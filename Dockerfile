@@ -77,15 +77,20 @@ COPY --from=engine /src/build/argos-node /app/bin/argos-node
 COPY --from=engine /src/build/argos-comfy /app/bin/argos-comfy
 # the shipped ComfyUI workflow templates; copy them to /data/comfy/workflows to change them
 COPY docker/comfyui/workflows /app/comfy-workflows
-# The remote-llama wrapper ships in the image so /app/bin/remote-llama always
-# exists and is executable. A host mount can still shadow it -- that is how it
-# stays editable without a rebuild -- and the entrypoint re-asserts the mode on
-# whatever ends up there.
-COPY setup/remote-llama.sh /app/bin/remote-llama
+# The remote-llama and docker-llama wrappers ship in the image (/app/lib), and
+# /app/bin/<name> is a small launcher that runs /app/setup/<name>.sh when the
+# setup folder is mounted there, so the scripts stay editable without a rebuild.
+# Mount the folder, not the single file: a single-file bind mount goes stale
+# ("stale file handle") as soon as an editor, git or the mover replaces the
+# file, and then no model starts until the container is recreated.
+COPY setup/remote-llama.sh /app/lib/remote-llama.sh
 # Mode 2: docker-llama starts a llama.cpp container per model through the host's docker.sock
-COPY setup/docker-llama.sh /app/bin/docker-llama
+COPY setup/docker-llama.sh /app/lib/docker-llama.sh
+COPY docker/wrapper-launcher.sh /app/lib/wrapper-launcher.sh
 COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
-RUN chmod 755 /app/bin/remote-llama /app/bin/docker-llama
+RUN chmod 755 /app/lib/*.sh \
+    && ln -s /app/lib/wrapper-launcher.sh /app/bin/remote-llama \
+    && ln -s /app/lib/wrapper-launcher.sh /app/bin/docker-llama
 # The official llama.cpp images keep llama-server in /app, which is not on PATH
 RUN if ! command -v llama-server >/dev/null 2>&1 && [ -x /app/llama-server ]; then \
       ln -s /app/llama-server /usr/local/bin/llama-server; fi
