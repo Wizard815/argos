@@ -9590,7 +9590,7 @@ function bindLiveContextMenu(el) {
     liveMenu(t, m);
   });
 }
-function liveMenu(anchor, m) {
+function liveMenu(anchor, m, after = null) {  // after: what else to refresh once an action is done (Overview)
   const loaded = m.state === "ready" || m.state === "starting";
   const act = async (action, body, msg) => {
     try {
@@ -9599,6 +9599,7 @@ function liveMenu(anchor, m) {
       if (action === "load" && !r.already) watchLoad(m.id);
     } catch (e) { fail(e); }
     setTimeout(loadLive, action === "load" ? 1500 : 300);
+    if (after) setTimeout(after, action === "load" ? 1500 : 300);
     if (["keep", "answer_first", "one_at_a_time"].includes(action)) loadSchedule();
   };
   // what each llama-server slot is doing right now (two chats on one model are two slots)

@@ -34,8 +34,10 @@ function ovStats(d) {
   const watts = d.pcs.reduce((a, p) => a + (p.power_w || 0), 0);
   const lh = d.last_hour;
   return h("div", { class: "stats ov-stats", role: "status", "aria-live": "polite" },
-    ovStat("Serving", on ? "On" : "Off", on ? "answering" : "refusing", on ? "ok" : "bad",
-      on ? "Model requests are answered." : "The sidebar switch is off: every model request is refused."),
+    h("button", { type: "button", class: `stat ov-btn ${on ? "ov-ok" : "ov-bad"}`, "aria-pressed": on ? "true" : "false",
+      title: on ? "Model requests are answered. Click to switch serving off (you'll be asked first)." : "Every model request is refused. Click to switch serving back on.",
+      onclick: () => Promise.resolve(setServing(!on)).finally(loadOverview) },
+      h("div", { class: "k" }, "Serving"), h("div", { class: "v" }, on ? "On" : "Off", h("small", {}, on ? "click: off" : "click: on"))),
     ovStat("Engine", e.connected ? "Up" : "Down", e.connected ? (e.pool ? "pool" : "router") : "", e.connected ? "ok" : "bad",
       e.error || "The engine answers."),
     ovStat("Models loaded", String(e.models.length), busy ? `${busy} working` : "idle"),
@@ -59,34 +61,60 @@ function ovGpu(g) {
       h("i", { style: `width:${pct}%; background:${pct > 92 ? "var(--warn)" : "var(--red)"}` })));
 }
 
+/** One meter row, the same shape as a GPU's: a name, its numbers, a bar. */
+function ovMeter(name, text, pct, label, hot = false) {
+  pct = Math.max(0, Math.min(100, pct || 0));
+  return h("div", { class: "ov-gpu" },
+    h("div", { class: "ov-gpu-head" }, h("b", {}, name), h("span", { class: `ov-gpu-nums${hot ? " ov-hot" : ""}` }, text)),
+    h("div", { class: "vbar ov-vbar", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100",
+      "aria-valuenow": String(Math.round(pct)), "aria-valuetext": `${Math.round(pct)}%` },
+      h("i", { style: `width:${pct}%; background:${pct > 92 ? "var(--warn)" : "var(--accent, var(--red))"}` })));
+}
+function ovCpu(c) {
+  const out = [ovMeter("CPU", [`${num(c.util, 0)}% busy`, c.cores ? `${c.cores} cores` : null, c.power_w ? `${num(c.power_w, 0)} W` : null].filter(Boolean).join(" · "),
+    c.util, "CPU in use")];
+  if (c.mem_total_mb) {
+    const pct = (c.mem_used_mb / c.mem_total_mb) * 100;
+    out.push(ovMeter("RAM", `${ovGiB(c.mem_used_mb)} of ${ovGiB(c.mem_total_mb)} GiB`, pct, "RAM in use", pct > 92));
+  }
+  return out;
+}
+
 function ovPcs(d) {
   const pcs = d.pcs.map((p) => h("div", { class: "ov-pc" },
     h("div", { class: "ov-pc-head" }, h("b", {}, p.name), p.this ? h("span", { class: "pill" }, "this PC") : null,
       h("span", { class: "spacer" }),
       p.gpus.length ? h("span", { class: "hint ov-inline" }, `${ovGiB(p.vram_used_mb)} of ${ovGiB(p.vram_total_mb)} GiB · ${num(p.power_w, 0)} W`) : null),
-    p.cpu ? h("div", { class: "hint ov-inline" }, `CPU ${num(p.cpu.util, 0)}%${p.cpu.cores ? ` of ${p.cpu.cores} cores` : ""}`
-      + (p.cpu.mem_total_mb ? ` · RAM ${ovGiB(p.cpu.mem_used_mb)} of ${ovGiB(p.cpu.mem_total_mb)} GiB` : "")) : null,
-    p.gpus.length ? p.gpus.map(ovGpu) : ovEmpty(p.this ? "No GPU readings yet. Check Settings -> Telemetry." : "No cards reported in the last 30 s.")));
+    p.cpu ? ovCpu(p.cpu) : null,
+    p.gpus.length ? p.gpus.map(ovGpu) : ovEmpty(p.this ? "No GPU readings yet. Check Settings -> Telemetry." : "No GPU cards reported in the last 30 s.")));
   return ovCard("PCs and GPUs", "logs", "Usage", pcs);
 }
 
 function ovModels(d) {
   const e = d.engine;
   const where = (m) => (m.on_cpu ? "CPU" : m.nodes.length ? m.nodes.join(", ") : m.cards.length ? `GPU ${m.cards.join(", ")}` : DASH);
+  const menu = (m) => h("td", { class: "actions" }, h("button", { class: "icon-btn ghost", type: "button", title: "Load, unload, keep loaded, logs, edit",
+    "aria-label": `Actions for ${m.id}`, onclick: (ev) => liveMenu(ev.currentTarget, m, loadOverview) }, "⋯"));
   const rows = e.models.map((m) => h("tr", {},
     h("td", { class: "mono-sm" }, m.id),
     h("td", {}, where(m)),
     h("td", {}, m.crashed ? h("span", { class: "pill bad" }, "crashed") : m.busy ? h("span", { class: "pill warn" }, `working · ${m.busy}`) : m.state || "ready",
       m.kept ? h("span", { class: "pill ok", title: "kept loaded", style: "margin-left:6px" }, "kept") : null),
-    h("td", { class: "num" }, m.size_gib ? `${num(m.size_gib)} GiB` : DASH)));
+    h("td", { class: "num" }, m.size_gib ? `${num(m.size_gib)} GiB` : DASH), menu(m)));
+  const stopped = e.stopped || [];
+  const idle = stopped.length ? h("details", { class: "ov-idle" },
+    h("summary", {}, `Not loaded (${stopped.length})`),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("tbody", {}, stopped.map((m) => h("tr", {},
+      h("td", { class: "mono-sm" }, m.id), h("td", {}, m.persistent ? h("span", { class: "pill ok" }, "kept") : ""),
+      h("td", { class: "num" }, m.size_gib ? `${num(m.size_gib)} GiB` : DASH), menu(m))))))) : null;
   const waits = [...e.loading.map((w) => `${w.model}: loading for ${num(w.seconds, 0)} s`),
     ...e.queue.map((q) => `${q.model}: waiting ${num(q.waited_seconds, 0)} s`)];
   return ovCard("Models loaded", "schedule", "Schedule",
     !e.connected ? h("p", { class: "hint ov-bad" }, `The engine isn't answering (${e.error || "no reply"}). Check that the Argos container is running.`) : null,
     rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "On"), h("th", {}, "State"), h("th", { class: "num" }, "Size"))),
+      h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "On"), h("th", {}, "State"), h("th", { class: "num" }, "Size"), h("th", {}, h("span", { class: "sr-only" }, "Actions")))),
       h("tbody", {}, rows))) : e.connected ? ovEmpty("No model is loaded. The first request loads one.") : null,
-    waits.length ? h("div", { class: "chips ov-waits" }, waits.map((w) => h("span", { class: "chip warn" }, w))) : null);
+    waits.length ? h("div", { class: "chips ov-waits" }, waits.map((w) => h("span", { class: "chip warn" }, w))) : null, idle);
 }
 
 function ovRequests(d) {
@@ -122,6 +150,27 @@ function ovProblems(d) {
     rows.length ? h("ul", { class: "ov-problems" }, rows) : h("p", { class: "hint ov-ok" }, "No warnings or errors."));
 }
 
+function ovTests(d) {
+  const t = d.tests || { benchmarks: [], checklists: [] };
+  const score = (r) => (r.state === "running" ? h("span", { class: "pill warn" }, "running")
+    : r.score && r.score.percent != null ? h("span", { class: `pill ${r.score.percent >= 80 ? "ok" : r.score.percent >= 50 ? "warn" : "bad"}` },
+      `${num(r.score.percent, 0)}% · ${r.score.passed}/${r.score.total}`) : h("span", { class: "pill" }, r.state || "not graded"));
+  const openChecklists = () => { show("playground"); $('.tabs[data-tabs=playground] button[data-pane="checklists"]')?.click(); };
+  return h("div", { class: "card ov-card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Benchmarks and checklists"), h("span", { class: "spacer" }),
+      ovOpen("perf", "Benchmarks"), h("button", { class: "btn sm ghost", type: "button", onclick: openChecklists }, "Checklists →")),
+    h("h3", { class: "ov-sub" }, "Newest benchmark runs"),
+    t.benchmarks.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Profile"), h("th", { class: "num" }, "Prompt"), h("th", { class: "num" }, "Answer"), h("th", {}, "When"))),
+      h("tbody", {}, t.benchmarks.map((r) => h("tr", {}, h("td", { class: "mono-sm" }, r.model || DASH), h("td", {}, r.profile || DASH),
+        h("td", { class: "num" }, r.pp ? `${num(r.pp, 0)} t/s` : DASH), h("td", { class: "num" }, r.tg ? `${num(r.tg, 1)} t/s` : DASH), h("td", {}, ago(r.at))))))) : ovEmpty("No benchmark runs yet."),
+    h("h3", { class: "ov-sub" }, "Newest checklist runs"),
+    t.checklists.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Checklist"), h("th", {}, "Model"), h("th", {}, "Score"), h("th", {}, "When"))),
+      h("tbody", {}, t.checklists.map((r) => h("tr", {}, h("td", {}, r.checklist || DASH), h("td", { class: "mono-sm" }, r.model || DASH),
+        h("td", {}, score(r)), h("td", {}, ago(r.at))))))) : ovEmpty("No checklist runs yet."));
+}
+
 function renderOverview() {
   const box = $("#ovBody");
   if (!box) return;
@@ -132,7 +181,7 @@ function renderOverview() {
   const d = OV.data;
   $("#ovWhen").textContent = OV.error ? `Couldn't refresh: ${OV.error}` : `Updated ${new Date(d.at * 1000).toLocaleTimeString()}`;
   fill(box, ovStats(d),
-    h("div", { class: "ov-grid" }, ovPcs(d), ovModels(d), ovProblems(d), ovRequests(d), ovCallers(d)));
+    h("div", { class: "ov-grid" }, ovPcs(d), ovModels(d), ovProblems(d), ovRequests(d), ovTests(d), ovCallers(d)));
 }
 
 $("#ovRefresh").onclick = () => loadOverview();

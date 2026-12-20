@@ -1009,3 +1009,11 @@ button.pc-tag { font-family: inherit; cursor: pointer; }
 .ov-problem { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: baseline; font-size: 12px; }
 .ov-problem .ov-msg { overflow-wrap: anywhere; }
 .ov-problem .hint { grid-column: 2; }
+.ov-idle { margin-top: 10px; }
+.ov-idle summary { cursor: pointer; color: var(--muted); font-size: 12px; min-height: 32px; display: flex; align-items: center; }
+.stat.ov-btn { font: inherit; text-align: left; cursor: pointer; color: inherit; }
+.stat.ov-btn:hover { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+.stat.ov-btn.ov-ok .v { color: var(--green); }
+.stat.ov-btn.ov-bad .v { color: var(--danger); }
+.ov-sub { font-size: 11px; font-weight: 600; color: var(--subheader, var(--muted)); text-transform: uppercase; letter-spacing: .04em; margin: 12px 0 6px; }
+.ov-card .card-head .ov-sub:first-child { margin-top: 0; }

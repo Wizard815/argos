@@ -13,7 +13,9 @@ POOL = {
     "queue": [{"model": "big", "position": 1, "waited_seconds": 4}],
     "swaps": [{"model": "big", "elapsed_seconds": 3}],
 }
-NODES = {"nodes": [{"name": "pc2", "online": True}, {"name": "pc3", "online": False, "disabled": True}]}
+NODES = {"nodes": [{"name": "pc2", "online": True, "system": {"cpu_percent": 35, "cores": 12, "ram_used_gib": 10, "ram_total_gib": 30}},
+                   {"name": "pc3", "online": False, "disabled": True, "system": {"cpu_percent": 5, "cores": 4}},
+                   {"name": "pc4", "online": True, "system": {"cpu_percent": 2, "cores": 8, "ram_used_gib": 1, "ram_total_gib": 16}}]}
 
 
 def _engine(monkeypatch, pool=POOL, fail=False):
@@ -54,7 +56,17 @@ def test_Overview_sums_up_everything(app, client, monkeypatch):
     from src import callers
     callers.log_call(st, "192.168.20.40", "POST", "/v1/chat/completions", "qwen", 200, app="faith")
 
+    st.add_run({"run_id": "b1", "created_at": now - 50, "base_model": "qwen", "profile_name": "fast", "launch_command": "llama-server",
+                "tokens_per_second": 41.5, "prompt_per_second": 900})
+    cl = app.extensions["pb"].checklists
+    monkeypatch.setattr(cl.library, "runs", lambda: [{"run_id": "c1", "checklist": {"id": "tools", "name": "Tool calling"},
+                                                      "target": {"label": "qwen"}, "state": "done", "ended_at": now - 10,
+                                                      "score": {"passed": 8, "total": 10, "percent": 80.0}}])
+
     d = client.get("/api/overview").get_json()
+    t = d["tests"]
+    assert t["benchmarks"][0]["model"] == "qwen" and t["benchmarks"][0]["tg"] == 41.5
+    assert t["checklists"][0]["checklist"] == "Tool calling" and t["checklists"][0]["score"]["percent"] == 80.0
     assert d["serving"]["serving"]["on"] is True
     e = d["engine"]
     assert e["connected"] and e["pool"] and e["error"] == ""
@@ -62,11 +74,15 @@ def test_Overview_sums_up_everything(app, client, monkeypatch):
     assert e["models"][0]["busy"] == 2 and e["models"][0]["kept"]
     assert e["models"][1]["nodes"] == ["pc2"], "a model on a node's card names the node"
     assert e["models"][2]["on_cpu"]
+    assert [m["id"] for m in e["stopped"]] == ["old"], "not loaded: listed apart, so the page can load it"
+    assert e["models"][0]["persistent"] and not e["models"][0]["one_at_a_time"]
     assert e["queue"] == [{"model": "big", "waited_seconds": 4}] and e["loading"][0]["model"] == "big"
-    assert [(n["name"], n["online"], n["disabled"]) for n in e["nodes"]] == [("pc2", True, False), ("pc3", False, True)]
+    assert [(n["name"], n["online"], n["disabled"]) for n in e["nodes"]][:2] == [("pc2", True, False), ("pc3", False, True)]
 
     pcs = d["pcs"]
-    assert [p["name"] for p in pcs] == ["This PC", "pc2"]
+    assert [p["name"] for p in pcs] == ["This PC", "pc2", "pc4"], "an offline node is left out; one without cards still shows its CPU"
+    assert pcs[1]["cpu"] == {"util": 35, "cores": 12, "power_w": None, "mem_used_mb": 10240, "mem_total_mb": 30720}
+    assert pcs[2]["gpus"] == [] and pcs[2]["cpu"]["cores"] == 8
     assert pcs[0]["this"] and len(pcs[0]["gpus"]) == 2 and pcs[0]["power_w"] == 220
     assert pcs[0]["vram_total_mb"] == 65536 and pcs[1]["gpus"][0]["name"] == "Radeon"
 

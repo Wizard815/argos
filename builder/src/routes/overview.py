@@ -19,8 +19,9 @@ bp = Blueprint("overview", __name__)
 PROBLEM_LEVELS = ("warn", "error")
 
 
-def _pcs(c) -> list[dict]:
-    """This PC first, then each other PC with the cards it reported in the last 30 s."""
+def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
+    """This PC first, then each other PC with the cards it reported in the last 30 s, and each PC's CPU and RAM:
+    this PC's from its own readings, a node's from its last heartbeat (an online node only)."""
     from .logs import gpu_names, node_pcs
     names = gpu_names(c)
     this_name = (names.get("@this") or "").strip() or "This PC"
@@ -49,6 +50,22 @@ def _pcs(c) -> list[dict]:
             group = {"name": pc, "this": False, "gpus": [], "cpu": None}
             out.append(group)
         group["gpus"].append(card(r, False))
+    this_keys = {this_name.lower(), (names.get("@this") or "").strip().lower()} - {""}
+    for n in nodes:
+        sys_ = n.get("system") or {}
+        if not n.get("online") or not sys_.get("cores"):
+            continue
+        pc = pc_of.get(n["name"]) or n["name"]
+        if pc.lower() in this_keys:
+            continue  # a node on this PC (the P4's): this PC's own reading already counts its CPU
+        group = next((m for m in out if m["name"].lower() == pc.lower()), None)
+        if group is None:
+            group = {"name": pc, "this": False, "gpus": [], "cpu": None}
+            out.append(group)
+        if group["cpu"] is None:
+            group["cpu"] = {"util": sys_.get("cpu_percent"), "cores": sys_.get("cores"), "power_w": None,
+                            "mem_used_mb": round((sys_.get("ram_used_gib") or 0) * 1024),
+                            "mem_total_mb": round((sys_.get("ram_total_gib") or 0) * 1024)}
     for pc in out:
         pc["power_w"] = round(sum(g["power_w"] or 0 for g in pc["gpus"]), 1)
         pc["vram_used_mb"] = sum(g["mem_used_mb"] or 0 for g in pc["gpus"])
@@ -59,7 +76,7 @@ def _pcs(c) -> list[dict]:
 def _engine(c) -> dict:
     """What the engine has loaded, what waits, and its GPU nodes."""
     from ..integrations import engine_api
-    out = {"connected": False, "error": "", "pool": False, "models": [], "queue": [], "loading": [], "nodes": []}
+    out = {"connected": False, "error": "", "pool": False, "models": [], "queue": [], "loading": [], "nodes": [], "stopped": []}
     url = c.settings.get("integrations").get("engine_url") or ""
     if not url:
         out["error"] = "the engine is not running"
@@ -74,14 +91,17 @@ def _engine(c) -> dict:
         out["pool"] = bool(pool.get("enabled"))
         node_of = {str(cd.get("id")): cd.get("node") or "" for cd in pool.get("cards") or []}
         for m in pool.get("models") or []:
-            if m.get("state") in (None, "", "stopped"):
+            flags = {"persistent": bool(m.get("persistent")), "one_at_a_time": bool(m.get("one_at_a_time")),
+                     "answer_first": bool(m.get("answer_first"))}
+            if m.get("state") in (None, "", "stopped"):  # not loaded: the page can load it from its menu
+                out["stopped"].append({"id": m.get("id"), "state": "stopped", "size_gib": m.get("size_gib") or 0, **flags})
                 continue
             cards = [str(x) for x in m.get("cards") or []]
             crash = m.get("crash") or None
             out["models"].append({"id": m.get("id"), "state": m.get("state"), "size_gib": m.get("size_gib") or 0,
                                   "cards": cards, "nodes": sorted({node_of.get(x, "") for x in cards} - {""}),
                                   "busy": m.get("in_flight") or 0, "kept": bool(m.get("persistent")),
-                                  "on_cpu": bool(m.get("on_cpu")), "crashed": bool(crash)})
+                                  "on_cpu": bool(m.get("on_cpu")), "crashed": bool(crash), **flags})
         out["queue"] = [{"model": q.get("model"), "waited_seconds": q.get("waited_seconds") or 0}
                         for q in pool.get("queue") or []]
         out["loading"] = [{"model": w.get("model"), "seconds": w.get("elapsed_seconds") or 0}
@@ -97,11 +117,12 @@ def _engine(c) -> dict:
             out["error"] = out["error"] or f"could not reach the engine: {exc}"
     try:
         nodes = engine_api.nodes(url, timeout=1.5).get("nodes") or []
-        out["nodes"] = [{"name": n.get("name"), "online": bool(n.get("online")), "disabled": bool(n.get("disabled"))}
-                        for n in nodes]
+        out["nodes"] = [{"name": n.get("name"), "online": bool(n.get("online")), "disabled": bool(n.get("disabled")),
+                         "system": n.get("system") if isinstance(n.get("system"), dict) else None} for n in nodes]
     except Exception:  # noqa: BLE001 - no nodes, or an engine without them
         pass
     out["models"].sort(key=lambda m: (-m["busy"], m["id"] or ""))
+    out["stopped"].sort(key=lambda m: m["id"] or "")
     return out
 
 
@@ -124,6 +145,31 @@ def _callers(c, hours: float) -> list[dict]:
              "models": [x["model"] for x in m["models"][:3]]} for m in rows[:6]]
 
 
+def _tests(c) -> dict:
+    """The newest benchmark runs (Benchmarks page) and checklist runs (Playground -> Checklists), five each."""
+    out = {"benchmarks": [], "checklists": []}
+    try:
+        for r in c.store.list_runs(limit=5):
+            out["benchmarks"].append({"run_id": r.get("run_id"), "at": r.get("created_at"), "model": r.get("base_model") or "",
+                                      "profile": r.get("profile_name") or "", "tg": r.get("tokens_per_second"),
+                                      "pp": r.get("prompt_per_second")})
+    except Exception:  # noqa: BLE001 - the card says there are none
+        pass
+    try:
+        cur = c.checklists.current()
+        runs = c.checklists.library.runs()
+        if cur:
+            runs = [cur.to_dict(full=False)] + [r for r in runs if r["run_id"] != cur.run_id]
+        for r in runs[:5]:
+            t, cl = r.get("target") or {}, r.get("checklist") or {}
+            out["checklists"].append({"run_id": r.get("run_id"), "at": r.get("ended_at") or r.get("started_at"),
+                                      "checklist": cl.get("name") or cl.get("id") or "", "model": t.get("label") or t.get("model") or "",
+                                      "state": r.get("state") or "", "score": r.get("score") or {}})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 @bp.get("/api/overview")
 def overview():
     c = ctx()
@@ -131,7 +177,8 @@ def overview():
     since = time.time() - hours * 3600
     problems = [e for lvl in PROBLEM_LEVELS for e in c.store.list_events(level=lvl, since=since, limit=8)]
     problems.sort(key=lambda e: -(e["ts"] or 0))
-    return ok(at=time.time(), hours=hours, serving=callers.state(c.store), engine=_engine(c), pcs=_pcs(c),
-              last_hour=_requests(c, 1), period=_requests(c, hours), callers=_callers(c, hours),
+    engine = _engine(c)
+    return ok(at=time.time(), hours=hours, serving=callers.state(c.store), engine=engine, pcs=_pcs(c, engine["nodes"]),
+              tests=_tests(c), last_hour=_requests(c, 1), period=_requests(c, hours), callers=_callers(c, hours),
               problems=[{"ts": e["ts"], "kind": e["kind"], "level": e["level"], "message": e["message"]}
                         for e in problems[:8]])
