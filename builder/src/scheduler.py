@@ -29,7 +29,10 @@ PLAN_KEY = "schedule"
 DEFAULT_PLAN: dict[str, Any] = {
     "enabled": False,        # False writes no routing block, so the engine keeps its own router
     "cards": [],             # GiB per GPU, numbered from 0; [] lets the engine detect them
-    "reserve_gib": 2.0,      # kept free for KV growth and buffers
+    # the VRAM reserve: off by default. Off, every card (this PC's and each node's) offers all of its memory; the
+    # live readings of what other apps use still count. On, reserve_gib is kept free here and each node keeps its own.
+    "reserve": False,
+    "reserve_gib": 2.0,      # kept free for KV growth and buffers, when reserve is on
     # the estimate's buffer term: buffer_gib + buffer_percent of the weights (compute buffers,
     # graph, scratch). A Measure run replaces the whole estimate.
     "buffer_gib": 1.0,
@@ -185,13 +188,18 @@ def _ids(v: Any, what: str) -> list[str]:
     return out
 
 
+def reserve_gib(plan: dict) -> float:
+    """The VRAM the plan keeps free: reserve_gib while the reserve is on, else none."""
+    return float(plan.get("reserve_gib", 0)) if plan.get("reserve") else 0.0
+
+
 def clean_plan(values: dict) -> dict:
     """Validate and normalise a (possibly partial) plan; unknown keys are an error."""
     out: dict[str, Any] = {}
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
+        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -418,7 +426,9 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
     pool: dict[str, Any] = {}
     if plan["cards"]:
         pool["cards"] = [round(c, 3) for c in plan["cards"]]
-    pool["reserveGiB"] = plan["reserve_gib"]
+    pool["reserve"] = bool(plan.get("reserve"))
+    if pool["reserve"]:
+        pool["reserveGiB"] = plan["reserve_gib"]
     pool["protectSeconds"] = plan["protect_seconds"]
     pool["protectWaits"] = bool(plan.get("protect_waits", True))
     pool["protectWaitSeconds"] = int(plan.get("protect_wait_s", 15))
@@ -490,7 +500,7 @@ class State:
 class Engine:
     def __init__(self, plan: dict, sizes: dict[str, float], detected_gib: Optional[list[float]] = None):
         cards = list(plan["cards"]) or list(detected_gib or [])
-        self.reserve = float(plan["reserve_gib"])
+        self.reserve = reserve_gib(plan)
         self.protect = float(plan["protect_seconds"])
         self.persistent = set(plan["persistent"])
         self.sizes = {k: float(v) for k, v in sizes.items() if v and v > 0}

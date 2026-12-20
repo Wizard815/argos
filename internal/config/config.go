@@ -335,8 +335,14 @@ type PoolConfig struct {
 	// startup (the sum of every card's total VRAM).
 	VRAMGiB float64 `yaml:"vramGiB"`
 
+	// Reserve turns the VRAM reserve on: reserveGiB kept free across this
+	// machine's cards, and each GPU node's own reserve (ARGOS_NODE_RESERVE_GIB)
+	// on its cards. Off by default: every card offers all of its VRAM, and the
+	// live readings of what other processes use still count against it.
+	Reserve bool `yaml:"reserve"`
+
 	// ReserveGiB is kept free for KV cache growth, compute buffers and other
-	// processes. Default 2.
+	// processes, when reserve is on. Default 2 then; 0 while reserve is off.
 	ReserveGiB float64 `yaml:"reserveGiB"`
 
 	// ProtectSeconds shields recently used models: a model that served a
@@ -667,8 +673,8 @@ func (a AnswerFirstConfig) Applies(model string) bool {
 	return false
 }
 
-// PoolDefaultReserveGiB and PoolDefaultProtectSeconds apply when the pool
-// config leaves those fields unset.
+// PoolDefaultReserveGiB applies when reserve is on and reserveGiB is unset;
+// PoolDefaultProtectSeconds when protectSeconds is unset.
 const (
 	PoolDefaultReserveGiB     = 2
 	PoolDefaultProtectSeconds = 600

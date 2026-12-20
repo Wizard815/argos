@@ -21,10 +21,22 @@ func newNodePool(t *testing.T, sizes map[string]float64, files map[string]string
 		GPUs:  []nodes.GPU{{ID: "0", Name: "MI50", TotalGiB: 16, UsedGiB: 0.3}},
 		Files: []nodes.File{{Path: "small.gguf", Bytes: 4 << 30}, {Path: "qwen/big.gguf", Bytes: 20 << 30}}}))
 	p.nodes = reg
+	p.nodeReserve = true // these tests count the node's 1 GiB reserve
 	p.modelFile = files
 	p.machines = machines
 	p.defMachines = []string{nodes.Local}
 	return p, reg
+}
+
+func TestPool_NodeReserveIsOffWithThePoolReserve(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"small": 6}, nil, nil)
+	p.nodeReserve = false
+	for _, c := range p.allCards() {
+		if c.node == "pc2" {
+			assert.InDelta(t, 16.0, c.cap, 0.01, "the whole card: no reserve held back")
+			assert.Zero(t, c.reserve)
+		}
+	}
 }
 
 func TestPool_NodeTakesAModelInsteadOfAnEviction(t *testing.T) {

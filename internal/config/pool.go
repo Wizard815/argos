@@ -33,7 +33,9 @@ func validatePool(config *Config) error {
 	if pool.ReserveGiB < 0 {
 		return fmt.Errorf("routing.router.settings.pool.reserveGiB must be >= 0")
 	}
-	if pool.ReserveGiB == 0 {
+	if !pool.Reserve {
+		pool.ReserveGiB = 0 // the reserve is off: kept in the config, not applied
+	} else if pool.ReserveGiB == 0 {
 		pool.ReserveGiB = PoolDefaultReserveGiB
 	}
 	if pool.ProtectSeconds < 0 {

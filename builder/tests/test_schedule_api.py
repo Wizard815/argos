@@ -195,7 +195,7 @@ def test_simulate_asks_the_engine_first(client, monkeypatch):
 
     monkeypatch.setattr(engine_api, "simulate", fake)
     client.put("/api/settings/integrations", json={"engine_url": "http://engine"})
-    client.put("/api/schedule", json={"cards": [31, 31], "reserve_gib": 2, "sizes": {"s": 6}})
+    client.put("/api/schedule", json={"cards": [31, 31], "reserve": True, "reserve_gib": 2, "sizes": {"s": 6}})
     j = client.post("/api/schedule/simulate", json={"steps": [{"op": "request", "model": "s"}],
                                                      "plan": {"persistent": ["s"]}, "sizes": {"s": 5}}).get_json()
     assert j["ok"] and j["source"] == "engine" and j["results"][0]["cards"] == ["pc2:0"]

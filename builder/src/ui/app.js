@@ -8775,7 +8775,7 @@ async function loadSchedule() {
 }
 function syncPlanForm() {
   const p = SC.data.plan;
-  SC.plan = { enabled: p.enabled, cards: p.cards.join(", "), reserve_gib: p.reserve_gib, buffer_gib: p.buffer_gib ?? 1, buffer_percent: p.buffer_percent ?? 10, protect_seconds: p.protect_seconds, protect_waits: p.protect_waits !== false,
+  SC.plan = { enabled: p.enabled, cards: p.cards.join(", "), reserve: !!p.reserve, reserve_gib: p.reserve_gib, buffer_gib: p.buffer_gib ?? 1, buffer_percent: p.buffer_percent ?? 10, protect_seconds: p.protect_seconds, protect_waits: p.protect_waits !== false,
     protect_wait_s: p.protect_wait_s ?? 15, max_wait_s: p.max_wait_s ?? 60,
     placement: p.placement, idle_unload_min: p.idle_unload_min ?? 30,
     answer_first_min_tokens: p.answer_first_min_tokens ?? 4000, answer_first_max_wait_s: p.answer_first_max_wait_s ?? 300,
@@ -9321,7 +9321,8 @@ function renderPlan() {
   // 2. room on the GPUs
   const room = section("Room on the GPUs", "How much memory Argos keeps free, and the margin it adds to every size it estimates from a model's file. A measured size replaces the estimate.",
     h("div", { class: "fields" },
-      field("Keep free on each PC", "reserve_gib", "GiB", "for the driver, a desktop and caches growing", { step: "0.5", min: "0" }),
+      toggle("reserve", "Keep VRAM free (reserve)", "Off: every card, on this PC and each node, offers all of its memory. What other apps use still counts.", true),
+      P.reserve ? field("Keep free on each PC", "reserve_gib", "GiB", "for the driver, a desktop and caches growing; nodes keep their own ARGOS_NODE_RESERVE_GIB", { step: "0.5", min: "0" }) : null,
       field("Estimate margin", "buffer_gib", "GiB", "added to every estimate", { step: "0.25", min: "0" }),
       field("plus", "buffer_percent", "% of the weights", "", { step: "1", min: "0", max: "100" })),
     more(h("label", { class: "field wide" }, h("span", {}, "Card list (only to override what Argos finds)"),
@@ -9471,7 +9472,7 @@ function renderSim() {
   const D = SC.data, el = $("#scSim");
   if (!SC.pick) SC.pick = { models: [], live: true, busy: false };
   const ids = D.rows.map((r) => r.id);
-  const draftPlan = () => { const P = SC.plan; return { reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, persistent: [...SC.persistent] }; };
+  const draftPlan = () => { const P = SC.plan; return { reserve: P.reserve, reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, persistent: [...SC.persistent] }; };
 
   // 1. what if I load...
   const chosen = h("div", { class: "chips" }, SC.pick.models.map((m, i) => h("span", { class: "chip", style: `--c:${segColor(m)}` },
@@ -9538,7 +9539,7 @@ async function runSim() {
   const P = SC.plan;
   try {
     SC.sim = { kind: "custom", ...(await api("POST", "/api/schedule/simulate", { steps: clean.map((s) => ({ op: s.op, model: (s.model || "").trim(), minutes: s.minutes ?? 10 })),
-      plan: { cards: P.cards, reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, placement: P.placement, persistent: [...SC.persistent] }, sizes: SC.sizes })) };
+      plan: { cards: P.cards, reserve: P.reserve, reserve_gib: P.reserve_gib, protect_seconds: P.protect_seconds, idle_unload_min: P.idle_unload_min, placement: P.placement, persistent: [...SC.persistent] }, sizes: SC.sizes })) };
     SC.simAt = null; renderSim();
   } catch (e) { fail(e); }
 }

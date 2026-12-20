@@ -135,7 +135,7 @@ def test_fragment_is_the_routing_block_engine_reads():
     doc = yaml.safe_load(text)
     pool = doc["routing"]["router"]["settings"]["pool"]
     assert doc["routing"]["router"]["use"] == "pool" and skipped == []
-    assert pool == {"cards": [32.0, 32.0], "reserveGiB": 2.0, "protectSeconds": 300, "protectWaits": True,
+    assert pool == {"cards": [32.0, 32.0], "reserve": False, "protectSeconds": 300, "protectWaits": True,
                     "protectWaitSeconds": 15, "maxWaitSeconds": 60, "placement": "auto",
                     "persistent": ["whisper"], "busyGuard": {"enabled": True, "minBusyPercent": 50},
                     "dipGuard": {"enabled": True, "maxDipPercent": 50, "minChats": 1, "maxWaitSeconds": 60},
@@ -378,3 +378,11 @@ def test_hold_back_goes_to_the_engine_and_is_checked():
         except PlanError:
             continue
         raise AssertionError(f"accepted {bad}")
+
+
+def test_reserve_is_off_unless_turned_on():
+    assert DEFAULT_PLAN["reserve"] is False
+    off = Engine(plan(cards=[32, 32], reserve_gib=4), {})
+    assert off.budget == 64 and [c for _, c in off.cards] == [32, 32]
+    on = Engine(plan(cards=[32, 32], reserve=True, reserve_gib=4), {})
+    assert on.budget == 60 and [c for _, c in on.cards] == [30, 30]

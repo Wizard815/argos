@@ -239,7 +239,7 @@ func (p *poolSwapper) simCopy(o SimOverrides, running []string) *simSwapper {
 		// read-only after construction: shared
 		pins: p.pins, spread: p.spread, even: p.even, nodes: p.nodes, modelFile: p.modelFile, nodeOnly: p.nodeOnly,
 		machines: maps.Clone(p.machines), defMachines: slices.Clone(p.defMachines), // the Nodes page changes these
-		cpuFallback: p.cpuFallback, cpuOnly: p.cpuOnly, reserveShare: p.reserveShare,
+		cpuFallback: p.cpuFallback, cpuOnly: p.cpuOnly, reserveShare: p.reserveShare, nodeReserve: p.nodeReserve,
 		protectWaits: p.protectWaits, protectWait: p.protectWait, maxWait: p.maxWait,
 		holdBack: p.holdBack, holdTemp: p.holdTemp, holdCPU: p.holdCPU, holdRAM: p.holdRAM,
 		// copied: the dry run changes them

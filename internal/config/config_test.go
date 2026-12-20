@@ -1744,7 +1744,8 @@ routing:
 	assert.Equal(t, "pool", cfg.Routing.Router.Use)
 	pool := cfg.Routing.Router.Settings.Pool
 	assert.Equal(t, 64.0, pool.VRAMGiB)
-	assert.Equal(t, float64(PoolDefaultReserveGiB), pool.ReserveGiB)
+	assert.False(t, pool.Reserve, "the reserve is off unless asked for")
+	assert.Equal(t, 0.0, pool.ReserveGiB)
 	assert.Equal(t, PoolDefaultProtectSeconds, pool.ProtectSeconds)
 	assert.Equal(t, []string{"whisper"}, pool.Persistent, "aliases resolve to the real ID")
 	assert.Equal(t, 18.5, cfg.Models["gemma"].VRAM)
@@ -1962,4 +1963,28 @@ models:
 			t.Errorf("%s left alone: %q", id, cfg.Models[id].Cmd)
 		}
 	}
+}
+
+func TestConfig_PoolReserveIsOffUntilTurnedOn(t *testing.T) {
+	load := func(pool string) PoolConfig {
+		t.Helper()
+		cfg, err := LoadConfigFromReader(strings.NewReader(`
+models:
+  a:
+    cmd: llama-server --port ${PORT}
+routing:
+  router:
+    use: pool
+    settings:
+      pool:
+        vramGiB: 64
+` + pool))
+		require.NoError(t, err)
+		return cfg.Routing.Router.Settings.Pool
+	}
+	assert.Equal(t, 0.0, load("        reserveGiB: 3\n").ReserveGiB, "a reserveGiB without reserve: true is not applied")
+	on := load("        reserve: true\n")
+	assert.True(t, on.Reserve)
+	assert.Equal(t, float64(PoolDefaultReserveGiB), on.ReserveGiB)
+	assert.Equal(t, 3.0, load("        reserve: true\n        reserveGiB: 3\n").ReserveGiB)
 }

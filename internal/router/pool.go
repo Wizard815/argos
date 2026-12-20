@@ -144,14 +144,16 @@ type poolCard struct {
 // expect mu to be held; none of them take it again, because a nested RLock
 // can deadlock behind a waiting writer.
 type poolSwapper struct {
-	logger     *logmon.Monitor
-	budget     float64 // usable GiB across the pool: VRAM minus the reserve
-	protect    time.Duration
-	persistent map[string]bool
-	sizes      map[string]float64 // GiB; 0 means unknown
-	pins       map[string][]string
-	spread     map[string]bool // placed on every allowed card, not on the one with room
-	even       map[string]bool // ...and divided into equal shares, as --split-mode tensor does
+	logger  *logmon.Monitor
+	budget  float64 // usable GiB across the pool: VRAM minus the reserve
+	protect time.Duration
+	// nodeReserve applies each GPU node's own reserve to its cards (pool reserve on)
+	nodeReserve bool
+	persistent  map[string]bool
+	sizes       map[string]float64 // GiB; 0 means unknown
+	pins        map[string][]string
+	spread      map[string]bool // placed on every allowed card, not on the one with room
+	even        map[string]bool // ...and divided into equal shares, as --split-mode tensor does
 
 	// cards is empty when per-card sizes are unknown; the pool then plans by
 	// budget alone and never places. They are this machine's cards; the
@@ -285,6 +287,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		modelFile:   make(map[string]string),
 		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
+		nodeReserve: pc.Reserve,
 	}
 	if p.busyMin <= 0 {
 		p.busyMin = config.BusyGuardDefaultMinBusyPercent
@@ -709,7 +712,11 @@ func (p *poolSwapper) allCards() []poolCard {
 	}
 	out := slices.Clone(p.cards)
 	for _, c := range p.nodes.Cards() {
-		out = append(out, poolCard{id: c.ID, node: c.Node, cap: max(c.TotalGiB-c.Reserve, 0), reserve: c.Reserve})
+		reserve := c.Reserve
+		if !p.nodeReserve {
+			reserve = 0 // the pool's reserve is off: a node's own reserve is not applied either
+		}
+		out = append(out, poolCard{id: c.ID, node: c.Node, cap: max(c.TotalGiB-reserve, 0), reserve: reserve})
 	}
 	return out
 }

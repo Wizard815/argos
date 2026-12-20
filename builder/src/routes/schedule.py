@@ -12,6 +12,7 @@ from ..always import apply_always
 from ..command import parse_command
 from ..integrations import engine_api
 from ..library import scan_models
+from .. import scheduler
 from ..scheduler import (DEFAULT_PLAN, Engine, PlanError, clean_plan, effective_size, engine_file, render_fragment, simulate,
                          write_fragment)
 from ..schedule_rows import build_rows, plan_sizes
@@ -177,7 +178,7 @@ def schedule_simulate():
     own_cards = plan["cards"] != saved["cards"] or plan["placement"] != saved["placement"]
     if url and not own_cards:
         # the engine's own router: node picks, node cards, CPU models and eviction exactly as a real swap
-        engine_overrides = {"reserve_gib": plan["reserve_gib"], "protect_seconds": plan["protect_seconds"],
+        engine_overrides = {"reserve_gib": scheduler.reserve_gib(plan), "protect_seconds": plan["protect_seconds"],
                             "persistent": list(plan["persistent"]),
                             "sizes": {**{k: float(v) for k, v in plan["sizes"].items()}, **overrides},
                             "live": bool(d.get("live"))}  # start from what is loaded now
@@ -277,7 +278,7 @@ def schedule_replay():
     if not steps:
         return ok(info=info, steps=0, saved=None, draft=None, note=f"No requests in the last {minutes:g} minutes.")
     def run(plan):
-        ov = {"reserve_gib": plan["reserve_gib"], "protect_seconds": plan["protect_seconds"], "persistent": list(plan["persistent"]),
+        ov = {"reserve_gib": scheduler.reserve_gib(plan), "protect_seconds": plan["protect_seconds"], "persistent": list(plan["persistent"]),
               "sizes": {k: float(v) for k, v in plan["sizes"].items()}}
         res = engine_api.simulate(url, steps, ov, timeout=60)
         return {"summary": _sim_summary(res), "results": res}
