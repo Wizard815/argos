@@ -53,8 +53,14 @@ def gpu_series():
     else:
         rows, source = c.store.gpu_series(since, bucket), "raw"
         others = c.store.node_gpu_series(since, bucket)
+    # a node on this PC (the P4's CUDA node) reads cards this PC already reads itself: counted once, as this PC's
+    pc_of, this = node_pcs(c), (gpu_names(c).get(THIS_PC) or "").strip().lower()
+    here = lambda m: bool(this) and (pc_of.get(m) or m).strip().lower() == this  # noqa: E731
+    others = [r for r in others if not here(r.get("machine") or "")]
     # one list, each card with the PC it is in: "" is this PC, else the node's or peer's name
     rows = [{**r, "machine": ""} for r in rows] + others
+    # the other PCs' CPU and RAM, from their nodes' heartbeats (the raw readings only, like this PC's)
+    cpu_nodes = [] if source == "hourly" else [r for r in c.store.node_cpu_series(since, bucket) if not here(r["machine"])]
     cpu_models = []  # what runs on the CPU now: Usage shows the CPU while there is any
     url = c.settings.get("integrations")["engine_url"]
     if url:
@@ -64,9 +70,10 @@ def gpu_series():
                           if m.get("on_cpu") and m.get("state") != "stopped"]
         except Exception:  # noqa: BLE001 - another router or a busy engine: none known
             pass
-    latest = [{**r, "machine": ""} for r in c.store.gpu_latest()] + c.store.node_gpu_latest()
+    latest = [{**r, "machine": ""} for r in c.store.gpu_latest()] + [r for r in c.store.node_gpu_latest() if not here(r["machine"])]
     return ok(range=rng, bucket=bucket, source=source, rows=rows, latest=latest, machines=machine_names(rows),
               cpu=c.store.cpu_series(since, bucket), cpu_latest=c.store.cpu_latest(), cpu_models=cpu_models,
+              cpu_nodes=cpu_nodes, node_pcs=pc_of,
               collector={"source": c.collector.last_source,
                          "enabled": c.settings.get("telemetry")["enabled"]})
 

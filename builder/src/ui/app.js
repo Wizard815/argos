@@ -4766,7 +4766,7 @@ const G = { range: (() => { try { const r = localStorage.getItem("gpuRange"); re
 function gpuView() {
   if (!G.meta) return null;
   if (!SHORT_RANGES.has(G.range)) {  // the server already bucketed it
-    return G.long && G.long.range === G.range ? { ...G.meta, rows: G.long.rows, cpu: [], bucket: G.long.bucket, source: G.long.source } : null;
+    return G.long && G.long.range === G.range ? { ...G.meta, rows: G.long.rows, cpu: [], cpu_nodes: [], bucket: G.long.bucket, source: G.long.source } : null;
   }
   const [span, bucket] = RANGE_SPAN[G.range];
   const end = Math.max(serverNow(), ...G.buf.slice(-1).map((r) => r.t)), since = end - span;
@@ -4796,7 +4796,21 @@ function gpuView() {
   }
   const cpu = [...cg.values()].sort((a, b) => a.t - b.t).map((g) => ({ t: g.t, util: g.un ? g.util / g.un : null, util_max: g.util_max,
     mem_used_mb: g.mn ? g.mem / g.mn : null, mem_total_mb: g.mem_total_mb }));
-  return { ...G.meta, rows, cpu, bucket, source: "raw" };
+  // the other PCs' CPU and RAM (from their nodes' heartbeats) the same way, one row per bucket and PC
+  const ng = new Map();
+  for (const r of G.nbuf || []) {
+    if (r.t < since) continue;
+    const t = Math.floor(r.t / bucket) * bucket, key = `${t}|${r.machine}`;
+    let g = ng.get(key);
+    if (!g) ng.set(key, g = { t, machine: r.machine, util: 0, un: 0, mem: 0, mn: 0, util_max: null, mem_total_mb: null, cores: null });
+    if (r.util != null) { g.util += r.util; g.un++; g.util_max = Math.max(g.util_max ?? r.util, r.util_max ?? r.util); }
+    if (r.mem_used_mb != null) { g.mem += r.mem_used_mb; g.mn++; }
+    if (r.mem_total_mb != null) g.mem_total_mb = Math.max(g.mem_total_mb ?? 0, r.mem_total_mb);
+    if (r.cores != null) g.cores = r.cores;
+  }
+  const cpu_nodes = [...ng.values()].sort((a, b) => a.t - b.t).map((g) => ({ t: g.t, machine: g.machine, cores: g.cores,
+    util: g.un ? g.util / g.un : null, util_max: g.util_max, mem_used_mb: g.mn ? g.mem / g.mn : null, mem_total_mb: g.mem_total_mb }));
+  return { ...G.meta, rows, cpu, cpu_nodes, bucket, source: "raw" };
 }
 const seriesColor = (i) => `var(--series-${(i % 8) + 1})`;
 // a card is (PC, GPU): "" is this PC, else another PC's name; this PC first, then by name, then by card number
@@ -4948,20 +4962,31 @@ function renderGpu() {
     { title: "Power", unit: "W", key: "power_w" },
   ];
   const boxes = charts.map(() => h("div", { class: "chart" }));
-  // the CPU and RAM, beside the GPUs: the whole machine's, with the models that run on the CPU named
-  const cpuOn = (d.cpu || []).length > 0 && (pc === "*" || pc === "");  // this PC's own: the other PCs send none yet
-  const cpuBoxes = cpuOn ? [h("div", { class: "chart" }), h("div", { class: "chart" })] : [];
-  fill($("#gCharts"), boxes, cpuOn ? h("div", { class: "hint", style: "grid-column:1/-1;margin:6px 0 0" },
-    h("b", {}, many ? "This PC's CPU and RAM" : "CPU and RAM"), (d.cpu_models || []).length ? ` · running on the CPU: ${d.cpu_models.join(", ")}` : " · no model runs on the CPU now",
-    " · the whole machine's readings; Schedule → Live shows each CPU model's own") : null, cpuBoxes);
+  // the CPU and RAM, beside the GPUs: each PC's whole machine. This PC's from its own reading, the others' from
+  // their GPU nodes' heartbeats (a PC with two nodes, like codebox's ROCm and CUDA ones, is one machine).
+  const nodePc = (m) => ((d.node_pcs || {})[m] || m);
+  const nodeCpu = d.cpu_nodes || [];
+  const cpuPcs = [...new Set(nodeCpu.map((r) => r.machine))].sort((a, b) => a.localeCompare(b));
+  const cpuShow = [];  // [pc label, rows, says which models run on the CPU]
+  if ((d.cpu || []).length && (pc === "*" || pc === "")) cpuShow.push([many || cpuPcs.length ? "This PC" : "", d.cpu, true]);
+  for (const m of cpuPcs) if (pc === "*" || (pc !== "" && nodePc(pc).toLowerCase() === m.toLowerCase())) cpuShow.push([m, nodeCpu.filter((r) => r.machine === m), false]);
+  const cpuBoxes = cpuShow.map(() => [h("div", { class: "chart" }), h("div", { class: "chart" })]);
+  const cpuNote = (label, rows, own) => {
+    const last = rows[rows.length - 1] || {};
+    return h("div", { class: "hint", style: "grid-column:1/-1;margin:6px 0 0" },
+      h("b", {}, label ? `${label}'s CPU and RAM` : "CPU and RAM"), last.cores ? ` · ${last.cores} cores` : "",
+      own ? ((d.cpu_models || []).length ? ` · running on the CPU: ${d.cpu_models.join(", ")}` : " · no model runs on the CPU now") : " · from its Argos node's heartbeat",
+      own ? " · the whole machine's readings; Schedule → Live shows each CPU model's own" : " · the whole machine's readings");
+  };
+  fill($("#gCharts"), boxes, cpuShow.flatMap(([label, rows, own], i) => [cpuNote(label, rows, own), ...cpuBoxes[i]]));
   charts.forEach((c, i) => lineChart(boxes[i], { ...c, xs, series: pick(c.key, c.scale), bucket: d.bucket }));
-  if (cpuOn) {
-    const cxs = d.cpu.map((r) => r.t);
-    const ramTop = Math.max(...d.cpu.map((r) => (r.mem_total_mb || 0) / 1024));
-    lineChart(cpuBoxes[0], { title: "CPU busy", unit: "%", yMax: 100, xs: cxs, series: [{ name: "CPU", values: d.cpu.map((r) => r.util) }], bucket: d.bucket });
-    lineChart(cpuBoxes[1], { title: "RAM used", unit: "GiB", yMax: ramTop || undefined, digits: 1, xs: cxs,
-      series: [{ name: "RAM", values: d.cpu.map((r) => (r.mem_used_mb == null ? null : r.mem_used_mb / 1024)) }], bucket: d.bucket });
-  }
+  cpuShow.forEach(([label, rows], i) => {
+    const cxs = rows.map((r) => r.t), name = label || "CPU";
+    const ramTop = Math.max(...rows.map((r) => (r.mem_total_mb || 0) / 1024));
+    lineChart(cpuBoxes[i][0], { title: `${label ? label + " · " : ""}CPU busy`, unit: "%", yMax: 100, xs: cxs, series: [{ name, values: rows.map((r) => r.util) }], bucket: d.bucket });
+    lineChart(cpuBoxes[i][1], { title: `${label ? label + " · " : ""}RAM used`, unit: "GiB", yMax: ramTop || undefined, digits: 1, xs: cxs,
+      series: [{ name: label ? `${label} RAM` : "RAM", values: rows.map((r) => (r.mem_used_mb == null ? null : r.mem_used_mb / 1024)) }], bucket: d.bucket });
+  });
   const stat = (g, key, f) => { const v = d.rows.filter((r) => cardKey(r) === g && r[key] != null).map((r) => r[key]); return v.length ? f(v) : null; };
   const avg = (v) => v.reduce((a, b) => a + b, 0) / v.length, max = (v) => Math.max(...v);
   const latest = new Map((d.latest || []).map((r) => [cardKey(r), r]));
@@ -5005,7 +5030,8 @@ async function loadGpu() {
       const cut = serverNow() - BUF_SPAN;
       G.buf = G.buf.filter((r) => r.t >= cut && (last == null || r.t < last)).concat(d.rows);
       G.cbuf = (G.cbuf || []).filter((r) => r.t >= cut && (last == null || r.t < last)).concat(d.cpu || []);
-      G.meta = { latest: d.latest, collector: d.collector, cpu_models: d.cpu_models || [], cpu_latest: d.cpu_latest };
+      G.nbuf = (G.nbuf || []).filter((r) => r.t >= cut && (last == null || r.t < last)).concat(d.cpu_nodes || []);
+      G.meta = { latest: d.latest, collector: d.collector, cpu_models: d.cpu_models || [], cpu_latest: d.cpu_latest, node_pcs: d.node_pcs || {} };
       // drawn on every poll, new reading or not: the window moves with the clock, so the lines glide left.
       // While the pointer reads a chart only a new reading redraws it, so the value under it stays put.
       if (!SHORT_RANGES.has(G.range)) { await loadLongGpu(); return; }

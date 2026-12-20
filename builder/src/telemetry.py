@@ -284,6 +284,26 @@ def node_rows(nodes: list[dict]) -> list[dict]:
     return out
 
 
+def node_cpu_rows(nodes: list[dict]) -> list[dict]:
+    """The CPU and RAM of every online GPU node's PC, from its heartbeat's ``system``, one row per PC: codebox runs a
+    ROCm node and a CUDA node, and both report the same machine. Keyed by the PC's name (the node's ``host``)."""
+    out: dict[str, dict] = {}
+    for n in nodes or []:
+        if not isinstance(n, dict) or not n.get("online"):
+            continue
+        s = n.get("system")
+        pc = str(n.get("host") or n.get("name") or "")
+        if not pc or not isinstance(s, dict) or pc in out:
+            continue
+        used, total = _known(s.get("ram_used_gib")), _known(s.get("ram_total_gib"))
+        row = {"machine": pc, "util": _known(s.get("cpu_percent")), "cores": int(s["cores"]) if _known(s.get("cores")) else None,
+               "mem_used_mb": round(used * 1024, 1) if used is not None else None,
+               "mem_total_mb": round(total * 1024, 1) if total is not None else None, "load1": _known(s.get("load1"))}
+        if row["util"] is not None or row["mem_total_mb"]:
+            out[pc] = row
+    return list(out.values())
+
+
 def peer_base(url: str) -> str:
     """A peer's Argos from the URL its models are reached at: http://pc2:8080/v1 -> http://pc2:8080."""
     u = (url or "").rstrip("/")
@@ -543,6 +563,10 @@ class Collector:
         for r in others:
             r["ts"] = now
         self.store.add_node_gpu_samples(others)
+        node_cpu = getattr(self, "last_node_cpu", None) or []
+        for r in node_cpu:
+            r["ts"] = now
+        self.store.add_node_cpu_samples(node_cpu)
         self.sync_activity()
         if now - self._last_rollup > 60:
             minutes = self.settings()["telemetry"].get("keep_minutes") or 120
@@ -564,11 +588,14 @@ class Collector:
         (peers mode). A PC that does not answer is skipped for a minute, so one that is off cannot slow the
         readings of this one."""
         out: list[dict] = []
+        self.last_node_cpu = []  # their CPU and RAM, from the same answer: tick() stores them
         url = self.settings()["integrations"].get("engine_url") or ""
         if url:
             from .integrations import engine_api
             try:
-                out += node_rows(engine_api.nodes(url, timeout=1.5).get("nodes") or [])
+                nodes = engine_api.nodes(url, timeout=1.5).get("nodes") or []
+                out += node_rows(nodes)
+                self.last_node_cpu = node_cpu_rows(nodes)
             except Exception:  # noqa: BLE001 - another router, or no nodes: nothing to add
                 pass
         try:

@@ -194,6 +194,12 @@ CREATE TABLE IF NOT EXISTS node_gpu_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_node_gpu_samples_ts ON node_gpu_samples (ts);
 
+-- the other PCs' CPU and RAM, from each GPU node's heartbeat, by PC name (two nodes on one PC report it once)
+CREATE TABLE IF NOT EXISTS node_cpu_samples (
+    ts REAL NOT NULL, machine TEXT NOT NULL, util REAL, cores INTEGER, mem_used_mb REAL, mem_total_mb REAL, load1 REAL
+);
+CREATE INDEX IF NOT EXISTS idx_node_cpu_samples_ts ON node_cpu_samples (ts);
+
 CREATE TABLE IF NOT EXISTS node_gpu_hourly (
     hour REAL NOT NULL, machine TEXT NOT NULL, gpu TEXT NOT NULL, name TEXT, samples INTEGER,
     util_avg REAL, util_max REAL, mem_avg_mb REAL, mem_max_mb REAL, mem_total_mb REAL,
@@ -382,7 +388,7 @@ class Store:
     # re-reads its statistics; on a table of 150,000 rows that is 15,000 rows. After a crash or a killed
     # container it also forgets how much changed, and may not re-read them for days. Meanwhile the planner
     # works from old row counts and can pass over the indexes.
-    BUSY_TABLES = ("requests", "gpu_samples", "node_gpu_samples", "cpu_samples", "memory_records", "memory_vectors", "memory_links", "events")
+    BUSY_TABLES = ("requests", "gpu_samples", "node_gpu_samples", "cpu_samples", "node_cpu_samples", "memory_records", "memory_vectors", "memory_links", "events")
     ANALYZE_EVERY_S = 6 * 3600
 
     def _tune_postgres(self) -> None:
@@ -1231,6 +1237,24 @@ class Store:
             "AVG(power_w) AS power_w "
             "FROM cpu_samples WHERE ts>=? GROUP BY t ORDER BY t", (bucket, bucket, since))
 
+    def add_node_cpu_samples(self, samples: list[dict]) -> None:
+        if not samples:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO node_cpu_samples (ts, machine, util, cores, mem_used_mb, mem_total_mb, load1) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(s["ts"], str(s["machine"]), s.get("util"), s.get("cores"), s.get("mem_used_mb"), s.get("mem_total_mb"),
+                  s.get("load1")) for s in samples])
+            self._conn.commit()
+
+    def node_cpu_series(self, since: float, bucket: int) -> list[dict]:
+        """Like cpu_series, for the other PCs: each row has its ``machine`` (the PC's name)."""
+        return self._q(
+            "SELECT CAST(ts / ? AS INTEGER) * ? AS t, machine, AVG(util) AS util, MAX(util) AS util_max, "
+            "AVG(mem_used_mb) AS mem_used_mb, MAX(mem_total_mb) AS mem_total_mb, AVG(load1) AS load1, MAX(cores) AS cores "
+            "FROM node_cpu_samples WHERE ts>=? GROUP BY t, machine ORDER BY t, machine", (bucket, bucket, since))
+
     def cpu_latest(self) -> Optional[dict]:
         rows = self._q("SELECT * FROM cpu_samples ORDER BY ts DESC LIMIT 1")
         return rows[0] if rows else None
@@ -1242,6 +1266,7 @@ class Store:
             self._conn.execute("DELETE FROM gpu_samples WHERE ts < ?", (before,))
             self._conn.execute("DELETE FROM node_gpu_samples WHERE ts < ?", (before,))
             self._conn.execute("DELETE FROM cpu_samples WHERE ts < ?", (before,))
+            self._conn.execute("DELETE FROM node_cpu_samples WHERE ts < ?", (before,))
             if hourly_before is not None:
                 self._conn.execute("DELETE FROM gpu_hourly WHERE hour < ?", (hourly_before,))
                 self._conn.execute("DELETE FROM node_gpu_hourly WHERE hour < ?", (hourly_before,))
