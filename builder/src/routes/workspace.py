@@ -256,6 +256,12 @@ def profiles_machines(profile_id):
     out["model"] = next((m for m in data.get("models") or [] if m.get("id") == variant), None)
     out["default_pick"] = data.get("default_pick") or []
     out["rpc_machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled") and n.get("rpc")]
+    # each machine's cards, for a placement that names one card (or several, split): {"local": [...], "pc2": [...]}
+    cards = {"local": [{"id": str(c.get("id")), "gib": c.get("cap_gib")} for c in data.get("local") or []]}
+    for n in data.get("nodes") or []:
+        if n.get("online") and not n.get("disabled"):
+            cards[n["name"]] = [{"id": str(g.get("id")), "name": g.get("name") or "", "gib": g.get("total_gib")} for g in n.get("gpus") or []]
+    out["cards"] = cards
     return ok(**out)
 
 

@@ -870,6 +870,7 @@ async function renderRunsOn(force = false) {
   }
   const cur = runPrefix(row) + ((row && row.pick) || []).join(",");
   if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, l: runLabel(row) });
+  if (!remote || withFile.length) opts.push({ v: PLACE_CUSTOM, l: "Pick PCs and GPUs: primary, then spillover…" });
   fill(sel, opts.map((o) => h("option", { value: o.v }, o.l)));
   sel.value = cur;
   sel.disabled = RUN.busy || !(RUN.data && RUN.data.engine);
@@ -880,16 +881,97 @@ async function renderRunsOn(force = false) {
 }
 const runPrefix = (row) => (row && row.spread ? "spread:" : row && row.split ? "split:" : "");
 const runLabel = (row) => (row.spread ? "All at once: " : row.split ? "Split across PCs: " : "") + row.pick.map(machineName).join(row.spread ? " and " : row.split ? " + " : " → ");
-const machineName = (n) => (n === "local" ? "this machine" : n === "*" ? "any node" : n === "auto" ? "any PC" : n);
+const machineName = (n) => {
+  const [pc, list] = String(n).split(":");
+  const base = pc === "local" ? "this machine" : pc === "*" ? "any node" : pc === "auto" ? "any PC" : pc;
+  return list ? `${base} ${list.split("+").map((g) => "GPU" + g).join("+")}` : base;
+};
 async function setRunsOn() {
   const sel = $("#bRuns");
   if (!B.profileId) return;
+  if (sel.value === PLACE_CUSTOM) { openPlacement(); return; }
+  $("#bPlace").hidden = true;
   if (isDirty()) toast("Saved where it runs. Save your other changes too: the engine runs the saved preset.");
   RUN.busy = true;
   try {
     const spread = sel.value.startsWith("spread:"), split = sel.value.startsWith("split:"), v = sel.value.replace(/^(spread|split):/, "");
     const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: v ? v.split(",") : [], spread, split });
     toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.length ? r.pick.map(machineName).join(spread ? " and " : split ? " + " : ", then ") : "what the config says"}${spread ? " at once" : split ? ", split across them" : ""}. ${r.note || ""}`, "ok");
+  } catch (e) { fail(e); }
+  RUN.busy = false;
+  renderRunsOn(true);
+}
+
+// ── Placement: a primary PC or GPU, then spillover ───────────
+// Each row is one place the model may load: a whole PC, one of its GPUs, or several GPUs of one PC (one copy
+// split across them, like --split-mode tensor). The first row is tried first; when it has no room the next
+// one takes it. "Auto" lets Argos pick any PC. Saved as the engine's pick: "codebox:1", "local:0+1", "codebox".
+const PLACE_CUSTOM = "__custom";
+const PL = { rows: [], auto: false };
+function placeMachines() {
+  const d = RUN.data || {};
+  const row = d.model || {};
+  const has = new Set([...((builderModel() || {}).on || []), ...(row.file_on || [])]);
+  const remote = !!(builderModel() || {}).remote;
+  return [...(remote ? [] : ["local"]), ...((d.machines || []).filter((n) => has.has(n)))];
+}
+function placeCards(machine) {
+  const list = ((RUN.data && RUN.data.cards) || {})[machine] || [];
+  return list.map((c) => {
+    // this machine's card names come from its own GPU readings
+    const local = machine === "local" ? (BG.cards || []).find((g) => String(g.gpu) === String(c.id)) : null;
+    const name = c.name || (local && local.name) || "";
+    return { id: String(c.id), label: `GPU${c.id}${name ? " · " + name : ""}${c.gib ? ` · ${Math.round(c.gib)} GiB` : ""}` };
+  });
+}
+function openPlacement() {
+  const pick = ((RUN.data && RUN.data.model && RUN.data.model.pick) || []);
+  PL.auto = pick.includes("auto");
+  PL.rows = pick.filter((m) => m !== "auto" && m !== "*").map((m) => { const [pc, list] = m.split(":"); return { pc, cards: list ? list.split("+") : [] }; });
+  if (!PL.rows.length) PL.rows = [{ pc: placeMachines()[0] || "local", cards: [] }];
+  renderPlacement();
+}
+function renderPlacement() {
+  const box = $("#bPlace");
+  box.hidden = false;
+  const pcs = placeMachines();
+  const mode = (on, l, title, fn) => h("button", { type: "button", class: `chip${on ? " on" : ""}`, title, onclick: fn }, l);
+  const rows = PL.rows.map((r, i) => {
+    const pcSel = h("select", { "aria-label": `PC for place ${i + 1}` }, pcs.map((n) => h("option", { value: n, selected: n === r.pc }, machineName(n))));
+    pcSel.addEventListener("change", () => { r.pc = pcSel.value; r.cards = []; renderPlacement(); });
+    const cards = placeCards(r.pc);
+    const toggle = (id) => { r.cards = r.cards.includes(id) ? r.cards.filter((x) => x !== id) : [...r.cards, id].sort((a, b) => Number(a) - Number(b)); renderPlacement(); };
+    const chips = h("span", { class: "chips" },
+      mode(!r.cards.length, cards.length ? "Whole PC" : "Whole PC (no GPU list)", "Any of this PC's GPUs: Argos puts it where it fits", () => { r.cards = []; renderPlacement(); }),
+      cards.map((c) => mode(r.cards.includes(c.id), c.label, "Pick one GPU, or several to split one copy across them", () => toggle(c.id))));
+    const what = !r.cards.length ? "wherever it fits on this PC" : r.cards.length === 1 ? "only on this GPU" : `one copy split across ${r.cards.length} GPUs (tensor)`;
+    const move = (d) => { const j = i + d; if (j < 0 || j >= PL.rows.length) return; [PL.rows[i], PL.rows[j]] = [PL.rows[j], PL.rows[i]]; renderPlacement(); };
+    return h("div", { class: "row", style: "gap:8px;flex-wrap:wrap;align-items:center;margin:4px 0" },
+      h("span", { class: "strong", style: "min-width:92px" }, i === 0 ? "Primary" : `Spillover ${i}`), pcSel, chips,
+      h("span", { class: "muted mono-sm" }, what),
+      iconBtn("arrow-up", "Try earlier", () => move(-1)), btn("↓", () => move(1), "sm ghost"),
+      PL.rows.length > 1 ? iconBtn("x", "Remove", () => { PL.rows.splice(i, 1); renderPlacement(); }) : null);
+  });
+  const entries = PL.auto ? ["auto"] : PL.rows.map((r) => r.pc + (r.cards.length ? ":" + r.cards.join("+") : ""));
+  fill(box,
+    h("div", { class: "card-head" }, h("h2", {}, "Where it runs"), h("span", { class: "spacer" }),
+      mode(PL.auto, "Auto", "Any PC: Argos picks the best one that has the file", () => { PL.auto = true; renderPlacement(); }),
+      mode(!PL.auto, "Primary + spillover", "Your order: the first place with room loads it", () => { PL.auto = false; renderPlacement(); })),
+    PL.auto ? h("p", { class: "hint" }, "Argos picks the PC and GPU each time it loads, by room, speed and the PC priorities on the Nodes page.")
+      : [rows, h("div", { class: "row", style: "gap:8px;margin-top:6px" },
+          btn("Add spillover", () => { PL.rows.push({ pc: pcs.find((n) => !PL.rows.some((r) => r.pc === n)) || pcs[0] || "local", cards: [] }); renderPlacement(); }, "sm", "plus"),
+          h("span", { class: "muted mono-sm" }, "Will save as " + entries.join(" → ")))],
+    h("div", { class: "row", style: "gap:8px;margin-top:8px" },
+      btn("Apply", () => applyPlacement(entries), "primary sm"),
+      btn("Cancel", () => { $("#bPlace").hidden = true; renderRunsOn(true); }, "sm")));
+}
+async function applyPlacement(entries) {
+  if (!B.profileId) return;
+  RUN.busy = true;
+  try {
+    const r = await api("PUT", `/api/profiles/${encodeURIComponent(B.profileId)}/machines`, { machines: entries, spread: false, split: false });
+    toast(`${$("#bName").value.trim() || r.variant_id} runs on ${r.pick.map(machineName).join(", then ")}. ${r.note || ""}`, "ok");
+    $("#bPlace").hidden = true;
   } catch (e) { fail(e); }
   RUN.busy = false;
   renderRunsOn(true);

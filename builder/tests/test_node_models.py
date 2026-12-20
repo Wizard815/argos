@@ -107,6 +107,29 @@ def test_NodeModels_profile_picks_its_machine(app, client, monkeypatch):
     assert r["split"] is True and engine["split"] is True and engine["spread"] is False, "split across PCs is passed on"
 
 
+def test_NodeModels_profile_lists_cards_and_picks_one(app, client, monkeypatch):
+    """Placement can name a GPU: the editor gets each PC's cards, and a card pick goes to Argos as it is."""
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
+    sent = {}
+    monkeypatch.setattr(workspace.engine_api, "nodes", lambda url, timeout=3.0: {
+        "enabled": True, "placement": True, "local": [{"id": "0", "cap_gib": 23.5}],
+        "nodes": [{"name": "pc2", "online": True, "gpus": [{"id": "0", "name": "T400", "total_gib": 4}, {"id": "1", "name": "MI50", "total_gib": 32}]},
+                  {"name": "pc3", "online": False, "gpus": [{"id": "0"}]}],
+        "models": [{"id": "tiel-coder-q8_0--fast", "pick": [], "file_on": ["pc2"]}]})
+
+    def put(url, model, machines, timeout=10.0, spread=False, split=False):
+        sent["machines"] = machines
+        return {"ok": True, "pick": machines, "note": "applies the next time the model loads"}
+    monkeypatch.setattr(workspace.engine_api, "set_model_machines", put)
+
+    got = client.get(f"/api/profiles/{pid}/machines").get_json()
+    assert got["cards"] == {"local": [{"id": "0", "gib": 23.5}],
+                            "pc2": [{"id": "0", "name": "T400", "gib": 4}, {"id": "1", "name": "MI50", "gib": 32}]}, "offline pc3 is left out"
+    r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2:1", "local:0", "pc2"]}).get_json()
+    assert r["pick"] == ["pc2:1", "local:0", "pc2"] and sent["machines"] == ["pc2:1", "local:0", "pc2"]
+
+
 def test_NodeModels_profile_pick_refusals(app, client, monkeypatch):
     pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
     assert client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2"]}).status_code == 409, "no Argos URL"

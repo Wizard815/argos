@@ -3,6 +3,7 @@ package nodes
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,4 +171,17 @@ func TestNodes_PriorityIsSavedAndLoaded(t *testing.T) {
 	r2 := NewRegistry()
 	require.NoError(t, r2.LoadPrefs(path))
 	assert.Equal(t, map[string]int{"pc2": 2, "pc3": -1}, r2.Priority())
+}
+
+func TestCleanMachines_TakesCards(t *testing.T) {
+	got := CleanMachines([]string{"codebox:1", "Local:0+1", "codebox", "codebox:x", "auto:1", "*:0", "codebox:1"})
+	if want := []string{"codebox:1", "local:0+1", "codebox"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if m, cards := SplitMachine("codebox:0+1"); m != "codebox" || !slices.Equal(cards, []string{"0", "1"}) {
+		t.Fatalf("split %q %v", m, cards)
+	}
+	if MachineEntry("codebox", []string{"0", "1"}) != "codebox:0+1" || MachineEntry("local", nil) != "local" {
+		t.Fatal("MachineEntry")
+	}
 }

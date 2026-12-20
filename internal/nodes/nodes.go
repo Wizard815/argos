@@ -149,6 +149,37 @@ func ValidName(s string) bool {
 	return validName.MatchString(s) && s != Local && s != Auto && s != "default"
 }
 
+var cardList = regexp.MustCompile(`^[0-9]{1,2}(\+[0-9]{1,2}){0,15}$`)
+
+// SplitMachine splits a pick entry that names cards: "codebox:1" is card 1 of
+// codebox, "local:0+1" cards 0 and 1 of this machine (a tensor split over
+// them), "codebox" the whole node. cards is nil for a whole machine.
+func SplitMachine(entry string) (machine string, cards []string) {
+	m, list, ok := strings.Cut(entry, ":")
+	if !ok || list == "" {
+		return entry, nil
+	}
+	return m, strings.Split(list, "+")
+}
+
+// MachineEntry is the pick entry for cards on machine; no cards is the whole machine.
+func MachineEntry(machine string, cards []string) string {
+	if len(cards) == 0 {
+		return machine
+	}
+	return machine + ":" + strings.Join(cards, "+")
+}
+
+// validEntry reports whether a pick entry is a machine, or cards on one.
+func validEntry(m string) bool {
+	base, cards := SplitMachine(m)
+	if cards == nil {
+		return base == Local || base == Any || base == Auto || ValidName(base)
+	}
+	_, list, _ := strings.Cut(m, ":")
+	return (base == Local || ValidName(base)) && cardList.MatchString(list)
+}
+
 // CardID is the pool's id for GPU gpu on node.
 func CardID(node, gpu string) string { return node + ":" + gpu }
 
@@ -714,7 +745,7 @@ func CleanMachines(in []string) []string {
 	var out []string
 	for _, m := range in {
 		m = strings.TrimSpace(strings.ToLower(m))
-		if m != Local && m != Any && m != Auto && !ValidName(m) {
+		if !validEntry(m) {
 			continue
 		}
 		if !slices.Contains(out, m) {
@@ -736,8 +767,16 @@ func (r *Registry) Expand(machines []string) []string {
 			}
 			continue
 		}
+		listed := func(name string) bool {
+			for _, x := range append(slices.Clone(machines), out...) {
+				if b, _ := SplitMachine(x); b == name {
+					return true
+				}
+			}
+			return false
+		}
 		for _, n := range r.Online() {
-			if !slices.Contains(machines, n.Name) && !slices.Contains(out, n.Name) {
+			if !listed(n.Name) {
 				out = append(out, n.Name)
 			}
 		}

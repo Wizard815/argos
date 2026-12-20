@@ -990,7 +990,7 @@
                                                     "type": "array",
                                                     "items": {
                                                         "type": "string",
-                                                        "pattern": "^(local|\\*|[a-z0-9][a-z0-9_-]{0,31})$"
+                                                        "pattern": "^(local|\\*|auto|(local|[a-z0-9][a-z0-9_-]{0,31})(:[0-9]{1,2}(\\+[0-9]{1,2}){0,15})?)$"
                                                     },
                                                     "default": ["local"],
                                                     "description": "Machines a model not listed in models may use, in order: local (this machine), a node's name, or * for every connected node."
@@ -1001,7 +1001,7 @@
                                                         "type": "array",
                                                         "items": {
                                                             "type": "string",
-                                                            "pattern": "^(local|\\*|[a-z0-9][a-z0-9_-]{0,31})$"
+                                                            "pattern": "^(local|\\*|auto|(local|[a-z0-9][a-z0-9_-]{0,31})(:[0-9]{1,2}(\\+[0-9]{1,2}){0,15})?)$"
                                                         }
                                                     },
                                                     "default": {},

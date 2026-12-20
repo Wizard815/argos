@@ -533,7 +533,34 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 
 	auto := p.isAuto(target)
 	var options []autoOption
-	for _, m := range p.machinesFor(target) {
+	for _, entry := range p.machinesFor(target) {
+		m, only := nodes.SplitMachine(entry)
+		if len(only) > 0 {
+			// cards picked on one machine: only those, and a tensor split when there are several
+			need := p.sizes[target]
+			if m != nodes.Local {
+				need = p.sizeOn(target, m)
+			}
+			if need == 0 {
+				continue
+			}
+			var cards []poolCard
+			for _, c := range all {
+				if node, gpu := nodes.SplitCard(c.id); (m == nodes.Local && c.node == "" || c.node == m && node == m) && slices.Contains(only, gpu) {
+					cards = append(cards, c)
+				}
+			}
+			if len(cards) == 0 {
+				continue
+			}
+			if ok, ids := fitsOnCards(cards, need, len(cards) > 1 || p.spread[target], p.even[target], free, models, hot); ok {
+				if !auto {
+					return true, ids
+				}
+				options = append(options, p.option(m, ids, others, cards, free, hot))
+			}
+			continue
+		}
 		if m == nodes.Local {
 			if ok, ids := p.fitsLocal(target, others, free, models, hot); ok {
 				if !auto {
@@ -741,7 +768,8 @@ func (p *poolSwapper) skipFailed(target string, ms []string) []string {
 	now := p.now()
 	var out []string
 	for _, m := range ms {
-		if t, ok := bad[m]; !ok || now.Sub(t) >= failCooldown {
+		base, _ := nodes.SplitMachine(m)
+		if t, ok := bad[base]; !ok || now.Sub(t) >= failCooldown {
 			out = append(out, m)
 		}
 	}
@@ -771,7 +799,7 @@ func (p *poolSwapper) machinesForAll(target string) []string {
 		return out
 	}
 	for _, m := range out {
-		if p.sizeOn(target, m) > 0 {
+		if base, _ := nodes.SplitMachine(m); base == nodes.Local || p.sizeOn(target, base) > 0 {
 			return out
 		}
 	}
@@ -865,7 +893,7 @@ func (p *poolSwapper) autoMachines(target string) []string {
 func (p *poolSwapper) nodeOnlyMachines(target string, listed []string) []string {
 	var out []string
 	for _, m := range listed {
-		if m != nodes.Local && p.sizeOn(target, m) > 0 {
+		if base, _ := nodes.SplitMachine(m); base != nodes.Local && p.sizeOn(target, base) > 0 {
 			out = append(out, m)
 		}
 	}
