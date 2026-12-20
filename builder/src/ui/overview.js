@@ -83,6 +83,8 @@ function ovCpu(c) {
 function ovPcs(d) {
   const pcs = d.pcs.map((p) => h("div", { class: "ov-pc" },
     h("div", { class: "ov-pc-head" }, h("b", {}, p.name), p.this ? h("span", { class: "pill" }, "this PC") : null,
+      p.this ? h("button", { class: "icon-btn ghost", type: "button", title: "Name this PC", "aria-label": "Rename this PC",
+        onclick: async () => { await renameThisPc(); loadOverview(); } }, icon("pencil")) : null,
       h("span", { class: "spacer" }),
       p.gpus.length ? h("span", { class: "hint ov-inline" }, `${ovGiB(p.vram_used_mb)} of ${ovGiB(p.vram_total_mb)} GiB · ${num(p.power_w, 0)} W`) : null),
     p.cpu ? ovCpu(p.cpu) : null,
