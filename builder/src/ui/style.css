@@ -976,3 +976,26 @@ button.pc-tag { font-family: inherit; cursor: pointer; }
 .uo-bar { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; min-width: 3px;
   background: var(--surface-2, rgba(127,127,127,.06)); border-radius: 2px; }
 .uo-bar i { display: block; width: 100%; }
+
+/* ── Overview (overview.js) ─────────────────────────────── */
+.ov-stats { margin-bottom: 14px; }
+.ov-stats .stat.ov-ok .v { color: var(--green); }
+.ov-stats .stat.ov-bad .v { color: var(--danger); }
+.ov-stats .stat.ov-warn .v { color: var(--warn); }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 14px; align-items: start; }
+.ov-card .card-head .btn { min-height: 32px; }
+.ov-pc + .ov-pc { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ov-pc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.ov-pc-head .spacer { flex: 1; }
+.ov-inline { margin: 0; }
+.ov-gpu { margin-top: 8px; }
+.ov-gpu-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; margin-bottom: 4px; }
+.ov-gpu-nums { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ov-gpu-nums.ov-hot, .ov-bad { color: var(--danger); }
+.ov-ok { color: var(--green); }
+.ov-vbar { height: 10px; }
+.ov-waits { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.ov-problems { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ov-problem { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: baseline; font-size: 12px; }
+.ov-problem .ov-msg { overflow-wrap: anywhere; }
+.ov-problem .hint { grid-column: 2; }

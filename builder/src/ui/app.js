@@ -409,7 +409,7 @@ const S = {
   sel: lsGet("argos.sel") || null,  // selected launch id in the playground (kept across a refresh)
   lastBench: {},        // launch id -> last recorded run
 };
-const VIEWS = { builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
+const VIEWS = { overview: "Overview", builder: "Builder", models: "Models", profiles: "Profiles", playground: "Playground", perf: "Benchmarks",
   schedule: "Schedule", inventory: "Inventory", serverlogs: "Logs", logs: "Usage", assistant: "Assistant", env: "Flags", servers: "Engines", cluster: "Nodes", callers: "Callers", integrations: "Odysseus", settings: "Settings" };
 // Data a page needs is fetched when the page is first opened, once, not by every load of the app.
 const _once = {};
@@ -421,6 +421,7 @@ const ensureBuilderData = () => Promise.all([
   once("library", loadLibrary), once("catalog", loadCatalog), once("integrations", loadIntegrations), once("traits", loadSeen),
 ]).catch(() => {});
 const onShow = {
+  overview: () => loadOverview(),
   builder: () => { ensureBuilderData(); loadServed(); },
   models: () => { loadLibrary(); loadCatalog(); loadDownloads(); if ($('.tabs[data-tabs=models] button[data-pane="loras"]').classList.contains("on")) loadLoraTab();
     if ($('.tabs[data-tabs=models] button[data-pane="convert"]').classList.contains("on")) loadConvertTab();
@@ -10339,7 +10340,7 @@ function boot() {
   });
   // Back / Forward (and a typed #view): show that page without adding another entry
   // a Back fires both events: only the first one shows the page, so its data is not fetched twice
-  const fromHistory = () => { const v = location.hash.slice(1) || "builder"; if (v !== S.view) show(v, { replace: true }); };
+  const fromHistory = () => { const v = location.hash.slice(1) || "overview"; if (v !== S.view) show(v, { replace: true }); };
   window.addEventListener("popstate", fromHistory);
   window.addEventListener("hashchange", fromHistory);
   themeLabel();
@@ -10417,7 +10418,7 @@ function boot() {
   initAssistant();
   fillImportSelect();
   loadSettings().then((st) => { B.format = st.builder.command_format; }).catch(() => {})
-    .finally(() => show(location.hash.slice(1) || "builder", { replace: true }));
+    .finally(() => show(location.hash.slice(1) || "overview", { replace: true }));
   // Only what every page shows. The library, catalog, downloads, traits and integrations wait for the page that
   // uses them (onShow); the two nav badges follow a few seconds later, one after the other.
   Promise.all([loadProfiles(), loadModels()]).then(migrateBrowserProfiles).catch(fail);

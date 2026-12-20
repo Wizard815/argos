@@ -1,0 +1,92 @@
+"""The Overview page's one read: GET /api/overview (routes/overview.py)."""
+import time
+
+POOL = {
+    "enabled": True,
+    "cards": [{"id": "0"}, {"id": "1"}, {"id": "pc2:0", "node": "pc2"}],
+    "models": [
+        {"id": "qwen", "state": "ready", "size_gib": 12, "cards": ["0"], "in_flight": 2, "persistent": True},
+        {"id": "gemma", "state": "ready", "size_gib": 6, "cards": ["pc2:0"]},
+        {"id": "small", "state": "ready", "on_cpu": True},
+        {"id": "old", "state": "stopped"},
+    ],
+    "queue": [{"model": "big", "position": 1, "waited_seconds": 4}],
+    "swaps": [{"model": "big", "elapsed_seconds": 3}],
+}
+NODES = {"nodes": [{"name": "pc2", "online": True}, {"name": "pc3", "online": False, "disabled": True}]}
+
+
+def _engine(monkeypatch, pool=POOL, fail=False):
+    from src.integrations import engine_api
+
+    def pool_state(url, timeout=3.0):
+        if fail:
+            raise OSError("connection refused")
+        return pool
+
+    def running(url, timeout=3.0):
+        if fail:
+            raise OSError("connection refused")
+        return [{"model": "solo", "state": "ready"}]
+
+    monkeypatch.setattr(engine_api, "pool_state", pool_state)
+    monkeypatch.setattr(engine_api, "running", running)
+    monkeypatch.setattr(engine_api, "nodes", lambda url, timeout=3.0: NODES)
+
+
+def test_Overview_sums_up_everything(app, client, monkeypatch):
+    _engine(monkeypatch)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    st = app.extensions["pb"].store
+    now = time.time()
+    st.add_gpu_samples([{"ts": now, "gpu": 0, "name": "MI50", "util": 90, "mem_used_mb": 20000, "mem_total_mb": 32768,
+                         "temp_c": 70, "power_w": 200, "source": "local"},
+                        {"ts": now, "gpu": 1, "name": "MI50", "util": 0, "mem_used_mb": 100, "mem_total_mb": 32768,
+                         "temp_c": 40, "power_w": 20, "source": "local"}])
+    st.add_node_gpu_samples([{"ts": now, "machine": "pc2", "gpu": "0", "name": "Radeon", "util": 50,
+                              "mem_used_mb": 6000, "mem_total_mb": 16384, "power_w": 100, "source": "node"}])
+    st.add_requests([{"source_id": "a", "ts": now - 60, "model": "qwen", "status": 200, "output_tokens": 100},
+                     {"source_id": "b", "ts": now - 120, "model": "qwen", "status": 500, "error": "boom"},
+                     {"source_id": "c", "ts": now - 5 * 3600, "model": "gemma", "status": 200, "output_tokens": 50}])
+    st.add_event("schedule", "gemma crashed while loading", level="error", ts=now - 30)
+    st.add_event("schedule", "loaded qwen", level="info", ts=now - 20)
+    st.add_event("old", "a warning from last week", level="warn", ts=now - 8 * 86400)
+    from src import callers
+    callers.log_call(st, "192.168.20.40", "POST", "/v1/chat/completions", "qwen", 200, app="faith")
+
+    d = client.get("/api/overview").get_json()
+    assert d["serving"]["serving"]["on"] is True
+    e = d["engine"]
+    assert e["connected"] and e["pool"] and e["error"] == ""
+    assert [m["id"] for m in e["models"]] == ["qwen", "gemma", "small"], "busy first, stopped ones left out"
+    assert e["models"][0]["busy"] == 2 and e["models"][0]["kept"]
+    assert e["models"][1]["nodes"] == ["pc2"], "a model on a node's card names the node"
+    assert e["models"][2]["on_cpu"]
+    assert e["queue"] == [{"model": "big", "waited_seconds": 4}] and e["loading"][0]["model"] == "big"
+    assert [(n["name"], n["online"], n["disabled"]) for n in e["nodes"]] == [("pc2", True, False), ("pc3", False, True)]
+
+    pcs = d["pcs"]
+    assert [p["name"] for p in pcs] == ["This PC", "pc2"]
+    assert pcs[0]["this"] and len(pcs[0]["gpus"]) == 2 and pcs[0]["power_w"] == 220
+    assert pcs[0]["vram_total_mb"] == 65536 and pcs[1]["gpus"][0]["name"] == "Radeon"
+
+    assert d["last_hour"]["total"] == 2 and d["last_hour"]["errors"] == 1
+    assert d["period"]["total"] == 3 and d["period"]["models"][0]["model"] == "qwen"
+    assert [p["message"] for p in d["problems"]] == ["gemma crashed while loading"], "only warnings and errors, in the period"
+    assert d["callers"][0]["addr"] == "192.168.20.40" and d["callers"][0]["apps"] == ["faith"]
+
+
+def test_Overview_without_the_engine_still_answers(app, client, monkeypatch):
+    _engine(monkeypatch, fail=True)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    d = client.get("/api/overview").get_json()
+    assert d["engine"]["connected"] is False
+    assert "connection refused" in d["engine"]["error"]
+    assert d["pcs"][0]["name"] == "This PC" and d["last_hour"]["total"] == 0
+
+
+def test_Overview_other_router_lists_running(app, client, monkeypatch):
+    _engine(monkeypatch, pool={"enabled": False})
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    e = client.get("/api/overview").get_json()["engine"]
+    assert e["connected"] and not e["pool"] and [m["id"] for m in e["models"]] == ["solo"]

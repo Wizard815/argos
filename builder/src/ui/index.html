@@ -22,6 +22,7 @@
   <nav class="nav" aria-label="Main">
     <button class="nav-item" data-action="new"><i data-icon="plus"></i>New profile</button>
     <div class="nav-sep"></div>
+    <button class="nav-item" data-view="overview"><i data-icon="gauge"></i>Overview</button>
     <button class="nav-item" data-view="builder"><i data-icon="sliders"></i>Builder</button>
     <button class="nav-item" data-view="models"><i data-icon="package"></i>Models<span class="meta" id="navModels"></span></button>
     <button class="nav-item" data-view="profiles"><i data-icon="bookmark"></i>Profiles<span class="meta" id="navProfiles"></span></button>
@@ -62,6 +63,17 @@
   <div class="content">
 
     <!-- BUILDER -->
+    <!-- OVERVIEW -->
+    <section class="view" id="view-overview">
+      <div class="view-head">
+        <div><h1>Overview</h1><p class="sub">The whole Argos at a glance: serving, the engine, every PC and its cards, the models loaded, requests, who calls and recent problems. Read only; each card opens the page with the details.</p></div>
+        <span class="spacer"></span>
+        <span class="hint" id="ovWhen" role="status" aria-live="polite"></span>
+        <button class="btn" id="ovRefresh" type="button"><i data-icon="refresh"></i>Refresh</button>
+      </div>
+      <div id="ovBody"></div>
+    </section>
+
     <section class="view" id="view-builder">
       <div id="builderEmpty">
         <div class="hero">
@@ -771,5 +783,6 @@
 <script src="/static/train.js"></script>
 <script src="/static/draw.js"></script>
 <script src="/static/addons.js"></script>
+<script src="/static/overview.js"></script>
 </body>
 </html>
