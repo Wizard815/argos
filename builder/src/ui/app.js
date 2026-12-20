@@ -10206,23 +10206,44 @@ async function showMemory() {
 }
 
 // ── Boot ─────────────────────────────────────────────────────
-function themeLabel() { $("#themeLabel").textContent = ArgosTheme.current(); }
+function themeLabel() { $("#themeLabel").textContent = ArgosTheme.label(ArgosTheme.current()); }
 
 function showThemes() {
   const T = ArgosTheme;
-  const grid = h("div", { class: "theme-grid" });
+  const grid = h("div", { class: "stack" });
   const draft = { ...T.all()[T.current()] };
-  const name = h("input", { type: "text", placeholder: "Name your theme", maxlength: 24 });
+  const name = h("input", { type: "text", placeholder: "Name your theme", maxlength: 24, "aria-label": "Theme name" });
   const pickers = h("div", { class: "theme-pick" });
   const labels = { bg: "Background", fg: "Text", panel: "Panels", border: "Borders", red: "Accent" };
+  // a tiny Argos window: sidebar, a card with two lines of text, the accent on the active page and a button
+  const swatch = (c) => {
+    const light = T.isLight(c);
+    const side = `color-mix(in srgb, ${c.bg} ${light ? 55 : 70}%, ${light ? c.panel : "#000"})`;
+    return h("span", { class: "theme-sw", style: `background:${c.bg}; border-color:${c.border}` },
+      h("span", { class: "sw-side", style: `background:${side}` },
+        h("i", { class: "sw-dot", style: `top:9px; background:${c.red}` }),
+        h("i", { class: "sw-dot", style: `top:17px; background:${c.fg}; opacity:.45` }),
+        h("i", { class: "sw-dot", style: `top:25px; background:${c.fg}; opacity:.45` })),
+      h("span", { class: "sw-card", style: `background:${c.panel}; border-color:${c.border}` },
+        h("i", { class: "sw-line", style: `top:6px; width:55%; background:${c.fg}` }),
+        h("i", { class: "sw-line", style: `top:13px; width:35%; background:${c.fg}; opacity:.5` }),
+        h("i", { class: "sw-btn", style: `background:${c.red}` })));
+  };
+  const card = (id, c) => h("button", {
+    class: `theme-card${id === T.current() ? " on" : ""}`, title: T.label(id), "aria-pressed": String(id === T.current()),
+    onclick: () => { T.choose(id); Object.assign(draft, c); name.value = T.isCustom(id) ? id : ""; themeLabel(); draw(); drawPick(); },
+  }, swatch(c),
+    h("span", { class: "theme-name" }, T.label(id), id === T.current() && h("span", { class: "on-word" }, "in use")),
+    T.isCustom(id) && h("span", { class: "theme-del", title: "Delete", "aria-label": `Delete ${id}`, onclick: (e) => { e.stopPropagation(); T.remove(id); themeLabel(); draw(); } }, "×"));
   const draw = () => {
-    fill(grid, Object.entries(T.all()).map(([id, c]) => h("button", {
-      class: `theme-card${id === T.current() ? " on" : ""}`, title: id,
-      onclick: () => { T.choose(id); Object.assign(draft, c); name.value = T.isCustom(id) ? id : ""; themeLabel(); draw(); drawPick(); },
-    }, h("span", { class: "theme-sw", style: `background:${c.bg}; border-color:${c.border}` },
-        h("i", { style: `background:${c.panel}` }), h("b", { style: `background:${c.fg}` }), h("em", { style: `background:${c.red}` })),
-      h("span", { class: "theme-name" }, id),
-      T.isCustom(id) && h("span", { class: "theme-del", title: "Delete", onclick: (e) => { e.stopPropagation(); T.remove(id); themeLabel(); draw(); } }, "×"))));
+    const ids = Object.entries(T.all());
+    const group = (title, list) => list.length && [h("h4", { class: "theme-group" }, title),
+      h("div", { class: "theme-grid" }, list.map(([id, c]) => card(id, c)))];
+    fill(grid, [
+      group("Dark", ids.filter(([id, c]) => !T.isCustom(id) && !T.isLight(c))),
+      group("Light", ids.filter(([id, c]) => !T.isCustom(id) && T.isLight(c))),
+      group("Yours", ids.filter(([id]) => T.isCustom(id))),
+    ].flat().filter(Boolean));
   };
   const drawPick = () => fill(pickers, T.KEYS.map((k) => h("label", { class: "theme-field" },
     h("input", { type: "color", value: draft[k], oninput: (e) => { draft[k] = e.target.value; T.apply("custom", draft); } }),
@@ -10241,7 +10262,7 @@ function showThemes() {
       else { toast("Saved.", "ok"); themeLabel(); draw(); }
     }, "primary sm", "check")),
     h("label", { class: "field" }, h("span", {}, "Font"), font),
-    h("p", { class: "hint", style: "margin:0" }, "Same themes as Odysseus. Yours are kept in this browser.")),
+    h("p", { class: "hint", style: "margin:0" }, "Yours are kept in this browser. Keep Text near white or black and put the colour in Accent; that reads best.")),
     [{ label: "Close", run: (c) => { T.apply(T.current()); c(); } }], () => ArgosTheme.apply(ArgosTheme.current()));
 }
 

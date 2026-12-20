@@ -1,19 +1,24 @@
-/* Argos — styled after Odysseus (One Dark palette, Fira Code). */
+/* Argos. Colours come from theme.js (five per theme); these are the Argos theme, used until it runs. */
 
 :root {
-  --bg: #282c34;
-  --fg: #9cdef2;
-  --panel: #111;
-  --border: #355a66;
-  --red: #e06c75;
-  --green: #50fa7b;
-  --warn: #f0ad4e;
-  --danger: #ff6666;
-  --muted: #828997;
-  --subheader: #6b8a94;
-  --strong: #e6f6fb;
+  --bg: #15171c;
+  --fg: #d8dbe2;
+  --panel: #1d2027;
+  --border: #2d323c;
+  --red: #ff7a66;
+  --accent: var(--red);
+  --on-accent: #111;
+  --accent-soft: color-mix(in srgb, var(--red) 16%, transparent);
+  --side: #0f1014;
+  --green: #4ade80;
+  --warn: #f5b04c;
+  --danger: #f87171;
+  --yellow: var(--warn);
+  --muted: #8c909a;
+  --subheader: #a7abb4;
+  --strong: #f2f3f6;
 
-  --hl-bg: #1e2228;
+  --hl-bg: #111317;
   --hl-keyword: #c678dd;
   --hl-string: #e5c07b;
   --hl-comment: #828997;
@@ -26,10 +31,10 @@
   --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
   --grid: color-mix(in srgb, var(--fg) 9%, transparent);
 
-  --line: color-mix(in srgb, var(--fg) 11%, transparent);
-  --hover: color-mix(in srgb, var(--fg) 6%, transparent);
+  --line: color-mix(in srgb, var(--fg) 9%, transparent);
+  --hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --input-bg: var(--hl-bg);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  --shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
   --radius: 8px;
   --font: 'Fira Code', ui-monospace, 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
   color-scheme: dark;
@@ -40,9 +45,9 @@
   --fg: #2b2b2b;
   --panel: #fff;
   --border: #bbb;
-  --red: #c4505b;
-  --green: #1f9d48;
-  --warn: #b7791f;
+  --red: #b04e26;
+  --green: #15803d;
+  --warn: #a16207;
   --danger: #c0392b;
   --muted: #6a737d;
   --subheader: #5b7680;
@@ -54,7 +59,7 @@
   --hl-function: #005cc5;
   --hl-number: #986801;
   --hl-builtin: #0070a0;
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  --shadow: 0 10px 30px rgba(30, 25, 20, 0.14);
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
   --series-5: #e87ba4; --series-6: #008300; --series-7: #6250d6; --series-8: #e34948;
   color-scheme: light;
@@ -80,7 +85,7 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 /* ── Sidebar ─────────────────────────────────────────────── */
 .sidebar {
   width: 240px; flex: none; display: flex; flex-direction: column;
-  background: var(--panel); border-right: 1px solid var(--line);
+  background: var(--side, var(--panel)); border-right: 1px solid var(--line);
   height: 100dvh; z-index: 30;
 }
 .brand { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 10px; }
@@ -92,9 +97,11 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   padding: 7px 8px; border: 0; border-radius: 6px; background: none;
   color: var(--fg); cursor: pointer; text-align: left; font-size: 12.5px;
 }
-.nav-item svg.i { color: var(--red); }
+.nav-item svg.i { color: var(--muted); }
 .nav-item:hover { background: var(--hover); }
-.nav-item.active { background: color-mix(in srgb, var(--red) 13%, transparent); color: var(--strong); }
+.nav-item:hover svg.i { color: var(--fg); }
+.nav-item.active { background: var(--accent-soft); color: var(--strong); box-shadow: inset 2px 0 0 var(--red); }
+.nav-item.active svg.i { color: var(--red); }
 .nav-item .meta { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .nav-sep { height: 1px; background: var(--line); margin: 8px 6px; }
 .serve-switch { display: flex; align-items: center; gap: 10px; margin: 0 8px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
@@ -182,13 +189,8 @@ input[type=checkbox] { accent-color: var(--red); }
 }
 .btn:hover { background: var(--hover); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn.primary {
-  background: color-mix(in srgb, var(--red) 30%, var(--panel));
-  border-color: color-mix(in srgb, var(--red) 65%, transparent); color: #fff;
-}
-:root.light .btn.primary { background: var(--red); }
-.btn.primary:hover { background: color-mix(in srgb, var(--red) 42%, var(--panel)); }
-:root.light .btn.primary:hover { background: color-mix(in srgb, var(--red) 85%, #000); }
+.btn.primary { background: var(--red); border-color: var(--red); color: var(--on-accent); font-weight: 600; }
+.btn.primary:hover { background: color-mix(in srgb, var(--red) 86%, var(--on-accent)); }
 .btn.danger { border-color: color-mix(in srgb, var(--danger) 55%, transparent); color: var(--danger); }
 .btn.ghost { border-color: transparent; }
 .btn.on { border-color: color-mix(in srgb, var(--green) 60%, transparent); color: var(--green); }
@@ -221,7 +223,7 @@ input[type=checkbox] { accent-color: var(--red); }
 .pill.accent { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 button.chip { border: 0; cursor: pointer; font: inherit; font-size: 10.5px; padding: 2px 8px; }
-button.chip.on { background: var(--accent, #6aa); color: var(--bg); }
+button.chip.on { background: var(--accent); color: var(--on-accent); }
 .chip { font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--fg); white-space: nowrap; }
 .chip.warn { background: color-mix(in srgb, var(--yellow, #e5c07b) 25%, transparent); }
 .chip-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 4px; font: inherit; opacity: .7; }
@@ -425,8 +427,8 @@ td .strong { color: var(--strong); }
 .suggest button:hover { border-color: var(--border); }
 .composer.chat { margin: 8px 0 0; flex: none; max-width: none; }
 .composer.chat textarea { min-height: 44px; max-height: 220px; }
-.send { width: 32px; height: 32px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--red) 65%, transparent);
-  background: color-mix(in srgb, var(--red) 30%, var(--panel)); color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.send { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--red);
+  background: var(--red); color: var(--on-accent); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .send:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ── Settings ────────────────────────────────────────────── */
@@ -579,15 +581,19 @@ tr.diff-added .after, tr.diff-changed .after { color: var(--green); }
 .note-head .note-title { min-width: 60px; }
 
 /* ── Theme picker ────────────────────────────────────────── */
-.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
-.theme-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; text-align: left; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.theme-group { margin: 2px 0 -2px; font-size: 11px; color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.theme-card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 6px; min-height: 44px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; text-align: left; }
 .theme-card:hover { border-color: var(--border); }
 .theme-card.on { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
-.theme-sw { position: relative; display: block; height: 38px; border: 1px solid; border-radius: 5px; overflow: hidden; }
-.theme-sw i { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; }
-.theme-sw b { position: absolute; left: 6px; top: 6px; width: 28px; height: 4px; border-radius: 2px; }
-.theme-sw em { position: absolute; right: 6px; top: 5px; width: 8px; height: 8px; border-radius: 50%; }
-.theme-name { font-size: 11px; color: var(--fg); }
+.theme-sw { position: relative; display: block; height: 58px; border: 1px solid; border-radius: 5px; overflow: hidden; }
+.theme-sw .sw-side { position: absolute; left: 0; top: 0; bottom: 0; width: 22%; }
+.theme-sw .sw-card { position: absolute; left: 30%; right: 8%; top: 9px; bottom: 9px; border: 1px solid; border-radius: 4px; }
+.theme-sw .sw-line { position: absolute; left: 6px; height: 3px; border-radius: 2px; }
+.theme-sw .sw-btn { position: absolute; right: 5px; bottom: 5px; width: 18px; height: 7px; border-radius: 2px; }
+.theme-sw .sw-dot { position: absolute; left: 5px; width: 7px; height: 3px; border-radius: 2px; }
+.theme-name { font-size: 11px; color: var(--fg); display: flex; justify-content: space-between; gap: 6px; padding-right: 14px; }
+.theme-name .on-word { color: var(--red); }
 .theme-del { position: absolute; top: 2px; right: 6px; color: var(--muted); font-size: 14px; }
 .theme-del:hover { color: var(--danger); }
 .theme-h { margin: 6px 0 0; font-size: 12px; color: var(--subheader); font-weight: 600; }
@@ -645,7 +651,7 @@ details.advanced[open] > summary { color: var(--strong); }
 /* the Notes menu: every note, open or minimized */
 .note-foot { display: flex; align-items: center; gap: 8px; }
 #notesBtn.on { color: var(--strong); background: var(--hover); }
-.notes-count:not(:empty) { margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--red); color: #fff; font-size: 10.5px; line-height: 16px; }
+.notes-count:not(:empty) { margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--red); color: var(--on-accent); font-size: 10.5px; line-height: 16px; }
 .notes-menu { position: absolute; top: 46px; right: 10px; z-index: 40; width: min(380px, calc(100% - 20px)); max-height: min(70vh, 560px); overflow: auto;
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px; }
 .notes-menu-head { display: flex; align-items: center; gap: 6px; padding: 4px 4px 8px; }
@@ -976,3 +982,7 @@ button.pc-tag { font-family: inherit; cursor: pointer; }
 .uo-bar { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; min-width: 3px;
   background: var(--surface-2, rgba(127,127,127,.06)); border-radius: 2px; }
 .uo-bar i { display: block; width: 100%; }
+/* small primary buttons (Save on every card) stay quiet; the big ones are solid */
+.btn.primary.sm { background: var(--accent-soft); border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--strong); font-weight: 500; }
+.btn.primary.sm svg.i { color: var(--red); }
+.btn.primary.sm:hover { background: color-mix(in srgb, var(--red) 26%, transparent); }

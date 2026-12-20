@@ -1,23 +1,31 @@
-/* Argos themes — the same presets and five-colour shape as Odysseus (bg, fg, panel, border, accent).
-   Loaded in <head> so the saved theme is on before first paint. Everything else is derived. */
+/* Argos themes. Loaded in <head> so the saved theme is on before first paint.
+   A theme is five colours (the same shape as Odysseus, so custom themes still load):
+     bg     the page behind everything
+     panel  cards, sidebar and menus (a step lighter than bg on dark themes, a step whiter on light ones)
+     border card edges
+     fg     body text: keep it near white or near black, never the theme colour
+     red    the accent (buttons, the active page, links, focus); the name is kept for old saved themes
+   Everything else (muted text, inputs, the button text colour, status colours) is worked out here. */
 (function () {
   const THEMES = {
-    dark:      { bg: "#282c34", fg: "#9cdef2", panel: "#111111", border: "#355a66", red: "#e06c75" },
-    light:     { bg: "#f0ebe3", fg: "#5a5248", panel: "#faf6f0", border: "#d4cdc2", red: "#c47d5a" },
-    midnight:  { bg: "#0d1117", fg: "#c9d1d9", panel: "#161b22", border: "#30363d", red: "#f85149" },
-    paper:     { bg: "#faf8f5", fg: "#3b3836", panel: "#ffffff", border: "#d5d0c8", red: "#c5ac4a" },
-    cyberpunk: { bg: "#0a0a0f", fg: "#0ff0fc", panel: "#12101a", border: "#9b30ff", red: "#e040fb" },
-    retrowave: { bg: "#1a1a2e", fg: "#e94560", panel: "#16213e", border: "#533483", red: "#e94560" },
-    forest:    { bg: "#1b2a1b", fg: "#a8d5a2", panel: "#142414", border: "#3d6b3d", red: "#7cb871" },
-    ocean:     { bg: "#0b1a2c", fg: "#64d2ff", panel: "#091422", border: "#1e5074", red: "#4facfe" },
-    ume:       { bg: "#2b1b2e", fg: "#f5c2e7", panel: "#1e1420", border: "#6c4675", red: "#f5a0c0" },
-    copper:    { bg: "#1c1410", fg: "#e8c39e", panel: "#140f0a", border: "#7a5533", red: "#d4764e" },
-    terminal:  { bg: "#000000", fg: "#00ff41", panel: "#0a0a0a", border: "#003b00", red: "#00ff41" },
-    organs:    { bg: "#0a0406", fg: "#efe1c8", panel: "#15080a", border: "#3a1519", red: "#c83240" },
-    lavender:  { bg: "#f3eef8", fg: "#3d3551", panel: "#faf7ff", border: "#cec3de", red: "#9b6dcc" },
-    gpt:       { bg: "#212121", fg: "#ececec", panel: "#171717", border: "#424242", red: "#949494" },
-    claude:    { bg: "#262624", fg: "#f5f4f0", panel: "#30302e", border: "#4a4a47", red: "#c6613f" },
-    cute:      { bg: "#fff0f5", fg: "#d4608a", panel: "#fff8fa", border: "#f0c0d0", red: "#ff6b9d" },
+    // dark
+    dark:      { label: "Argos",     bg: "#15171c", panel: "#1d2027", border: "#2d323c", fg: "#d8dbe2", red: "#ff7a66" },
+    midnight:  { label: "Midnight",  bg: "#0d1117", panel: "#161b22", border: "#2a313b", fg: "#d6dde5", red: "#58a6ff" },
+    gpt:       { label: "Graphite",  bg: "#161618", panel: "#1f1f22", border: "#323236", fg: "#e4e4e7", red: "#d4d4d8" },
+    claude:    { label: "Clay",      bg: "#1e1d1b", panel: "#292825", border: "#3d3b37", fg: "#ebe8e1", red: "#e08a63" },
+    forest:    { label: "Forest",    bg: "#111814", panel: "#18221b", border: "#2a3a2f", fg: "#d5e3d8", red: "#6fd08f" },
+    ocean:     { label: "Ocean",     bg: "#0b1520", panel: "#112030", border: "#1f3850", fg: "#d3e2ef", red: "#4cc2ff" },
+    ume:       { label: "Plum",      bg: "#19121e", panel: "#231a2a", border: "#3b2b46", fg: "#ebdff0", red: "#e78fd2" },
+    copper:    { label: "Copper",    bg: "#16110d", panel: "#201913", border: "#3a2c20", fg: "#eee1d2", red: "#e8935a" },
+    organs:    { label: "Ember",     bg: "#130b0d", panel: "#1d1114", border: "#3a1d22", fg: "#efe2da", red: "#f2555a" },
+    cyberpunk: { label: "Neon",      bg: "#0b0a12", panel: "#14121e", border: "#2e2650", fg: "#e2e0f4", red: "#2ee6ff" },
+    retrowave: { label: "Retrowave", bg: "#16122a", panel: "#201a3a", border: "#3d3166", fg: "#efe3f6", red: "#ff5c8f" },
+    terminal:  { label: "Terminal",  bg: "#050805", panel: "#0b120c", border: "#1c3a1f", fg: "#bff3c2", red: "#39ff6a" },
+    // light
+    light:     { label: "Linen",     bg: "#f3f0ea", panel: "#fcfbf8", border: "#dcd5c9", fg: "#2d2924", red: "#b04e26" },
+    paper:     { label: "Paper",     bg: "#f4f5f7", panel: "#ffffff", border: "#dadde3", fg: "#1f2328", red: "#2563d9" },
+    lavender:  { label: "Lavender",  bg: "#f1eef8", panel: "#fbfaff", border: "#dad2ea", fg: "#2b2540", red: "#6d45c7" },
+    cute:      { label: "Blossom",   bg: "#fcf0f4", panel: "#fffafc", border: "#efcfdc", fg: "#46202f", red: "#cc2f68" },
   };
   const FONTS = {
     mono: "'Fira Code', ui-monospace, 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace",
@@ -38,25 +46,36 @@
       .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
     return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   }
+  const contrast = (a, b) => { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 
   function all() { return Object.assign({}, THEMES, read(LS.custom, {})); }
-  function current() { return read(LS.theme, "dark"); }
+  function current() { const n = read(LS.theme, "dark"); return all()[n] ? n : "dark"; }
+  const isLight = (set) => luminance(set.bg) > 0.4;
+  const label = (n) => (THEMES[n] && THEMES[n].label) || n;
 
   function apply(name, colors) {
     const set = colors || all()[name] || THEMES.dark;
     const root = document.documentElement, st = root.style;
-    const light = luminance(set.bg) > 0.4;
+    const light = isLight(set);
+    const mix = (a, p, b) => "color-mix(in srgb, " + a + " " + p + "%, " + b + ")";
+    // white or near-black text on the accent, whichever reads better
+    const onAccent = contrast(set.red, "#ffffff") >= contrast(set.red, "#111111") ? "#ffffff" : "#111111";
     root.classList.toggle("light", light);
-    st.setProperty("--bg", set.bg);
-    st.setProperty("--fg", set.fg);
-    st.setProperty("--panel", set.panel);
-    st.setProperty("--border", set.border);
-    st.setProperty("--red", set.red);
-    st.setProperty("--muted", "color-mix(in srgb, " + set.fg + " 62%, " + set.bg + ")");
-    st.setProperty("--subheader", "color-mix(in srgb, " + set.fg + " 75%, " + set.bg + ")");
-    st.setProperty("--strong", "color-mix(in srgb, " + set.fg + " 70%, " + (light ? "#000" : "#fff") + ")");
-    st.setProperty("--hl-bg", "color-mix(in srgb, " + set.panel + " 60%, " + set.bg + ")");
-    st.setProperty("--hl-comment", "color-mix(in srgb, " + set.fg + " 62%, " + set.bg + ")");
+    const vars = {
+      "--bg": set.bg, "--fg": set.fg, "--panel": set.panel, "--border": set.border, "--red": set.red,
+      "--accent": set.red, "--on-accent": onAccent,
+      "--muted": mix(set.fg, 60, set.bg),
+      "--subheader": mix(set.fg, 74, set.bg),
+      "--strong": mix(set.fg, 55, light ? "#000" : "#fff"),
+      "--side": light ? mix(set.bg, 55, set.panel) : mix(set.bg, 70, "#000"),
+      "--input-bg": light ? mix(set.panel, 50, "#fff") : mix(set.bg, 80, "#000"),
+      "--hl-bg": light ? mix(set.bg, 50, set.panel) : mix(set.bg, 80, "#000"),
+      "--hl-comment": mix(set.fg, 60, set.bg),
+      "--line": mix(set.fg, light ? 12 : 9, "transparent"),
+      "--hover": mix(set.fg, light ? 6 : 5, "transparent"),
+      "--accent-soft": mix(set.red, light ? 12 : 16, "transparent"),
+    };
+    for (const k in vars) st.setProperty(k, vars[k]);
     return name;
   }
 
@@ -85,8 +104,8 @@
 
   function setFont(name) { write(LS.font, name); applyFont(name); }
 
-  window.ArgosTheme = { THEMES, FONTS, KEYS, MAX_CUSTOM, all, current, choose, save, remove, apply, setFont, font: () => read(LS.font, "mono"),
-    isCustom: (n) => !THEMES[n] };
+  window.ArgosTheme = { THEMES, FONTS, KEYS, MAX_CUSTOM, all, current, choose, save, remove, apply, setFont, label, isLight, contrast,
+    font: () => read(LS.font, "mono"), isCustom: (n) => !THEMES[n] };
   apply(current());
   applyFont(read(LS.font, "mono"));
 })();
