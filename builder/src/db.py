@@ -1339,6 +1339,20 @@ class Store:
         sql = "SELECT * FROM requests" + (" WHERE " + " AND ".join(where) if where else "")
         return self._q(sql + " ORDER BY ts DESC LIMIT ?", args + [limit])
 
+    def request_minutes(self, since: float, bucket: int = 60) -> list[dict]:
+        """Requests per ``bucket`` seconds newer than ``since``: how many, and how many failed (Overview traffic)."""
+        return self._q(
+            "SELECT CAST(ts / ? AS INTEGER) * ? AS t, COUNT(*) AS requests, "
+            "SUM(CASE WHEN status >= 400 OR (error IS NOT NULL AND error != '') THEN 1 ELSE 0 END) AS errors "
+            "FROM requests WHERE ts>=? GROUP BY t ORDER BY t", (bucket, bucket, since))
+
+    def request_apps(self, since: float, limit: int = 8) -> list[dict]:
+        """The callers ("key / app") with the most requests newer than ``since``, and the models each asked for."""
+        return self._q(
+            "SELECT client, COUNT(*) AS requests, COUNT(DISTINCT model) AS models, MAX(ts) AS last_ts, "
+            "SUM(CASE WHEN status >= 400 OR (error IS NOT NULL AND error != '') THEN 1 ELSE 0 END) AS errors "
+            "FROM requests WHERE ts>=? GROUP BY client ORDER BY requests DESC LIMIT ?", (since, limit))
+
     def request_stats(self, since: float) -> list[dict]:
         return self._q(
             "SELECT model, COUNT(*) AS requests, AVG(CASE WHEN tokens_per_second > 0 THEN tokens_per_second END) AS tg_avg, "

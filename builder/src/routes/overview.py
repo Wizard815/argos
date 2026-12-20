@@ -1,6 +1,7 @@
 """The Overview page: the whole Argos on one screen, read only.
 
-    GET /api/overview     serving, engine, PCs and their cards, models loaded, waiting, requests, problems, callers
+    GET /api/overview     serving, engine, PCs and their cards, models loaded, waiting, requests, traffic, problems,
+                          callers
 
 It only reads what the other pages already store or ask the engine for. Each part is filled on its own: an engine
 that does not answer leaves its parts empty and says so in ``engine.error``, the rest still shows.
@@ -136,6 +137,35 @@ def _requests(c, hours: float) -> dict:
                         "tg_avg": r["tg_avg"], "last_ts": r["last_ts"]} for r in rows[:6]]}
 
 
+TRAFFIC_RECENT = 15
+
+
+def _traffic(c) -> dict:
+    """What is going through Argos now: requests per minute over the last hour, the busiest callers in it, and
+    the newest requests straight from the engine (the stored history lags the collector's sync)."""
+    now = time.time()
+    out: dict = {"minutes": [], "apps": [], "recent": [], "error": ""}
+    try:
+        start = int((now - 3600) // 60) * 60
+        got = {int(r["t"]): r for r in c.store.request_minutes(start)}
+        out["minutes"] = [{"t": t, "requests": int((got.get(t) or {}).get("requests") or 0),
+                           "errors": int((got.get(t) or {}).get("errors") or 0)} for t in range(start, int(now) + 1, 60)]
+        out["apps"] = [{"client": r["client"] or "", "requests": int(r["requests"] or 0), "errors": int(r["errors"] or 0),
+                        "models": int(r["models"] or 0), "last_ts": r["last_ts"]} for r in c.store.request_apps(now - 3600)]
+    except Exception as exc:  # noqa: BLE001 - the panel says so, the rest still shows
+        out["error"] = str(exc)
+    url = c.settings.get("integrations").get("engine_url") or ""
+    if url:
+        try:
+            from ..telemetry import recent_requests
+            keep = ("ts", "model", "client", "src", "path", "status", "error", "duration_ms", "input_tokens",
+                    "output_tokens", "tokens_per_second", "cards")
+            out["recent"] = [{k: r.get(k) for k in keep} for r in recent_requests(url, TRAFFIC_RECENT)]
+        except Exception as exc:  # noqa: BLE001
+            out["error"] = out["error"] or f"the engine's request feed did not answer ({exc})"
+    return out
+
+
 def _callers(c, hours: float) -> list[dict]:
     rows = callers.machines(c.store, time.time() - hours * 3600)
     rows = [m for m in rows if m["requests"]]
@@ -179,6 +209,6 @@ def overview():
     problems.sort(key=lambda e: -(e["ts"] or 0))
     engine = _engine(c)
     return ok(at=time.time(), hours=hours, serving=callers.state(c.store), engine=engine, pcs=_pcs(c, engine["nodes"]),
-              tests=_tests(c), last_hour=_requests(c, 1), period=_requests(c, hours), callers=_callers(c, hours),
+              tests=_tests(c), last_hour=_requests(c, 1), traffic=_traffic(c), period=_requests(c, hours), callers=_callers(c, hours),
               problems=[{"ts": e["ts"], "kind": e["kind"], "level": e["level"], "message": e["message"]}
                         for e in problems[:8]])

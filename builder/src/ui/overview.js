@@ -1,6 +1,7 @@
 "use strict";
 /* Argos UI: Overview. The whole Argos on one screen, read only: is it serving, is the engine up, each PC and its
-   cards, the models loaded and what waits, requests, the machines calling, and recent problems. One GET
+   cards, the models loaded and what waits, the traffic going through it now, requests, the machines calling,
+   and recent problems. One GET
    (/api/overview) every 10 s while the page is open. Each card opens the page that has the details.
    Loaded after app.js and uses its helpers (h, fill, api, $, num, ago, show). */
 
@@ -131,6 +132,68 @@ function ovRequests(d) {
         h("th", { class: "num" }, "Speed"), h("th", {}, "Last"))), h("tbody", {}, rows))) : ovEmpty("No requests yet."));
 }
 
+const OV_KIND = { "/v1/chat/completions": "chat", "/v1/completions": "text", "/v1/embeddings": "embed", "/v1/rerank": "rerank",
+  "/v1/reranking": "rerank", "/v1/audio/speech": "speech", "/v1/audio/transcriptions": "transcribe", "/v1/images/generations": "image" };
+const ovKind = (p) => OV_KIND[p] || (p || "").replace(/^\/v1\//, "") || DASH;
+const ovMs = (ms) => (ms == null ? DASH : ms < 1000 ? `${num(ms, 0)} ms` : ms < 60000 ? `${num(ms / 1000, 1)} s` : `${num(ms / 60000, 1)} min`);
+
+// one bar per minute, the failed part on top in the warning colour; the newest minute on the right
+function ovSpark(minutes) {
+  const W = 600, H = 64, n = Math.max(minutes.length, 1), bw = W / n, top = Math.max(1, ...minutes.map((m) => m.requests));
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("class", "ov-spark");
+  svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `Requests per minute, last hour, at most ${top}`);
+  const bar = (x, y, w, hh, cls, title) => { const r = document.createElementNS(ns, "rect");
+    r.setAttribute("x", x); r.setAttribute("y", y); r.setAttribute("width", w); r.setAttribute("height", hh); r.setAttribute("class", cls);
+    const t = document.createElementNS(ns, "title"); t.textContent = title; r.appendChild(t); svg.appendChild(r); };
+  minutes.forEach((m, i) => {
+    if (!m.requests) return;
+    const when = new Date(m.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const tip = `${when}: ${m.requests} request${m.requests === 1 ? "" : "s"}${m.errors ? `, ${m.errors} failed` : ""}`;
+    const hAll = (m.requests / top) * (H - 2), hBad = (m.errors / top) * (H - 2), x = i * bw + 0.5, w = Math.max(bw - 1, 1);
+    bar(x, H - hAll, w, hAll - hBad, "ok", tip);
+    if (hBad) bar(x, H - hAll, w, hBad, "bad", tip);
+  });
+  return svg;
+}
+
+function ovTraffic(d) {
+  const t = d.traffic || { minutes: [], apps: [], recent: [], error: "" };
+  const mins = t.minutes || [];
+  const last5 = mins.slice(-5).reduce((a, m) => a + m.requests, 0);
+  const hour = mins.reduce((a, m) => a + m.requests, 0), bad = mins.reduce((a, m) => a + m.errors, 0);
+  const working = (d.engine.models || []).filter((m) => m.busy);
+  const status = (r) => (r.status >= 400 || r.error
+    ? h("span", { class: `pill ${r.status === 499 ? "warn" : "bad"}`, title: r.error || "" }, r.status === 499 ? "caller left" : `${r.status || "failed"}`)
+    : h("span", { class: "pill ok" }, `${r.status || 200}`));
+  const rows = (t.recent || []).map((r) => h("tr", {},
+    h("td", { class: "mono-sm" }, new Date(r.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })),
+    h("td", {}, r.client || r.src || DASH),
+    h("td", { class: "mono-sm" }, r.model || DASH),
+    h("td", {}, ovKind(r.path)),
+    h("td", {}, status(r)),
+    h("td", { class: "num" }, ovMs(r.duration_ms)),
+    h("td", { class: "num" }, r.output_tokens ? `${num(r.output_tokens, 0)}${r.tokens_per_second ? ` · ${num(r.tokens_per_second, 1)} t/s` : ""}` : DASH)));
+  return h("div", { class: "card ov-card ov-wide" },
+    h("div", { class: "card-head" }, h("h2", {}, "Traffic"), h("span", { class: "spacer" }), ovOpen("logs", "Usage")),
+    h("div", { class: "stats ov-traffic-stats" },
+      ovStat("Last 5 min", num(last5 / 5, 1), "req/min"),
+      ovStat("Last hour", num(hour, 0), "requests"),
+      ovStat("Failed, last hour", num(bad, 0), "", bad ? "warn" : ""),
+      ovStat("Working now", num(working.length, 0), working.length ? working.map((m) => m.id).join(", ") : "nothing", "", working.map((m) => `${m.id}: ${m.busy}`).join("\n"))),
+    h("div", { class: "ov-spark-wrap" }, ovSpark(mins),
+      h("div", { class: "hint ov-spark-axis" }, h("span", {}, "an hour ago"), h("span", {}, "requests per minute"), h("span", {}, "now"))),
+    t.apps.length ? h("div", { class: "chips ov-apps" }, t.apps.map((a) => h("span", { class: `chip${a.errors ? " warn" : ""}`,
+      title: `${a.models} model${a.models === 1 ? "" : "s"}${a.errors ? `, ${a.errors} failed` : ""}, last ${ago(a.last_ts)}` },
+      `${a.client || "unknown"} · ${num(a.requests, 0)}`))) : null,
+    t.error ? h("p", { class: "hint ov-bad" }, t.error) : null,
+    h("h3", { class: "ov-sub" }, "Newest requests"),
+    rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "dense" },
+      h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Caller / app"), h("th", {}, "Model"), h("th", {}, "Kind"),
+        h("th", {}, "Answer"), h("th", { class: "num" }, "Took"), h("th", { class: "num" }, "Tokens out"))),
+      h("tbody", {}, rows))) : ovEmpty("No requests yet."));
+}
+
 function ovCallers(d) {
   const rows = d.callers.map((m) => h("tr", {},
     h("td", {}, h("b", {}, m.name), m.name !== m.addr ? h("div", { class: "hint ov-inline" }, m.addr) : null),
@@ -183,7 +246,7 @@ function renderOverview() {
   const d = OV.data;
   $("#ovWhen").textContent = OV.error ? `Couldn't refresh: ${OV.error}` : `Updated ${new Date(d.at * 1000).toLocaleTimeString()}`;
   fill(box, ovStats(d),
-    h("div", { class: "ov-grid" }, ovPcs(d), ovModels(d), ovProblems(d), ovRequests(d), ovTests(d), ovCallers(d)));
+    h("div", { class: "ov-grid" }, ovTraffic(d), ovPcs(d), ovModels(d), ovProblems(d), ovRequests(d), ovTests(d), ovCallers(d)));
 }
 
 $("#ovRefresh").onclick = () => loadOverview();

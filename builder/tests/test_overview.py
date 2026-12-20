@@ -34,6 +34,15 @@ def _engine(monkeypatch, pool=POOL, fail=False):
     monkeypatch.setattr(engine_api, "pool_state", pool_state)
     monkeypatch.setattr(engine_api, "running", running)
     monkeypatch.setattr(engine_api, "nodes", lambda url, timeout=3.0: NODES)
+    from src import telemetry
+
+    def recent(url, limit=25):
+        if fail:
+            raise OSError("connection refused")
+        return [{"ts": time.time() - 2, "model": "qwen", "client": "faith / chat", "path": "/v1/chat/completions",
+                 "status": 200, "duration_ms": 1200, "output_tokens": 40, "tokens_per_second": 30.0, "source_id": 9}]
+
+    monkeypatch.setattr(telemetry, "recent_requests", recent)
 
 
 def test_Overview_sums_up_everything(app, client, monkeypatch):
@@ -106,3 +115,29 @@ def test_Overview_other_router_lists_running(app, client, monkeypatch):
     client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
     e = client.get("/api/overview").get_json()["engine"]
     assert e["connected"] and not e["pool"] and [m["id"] for m in e["models"]] == ["solo"]
+
+
+def test_Overview_traffic_shows_the_last_hour_and_the_newest_requests(app, client, monkeypatch):
+    _engine(monkeypatch)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    st = app.extensions["pb"].store
+    now = time.time()
+    st.add_requests([{"source_id": "a", "ts": now - 30, "model": "qwen", "client": "faith / chat", "status": 200},
+                     {"source_id": "b", "ts": now - 40, "model": "qwen", "client": "faith / chat", "status": 499, "error": "left"},
+                     {"source_id": "c", "ts": now - 600, "model": "kokoro", "client": "ha / voice", "status": 200},
+                     {"source_id": "d", "ts": now - 2 * 3600, "model": "old", "client": "gone", "status": 200}])
+    t = client.get("/api/overview").get_json()["traffic"]
+    assert len(t["minutes"]) in (60, 61) and sum(m["requests"] for m in t["minutes"]) == 3, "a bar a minute, the last hour only"
+    assert sum(m["errors"] for m in t["minutes"]) == 1
+    assert [(a["client"], a["requests"], a["errors"]) for a in t["apps"]] == [("faith / chat", 2, 1), ("ha / voice", 1, 0)]
+    assert t["recent"][0]["model"] == "qwen" and t["recent"][0]["client"] == "faith / chat" and "source_id" not in t["recent"][0]
+    assert t["error"] == ""
+
+
+def test_Overview_traffic_without_the_engine_keeps_the_history(app, client, monkeypatch):
+    _engine(monkeypatch, fail=True)
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    app.extensions["pb"].store.add_requests([{"source_id": "a", "ts": time.time() - 30, "model": "qwen", "status": 200}])
+    t = client.get("/api/overview").get_json()["traffic"]
+    assert t["recent"] == [] and "did not answer" in t["error"]
+    assert sum(m["requests"] for m in t["minutes"]) == 1
