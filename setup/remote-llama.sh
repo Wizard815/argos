@@ -92,7 +92,8 @@ if [[ "${HIP_VISIBLE_DEVICES:-}" == "-1" && $bench == 0 ]]; then
   cpu_only=1
   has_t=0
   for a in "${args[@]}"; do case "$a" in -t|--threads|--threads=*|-t*) has_t=1 ;; esac; done
-  [[ $has_t == 1 ]] || args+=(--threads "${REMOTE_CPU_THREADS:-8}" --threads-batch "${REMOTE_CPU_THREADS:-8}")
+  # REMOTE_CPU_THREADS=0: add no thread flags (a CPU server that is not llama.cpp, like the Kokoro uvicorn)
+  [[ $has_t == 1 || "${REMOTE_CPU_THREADS:-8}" == 0 ]] || args+=(--threads "${REMOTE_CPU_THREADS:-8}" --threads-batch "${REMOTE_CPU_THREADS:-8}")
 fi
 if [[ $cpu_only == 1 ]]; then rcmd="exec nice -n ${REMOTE_CPU_NICE:-10} env"; else rcmd="exec env"; fi
 for v in $passthru; do
