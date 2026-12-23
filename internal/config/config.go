@@ -451,6 +451,12 @@ type PoolNodesConfig struct {
 	// the -config-dir). A pick there wins over Models and Default. Empty
 	// keeps picks until the next restart.
 	PrefsFile string `yaml:"prefsFile"`
+
+	// Launchers says which node's GPUs a remote-llama backend uses, by node:
+	// {pc2: [pc2rocm]} means a command "remote-llama pc2rocm ..." runs on
+	// pc2. Taking pc2 offline then stops those commands too. A backend with
+	// the node's own name needs no entry.
+	Launchers map[string][]string `yaml:"launchers"`
 }
 
 // MachinesFor is the configured list of machines for a model, before any

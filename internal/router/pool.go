@@ -170,6 +170,10 @@ type poolSwapper struct {
 	// nodeOnly models have no -m file on this machine: their file is only on
 	// a node, so they never run here (see machinesFor).
 	nodeOnly map[string]bool
+	// launcher is the remote-llama backend a model's own command starts on;
+	// launchers is which backends reach which node (pool_offline.go).
+	launcher  map[string]string
+	launchers map[string][]string
 
 	mu     sync.RWMutex
 	placed map[string][]string // model -> card ids chosen at its last swap
@@ -288,6 +292,8 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
 		nodeReserve: pc.Reserve,
+		launcher:    make(map[string]string),
+		launchers:   pc.Nodes.Launchers,
 	}
 	if p.busyMin <= 0 {
 		p.busyMin = config.BusyGuardDefaultMinBusyPercent
@@ -328,6 +334,9 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		// default, then the config default (pickFor)
 		if m := pc.Nodes.Models[id]; len(m) > 0 {
 			p.machines[id] = m
+		}
+		if b := launcherOf(mc.Cmd); b != "" {
+			p.launcher[id] = b
 		}
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
@@ -460,10 +469,13 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	if len(others) == 0 || p.cpuOnly[target] {
 		return nil // a CPU-only model takes no room on the GPUs
 	}
+	if p.offlineWhy(target) != "" {
+		return nil // it is not going to start: unload nothing for it
+	}
 	if ok, _ := p.fits(target, others); ok {
 		return nil
 	}
-	if p.cpuFallback[target] {
+	if p.fallsToCPU(target) {
 		return nil // it runs on the CPU rather than push anything off the GPUs
 	}
 
@@ -732,12 +744,13 @@ func fitsOnCards(allowed []poolCard, need float64, spread, even bool, free func(
 	return false, nil
 }
 
-// allCards is this machine's cards and every card of a connected node.
+// allCards is this machine's cards and every card of a connected node,
+// without the ones taken offline.
 func (p *poolSwapper) allCards() []poolCard {
 	if p.nodes == nil || len(p.cards) == 0 {
 		return p.cards
 	}
-	out := slices.Clone(p.cards)
+	out := slices.Clone(p.localCards())
 	for _, c := range p.nodes.Cards() {
 		reserve := c.Reserve
 		if !p.nodeReserve {
@@ -779,11 +792,18 @@ func (p *poolSwapper) skipFailed(target string, ms []string) []string {
 	return out
 }
 
-// machinesForAll is machinesFor before failed machines are skipped.
+// machinesForAll is machinesFor before failed machines are skipped. It is
+// empty only when what is offline leaves target nowhere to run.
 func (p *poolSwapper) machinesForAll(target string) []string {
 	if p.nodes == nil {
 		return []string{nodes.Local}
 	}
+	return p.withoutOffline(target, p.listedMachines(target))
+}
+
+// listedMachines is where target's pick or config lets it run, whether or not
+// those machines are offline.
+func (p *poolSwapper) listedMachines(target string) []string {
 	list := p.pickFor(target)
 	if len(list) == 0 {
 		return []string{nodes.Local}
@@ -821,10 +841,13 @@ func (p *poolSwapper) splitCards(target string, all []poolCard) []poolCard {
 		return nil
 	}
 	out := slices.Clone(p.allowedCards(target))
+	if len(out) == 0 {
+		return nil // llama-server runs here, and every card here is offline
+	}
 	joined := false
 	for _, m := range ms[1:] {
 		n, ok := p.nodes.Get(m)
-		if !ok || !n.Online || n.Disabled || !n.RPC {
+		if !ok || !n.Online || n.Disabled || n.TakenOffline || !n.RPC {
 			continue
 		}
 		for _, c := range all {
@@ -986,20 +1009,22 @@ func (p *poolSwapper) onNode(id string) bool {
 }
 
 // allowedCards is the cards target may use: the ones its HIP_VISIBLE_DEVICES
-// pin names, or every card.
+// pin names, or every card. A card taken offline is never among them: a model
+// pinned to one moves to the cards that are left.
 func (p *poolSwapper) allowedCards(target string) []poolCard {
+	cards := p.localCards()
 	pin := p.pins[target]
 	if len(pin) == 0 {
-		return p.cards
+		return cards
 	}
 	var out []poolCard
-	for _, c := range p.cards {
+	for _, c := range cards {
 		if slices.Contains(pin, c.id) {
 			out = append(out, c)
 		}
 	}
 	if len(out) == 0 {
-		return p.cards
+		return cards
 	}
 	return out
 }
@@ -1149,6 +1174,12 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 		return
 	}
 	delete(p.onCPU, target) // a new run: GPU if it fits
+	if why := p.offlineWhy(target); why != "" {
+		delete(p.placed, target)
+		delete(p.shares, target)
+		p.logger.Warnf("pool: %s", why) // the launch guard refuses the start
+		return
+	}
 	if p.loadingSince == nil {
 		p.loadingSince = map[string]time.Time{}
 	}
@@ -1165,7 +1196,7 @@ func (p *poolSwapper) OnSwapStart(target string, running []string) {
 			delete(p.onCPU, id) // stopped since
 		}
 	}
-	if p.cpuFallback[target] {
+	if p.fallsToCPU(target) {
 		if ok, _ := p.fits(target, staying); !ok {
 			p.onCPU[target] = true
 			delete(p.placed, target)

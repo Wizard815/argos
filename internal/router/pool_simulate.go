@@ -114,6 +114,9 @@ func (p *poolSwapper) simulate(steps []SimStep, o SimOverrides, running []string
 			s.lastUsed[model] = s.now()
 			return SimResult{Result: "served", Cards: slices.Clone(s.placed[model]), OnCPU: s.onCPU[model] || s.cpuOnly[model], Note: "already loaded"}
 		}
+		if why := s.offlineWhy(model); why != "" {
+			return SimResult{Result: "error", Note: why}
+		}
 		evict := s.evictionForLocked(model, running)
 		var waits []string
 		for _, e := range evict {
@@ -238,6 +241,7 @@ func (p *poolSwapper) simCopy(o SimOverrides, running []string) *simSwapper {
 		protect: p.protect,
 		// read-only after construction: shared
 		pins: p.pins, spread: p.spread, even: p.even, nodes: p.nodes, modelFile: p.modelFile, nodeOnly: p.nodeOnly,
+		launcher: p.launcher, launchers: p.launchers,
 		machines: maps.Clone(p.machines), defMachines: slices.Clone(p.defMachines), // the Nodes page changes these
 		cpuFallback: p.cpuFallback, cpuOnly: p.cpuOnly, reserveShare: p.reserveShare, nodeReserve: p.nodeReserve,
 		protectWaits: p.protectWaits, protectWait: p.protectWait, maxWait: p.maxWait,

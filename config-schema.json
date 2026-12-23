@@ -1011,6 +1011,17 @@
                                                     "type": "string",
                                                     "default": "",
                                                     "description": "JSON file (in the -config-dir) that remembers the machines picked on Servers -> GPU nodes. A pick wins over models and default. Empty keeps picks until Argos restarts."
+                                                },
+                                                "launchers": {
+                                                    "type": "object",
+                                                    "additionalProperties": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "string"
+                                                        }
+                                                    },
+                                                    "default": {},
+                                                    "description": "The remote-llama backends that run on each node's PC and GPUs, by node name, e.g. {\"pc2\": [\"pc2rocm\"]}. Taking the node offline then stops those commands too. A backend with the node's own name needs no entry."
                                                 }
                                             }
                                         },

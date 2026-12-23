@@ -19,6 +19,8 @@ import (
 //	GET    /api/nodes/files          the model files each node has (for the Models library)
 //	PUT    /api/nodes/models/{model} {"machines": ["pc2", "local"]}, [] = back to the config
 //	PUT    /api/nodes/{name}         {"enabled": false} switches a node off (its models unload)
+//	PUT    /api/nodes/offline        {"target": "pc2" | "pc2:0" | "0", "offline": true, "note": "fan broken"}
+//	                                 nothing Argos starts may use that node or GPU (offline.go)
 //	DELETE /api/nodes/{name}         forget a node until its next heartbeat
 
 const maxHeartbeatBytes = 4 << 20 // a node with thousands of model files is still well under this
@@ -88,6 +90,8 @@ type nodeModel struct {
 	// Speeds is its measured writing speed (tokens/s) on each machine it
 	// answered on; "auto" placement prefers the fastest.
 	Speeds map[string]float64 `json:"speeds,omitempty"`
+	// Blocked says why it cannot start while something is offline.
+	Blocked string `json:"blocked,omitempty"`
 }
 
 type nodesView struct {
@@ -104,6 +108,11 @@ type nodesView struct {
 	// Priority ranks machines for "auto" placement: higher first; a machine
 	// not listed is 0, neutral.
 	Priority map[string]int `json:"priority"`
+	// Offline is every node and GPU taken offline, with its reason.
+	Offline map[string]string `json:"offline"`
+	// Unlinked is the remote-llama backends, with their models, that Argos
+	// cannot tie to a node: an offline node does not stop those.
+	Unlinked map[string][]string `json:"unlinked_launchers,omitempty"`
 }
 
 type nodeView struct {
@@ -115,7 +124,8 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 	pc := s.cfg.Routing.Router.Settings.Pool
 	view := nodesView{Enabled: nodes.Default.Token() != "", PicksSave: pc.Nodes.PrefsFile != "",
 		Local: []router.PoolCardStatus{}, Nodes: []nodeView{}, Models: []nodeModel{},
-		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor(""), Priority: nodes.Default.Priority()}
+		DefaultPick: nodes.Default.DefaultPick(), ConfigDefault: pc.MachinesFor(""), Priority: nodes.Default.Priority(),
+		Offline: nodes.Default.Offline(), Unlinked: s.unlinkedLaunchers()}
 	if view.DefaultPick == nil {
 		view.DefaultPick = []string{}
 	}
@@ -158,7 +168,7 @@ func (s *Server) handleAPINodes(w http.ResponseWriter, r *http.Request) {
 			continue // shown as its model, below
 		}
 		nm := nodeModel{ID: m.ID, Configured: pc.MachinesFor(m.ID), Pick: picks[m.ID], State: m.State,
-			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, Speeds: speeds[m.ID]}
+			Cards: m.Cards, SizeGiB: m.SizeGiB, FileOn: []string{}, Speeds: speeds[m.ID], Blocked: m.Blocked}
 		if mc, ok := s.cfg.Models[m.ID]; ok {
 			if argv, err := mc.SanitizedCommand(); err == nil {
 				nm.File = modelArg(argv)
