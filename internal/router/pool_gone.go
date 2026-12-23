@@ -17,8 +17,8 @@ import (
 
 const goneEvery = 5 * time.Second
 
-// stranded lists the running models placed on a node the pool may no longer
-// use (offline or switched off).
+// stranded lists the running models that use a GPU the pool may no longer
+// use: on a node that is gone or switched off, or on anything taken offline.
 func (p *poolSwapper) stranded(running []string) []string {
 	if p.nodes == nil {
 		return nil
@@ -31,13 +31,13 @@ func (p *poolSwapper) stranded(running []string) []string {
 	defer p.mu.RUnlock()
 	var out []string
 	for _, id := range running {
-		cards := p.placed[id]
-		if len(cards) == 0 {
+		if p.usesOffline(id) {
+			out = append(out, id)
 			continue
 		}
 		// any card: a model split across PCs loses its layers on a node
 		// that goes, though its first card is here
-		for _, c := range cards {
+		for _, c := range p.placed[id] {
 			if n, _ := nodes.SplitCard(c); n != "" && !usable[n] {
 				out = append(out, id)
 				break
@@ -65,7 +65,7 @@ func (r *Pool) watchGone(ctx context.Context) {
 			running = append(running, id)
 		}
 		if ids := r.swapper.stranded(running); len(ids) > 0 {
-			r.swapper.logger.Warnf("nodes: stopping %v: the node they run on stopped answering; their next request starts them on another machine", ids)
+			r.swapper.logger.Warnf("nodes: stopping %v: the GPU they run on is offline or its node stopped answering; their next request starts them elsewhere", ids)
 			r.Unload(0, ids...)
 		}
 	}

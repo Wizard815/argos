@@ -3,8 +3,8 @@ title: GPU nodes - use another PC's GPUs from one Argos
 summary: Run argos-node on a second PC and the pool plans with its GPUs too, placing each model on the first machine in its list where it fits.
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
-config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile]
-updated: 2026-12-13
+config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile, routing.router.settings.pool.nodes.launchers]
+updated: 2026-12-22
 ---
 
 # GPU nodes
@@ -177,6 +177,50 @@ model on one PC (latency matters more than bandwidth); if a node goes away
 the model stops and loads again on the PCs that are left; a node without an
 RPC server is left out of the split. `ARGOS_NODE_RPC=off` stops a node
 lending its GPUs.
+
+## Take a PC or a GPU offline
+
+For a card that must not be used at all, such as one with a broken fan.
+On **Nodes**, press **Take offline** on the PC's node or on one GPU. This
+PC's own GPUs have the button too. You can give a reason.
+
+- Models running there unload at once.
+- A model that can run on another GPU goes there. It is not tried on a GPU
+  it is too big for. It can still push other idle models off that GPU, like
+  any load.
+- A selector passes over a target that has nowhere to run and uses the next
+  one, `pin` selectors included.
+- A model with nowhere else to run gets a 503 that names what is offline and
+  the reason. It is not started with its own command.
+- Models that run on the CPU keep going, also on that PC.
+- It is saved in `prefsFile`, so it survives a restart.
+
+**Switch off** is weaker: Argos stops placing models on the node, but a
+model may still start with its own command. If that command is
+`remote-llama <backend>` over SSH, it can land on the same card.
+
+Offline stops those commands when Argos knows which PC the backend uses. A
+backend named like the node is matched by itself. Name any other one:
+
+```yaml
+routing:
+  router:
+    settings:
+      pool:
+        nodes:
+          launchers:
+            pc2: [pc2rocm]     # remote-llama pc2rocm ... uses pc2's GPU
+```
+
+The API: `PUT /api/nodes/offline` with
+`{"target": "pc2", "offline": true, "note": "fan broken"}`. The target is a
+node (`pc2`), one of its GPUs (`pc2:0`) or a GPU of this PC (`0`).
+
+What goes wrong: it only stops what this Argos starts. Another app or
+container on that PC can still use the card. A command that reaches the PC
+some other way (its own `ssh`, `docker exec`) is not recognised. A backend
+that Argos can't match is listed on the Nodes page while something is
+offline. Only the pool router has this.
 
 ### NVIDIA cards (P4, T400) next to the MI50s
 

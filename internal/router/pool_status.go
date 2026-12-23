@@ -53,7 +53,9 @@ type PoolCardStatus struct {
 	BusyPct      *float64 `json:"busy_pct,omitempty"`
 	OtherBusyPct *float64 `json:"other_busy_pct,omitempty"`
 	Busy         bool     `json:"busy,omitempty"`
-	Models       []string `json:"models"`
+	// Offline: the card was taken offline; the pool puts nothing on it.
+	Offline bool     `json:"offline,omitempty"`
+	Models  []string `json:"models"`
 }
 
 // PoolModelStatus is one configured model.
@@ -97,6 +99,9 @@ type PoolModelStatus struct {
 	// OnCPU: started on the CPU because it did not fit on the GPUs (cpu
 	// fallback); it holds no VRAM.
 	OnCPU bool `json:"on_cpu,omitempty"`
+	// Blocked says why the model cannot start: what is offline leaves it no
+	// GPU. Empty when it can.
+	Blocked string `json:"blocked,omitempty"`
 }
 
 // PoolQueueStatus is one request waiting for room or for a busy model.
@@ -177,6 +182,7 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 			}
 			m.Slots = Prefills.Slots(id)
 		}
+		m.Blocked = p.offlineWhy(id)
 		if cr, ok := Crashes.Get(id); ok {
 			m.Crash = &cr
 		}
@@ -220,6 +226,8 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 		}
 		out.Cards = append(out.Cards, cs)
 	}
+
+	out.Cards = append(out.Cards, p.offlineCards()...)
 
 	for _, q := range sched.Queued {
 		out.Queue = append(out.Queue, PoolQueueStatus{Model: q.Model, Position: q.Position, WaitedSeconds: q.Waited.Seconds()})

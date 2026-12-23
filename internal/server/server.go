@@ -407,6 +407,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
 	process.SetLaunchEnvPolicy(s.launchEnv)
+	process.SetLaunchGuard(s.launchGuard)
 
 	s.routes()
 	s.startPreload()
@@ -442,6 +443,10 @@ func (s *Server) modelHandler(w http.ResponseWriter, r *http.Request) {
 		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, fmt.Sprintf(
 			"%s crashed %d times in the last 10 minutes and is not started again on a request. Last crash: %s. "+
 				"Fix its command, or load it by hand from Schedule -> Live to try again.", data.ModelID, cr.Recent, cr.Line))
+		return
+	}
+	if why := s.offlineWhy(data.ModelID); why != "" {
+		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, why)
 		return
 	}
 	s.proxylog.Debugf("dispatch: using local process for model: %s", data.ModelID)
@@ -559,6 +564,7 @@ func (s *Server) routes() {
 	mux.Handle("GET /api/nodes/files", apiChain.ThenFunc(s.handleAPINodeFiles))
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
 	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
+	mux.Handle("PUT /api/nodes/offline", apiChain.ThenFunc(s.handleAPINodeOffline))
 	mux.Handle("PUT /api/nodes/priority", apiChain.ThenFunc(s.handleAPINodePriority))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))

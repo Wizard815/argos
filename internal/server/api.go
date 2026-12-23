@@ -603,5 +603,9 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "no router for model "+modelID)
 		return
 	}
+	if why := s.offlineWhy(modelID); why != "" {
+		swaputil.SendResponse(w, r, http.StatusServiceUnavailable, why)
+		return
+	}
 	s.local.ServeHTTP(w, r)
 }

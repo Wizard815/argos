@@ -40,3 +40,26 @@ func applyLaunchEnvPolicy(modelID string, argv, env []string) []string {
 	}
 	return out
 }
+
+// LaunchGuard, when set, may refuse a start: a non-nil error stops the command
+// from being run. It sees the command and the environment as they will run.
+type LaunchGuard func(modelID string, argv, env []string) error
+
+var launchGuard atomic.Pointer[LaunchGuard]
+
+// SetLaunchGuard installs the guard; nil allows every start.
+func SetLaunchGuard(fn LaunchGuard) {
+	if fn == nil {
+		launchGuard.Store(nil)
+		return
+	}
+	launchGuard.Store(&fn)
+}
+
+func checkLaunchGuard(modelID string, argv, env []string) error {
+	g := launchGuard.Load()
+	if g == nil {
+		return nil
+	}
+	return (*g)(modelID, argv, env)
+}
