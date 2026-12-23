@@ -113,10 +113,13 @@ type Node struct {
 	// Disabled is set from the GPU nodes page: the pool places nothing on the
 	// node while it is set, even when the node is online.
 	Disabled bool `json:"disabled"`
+	// TakenOffline: nothing on the node may be used, not even by a model's
+	// own command (see Offline).
+	TakenOffline bool `json:"taken_offline"`
 }
 
 // usable reports whether the pool may place models on the node.
-func (n Node) usable() bool { return n.Online && !n.Disabled }
+func (n Node) usable() bool { return n.Online && !n.Disabled && !n.TakenOffline }
 
 // Card is one node GPU as the pool sees it.
 type Card struct {
@@ -163,6 +166,7 @@ type Registry struct {
 	def       []string            // machines for models with no pick, set on the Cluster page
 	split     map[string]bool     // models run as one copy over every machine in their pick (RPC)
 	priority  map[string]int      // machine -> rank for "auto": higher is tried first; 0 is neutral
+	offline   map[string]string   // nodes and cards nothing may use -> why (offline.go)
 
 	token func() string
 }
@@ -177,6 +181,7 @@ func NewRegistry() *Registry {
 		spread:   map[string]bool{},
 		split:    map[string]bool{},
 		priority: map[string]int{},
+		offline:  map[string]string{},
 		now:      time.Now,
 		token:    func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
@@ -263,6 +268,7 @@ func (r *Registry) List() []Node {
 		c := *n
 		c.Online = now.Sub(n.LastSeen) <= OfflineAfter
 		c.Disabled = r.off[n.Name]
+		c.TakenOffline = r.nodeOfflineLocked(n)
 		c.GPUs = slices.Clone(n.GPUs)
 		c.Files = slices.Clone(n.Files)
 		c.Runs = slices.Clone(n.Runs)
@@ -294,11 +300,14 @@ func (r *Registry) Get(name string) (Node, bool) {
 	return Node{}, false
 }
 
-// Cards returns every GPU of every online node.
+// Cards returns every GPU of every online node, without those taken offline.
 func (r *Registry) Cards() []Card {
 	var out []Card
 	for _, n := range r.Online() {
 		for _, g := range n.GPUs {
+			if r.CardOffline(CardID(n.Name, g.ID)) {
+				continue
+			}
 			out = append(out, Card{ID: CardID(n.Name, g.ID), Node: n.Name, GPU: g.ID,
 				TotalGiB: g.TotalGiB, UsedGiB: g.UsedGiB, Reserve: n.ReserveGiB, BusyPct: g.BusyPct})
 		}
@@ -394,6 +403,7 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.spread = map[string]bool{}
 	r.split = map[string]bool{}
 	r.priority = map[string]int{}
+	r.offline = map[string]string{}
 	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -409,6 +419,7 @@ func (r *Registry) LoadPrefs(path string) error {
 		Def    []string            `json:"default"`
 		Split  []string            `json:"split"`
 		Prio   map[string]int      `json:"priority"`
+		Gone   map[string]string   `json:"offline"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -416,6 +427,11 @@ func (r *Registry) LoadPrefs(path string) error {
 	for _, n := range saved.Off {
 		if ValidName(n) {
 			r.off[n] = true
+		}
+	}
+	for target, note := range saved.Gone {
+		if ValidTarget(target) {
+			r.offline[target] = cleanNote(note)
 		}
 	}
 	for m, where := range saved.Models {
@@ -565,6 +581,9 @@ func (r *Registry) saveLocked() error {
 	}
 	if len(r.priority) > 0 {
 		saved["priority"] = r.priority
+	}
+	if len(r.offline) > 0 {
+		saved["offline"] = r.offline
 	}
 	data, _ := json.MarshalIndent(saved, "", "  ")
 	tmp := r.prefsPath + ".tmp"

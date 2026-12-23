@@ -90,7 +90,7 @@ func (t *selectorSpilloverTracker) release(selectorID, target string) {
 // and before the normal request context, filters, routing, and metrics pipeline.
 func CreateSelectorMiddleware(s *Server) chain.Middleware {
 	spillovers := newSelectorSpilloverTracker(s.cfg)
-	spillovers.skip = s.spreadCopyDown
+	spillovers.skip = func(id string) bool { return s.spreadCopyDown(id) || s.offlineWhy(id) != "" }
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(s.cfg.Selectors) == 0 {
@@ -108,6 +108,9 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 				next.ServeHTTP(w, r)
 				return
 			}
+
+			// a target that what is offline leaves nowhere to run is passed over
+			selector = s.withoutOfflineTargets(selector)
 
 			var target string
 			switch selector.Strategy {

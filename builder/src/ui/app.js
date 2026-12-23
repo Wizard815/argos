@@ -7553,7 +7553,7 @@ async function loadNodes() {
   try {
     try { ND.names = (await api("GET", "/api/gpu/latest")).names || {}; } catch (e) { ND.names = ND.names || {}; }
     ND.data = await api("GET", "/api/nodes");
-    const on = ND.data.nodes.filter((n) => n.online && !n.disabled).length;
+    const on = ND.data.nodes.filter((n) => n.online && !n.disabled && !n.taken_offline).length;
     $("#navNodes").textContent = ND.data.nodes.length ? ` ${on}/${ND.data.nodes.length}` : "";
     renderNodes();
   } catch (e) { fail(e); }
@@ -7564,11 +7564,58 @@ async function loadNodes() {
 
 const ndShare = (m, c) => (c.models.length ? c.used_gib / c.models.length : 0);
 
-function ndMachine(title, sub, cards, extra, more) {
+/** Take a PC's node or one GPU offline, or put it back. Offline is stronger than Switch off: a model's own command
+ * may not use the GPU either. */
+async function ndSetOffline(target, label, offline) {
+  let note = "";
+  if (offline) {
+    const inp = h("input", { type: "text", maxlength: "200", placeholder: "fan is broken" });
+    const ok = await new Promise((resolve) => {
+      let yes = false;
+      modal(`Take ${label} offline`, h("div", { class: "stack" },
+        h("p", { style: "margin:0" }, `Argos starts nothing on ${label} until you put it back online. Models running there unload now.`),
+        h("p", { class: "hint", style: "margin:0" }, "Requests go to another GPU, or to the next model in their selector, when there is one. A model with nowhere else to run gives an error that says why. Models that run on the CPU keep going."),
+        h("label", { class: "field" }, h("span", {}, "Reason (optional, shown in the error)"), inp)), [
+        { label: "Cancel", run: (c) => c() },
+        { label: "Take offline", cls: "danger", icon: "power", run: (c) => { yes = true; c(); } }], () => resolve(yes));
+      inp.focus();
+    });
+    if (!ok) return;
+    note = inp.value.trim();
+  }
+  try {
+    const r = await api("PUT", "/api/nodes/offline", { target, offline, note });
+    toast(offline ? `${label} is offline${r.unloaded.length ? `; unloaded ${r.unloaded.join(", ")}` : ""}.${r.blocked.length ? ` ${r.blocked.length} model${r.blocked.length === 1 ? " has" : "s have"} nowhere else to run.` : ""}`
+      : `${label} is back online.`, "ok");
+    if (!r.saved) toast(r.save_error ? `Not saved, so it ends when Argos restarts: ${r.save_error}` : "This ends when Argos restarts: set pool.nodes.prefsFile to keep it.", "err");
+    loadNodes();
+  } catch (e) { fail(e); }
+}
+
+const ndOfflineBtn = (target, label, off) => btn(off ? "Put back online" : "Take offline", () => ndSetOffline(target, label, !off), off ? "sm primary" : "sm", "power");
+
+/** What is offline now, why, and what that leaves without a GPU. */
+function ndOfflineCard(d) {
+  const off = Object.entries(d.offline || {}).sort();
+  if (!off.length) return null;
+  const stuck = d.models.filter((m) => m.blocked).map((m) => m.id);
+  const loose = Object.entries(d.unlinked_launchers || {}).sort();
+  return h("div", { class: "card", role: "status" },
+    h("div", { class: "card-head" }, h("h2", {}, "Taken offline")),
+    h("div", { class: "stack" },
+      off.map(([t, note]) => h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, h("span", { class: "strong" }, ndTarget(t)), h("span", { class: "muted" }, note || "no reason given"),
+        h("span", { class: "spacer" }), ndOfflineBtn(t, ndTarget(t), true))),
+      stuck.length ? h("p", { class: "hint", style: "margin:0" }, `Nowhere else to run: ${stuck.join(", ")}. Apps asking for these get an error that says why.`) : null,
+      loose.length ? h("p", { class: "hint", style: "margin:0" }, "Argos can't tell which PC these remote-llama backends use, so being offline does not stop them: "
+        + loose.map(([b, ms]) => `${b} (${ms.length} model${ms.length === 1 ? "" : "s"})`).join(", ") + ". If one uses an offline GPU, add it under pool.nodes.launchers.") : null));
+}
+const ndTarget = (t) => (/^\d+$/.test(t) ? `GPU ${t} on this PC` : t.includes(":") ? `GPU ${t.split(":")[1]} on ${t.split(":")[0]}` : t);
+
+function ndMachine(title, sub, cards, extra, more, action) {
   return h("div", { class: "card" },
     h("div", { class: "sv-head" }, h("span", { class: "sv-title" }, title), sub, h("span", { class: "spacer" }), extra),
     more,
-    cards.length ? cardBars(cards, ndShare) : h("p", { class: "hint" }, "No GPU cards reported."));
+    cards.length ? cardBars(cards, ndShare, {}, null, false, action) : h("p", { class: "hint" }, "No GPU cards reported."));
 }
 
 const upFor = (s) => (s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 60)} min`);
@@ -7614,7 +7661,7 @@ function ndChoices(m, names) {
   if (names.length > 1) opts.push({ v: "local,*", l: "This machine first, then any node" });
   const withFile = names.filter((n) => (m.file_on || []).includes(n));
   if (withFile.length) opts.push({ v: `spread:local,${withFile.join(",")}`, l: `All at once: this machine and ${withFile.join(" and ")}` });
-  const rpc = ((ND.data && ND.data.nodes) || []).filter((n) => n.online && !n.disabled && n.rpc).map((n) => n.name);
+  const rpc = ((ND.data && ND.data.nodes) || []).filter((n) => n.online && !n.disabled && !n.taken_offline && n.rpc).map((n) => n.name);
   if (m.file && rpc.length) {
     for (const n of rpc) opts.push({ v: `split:local,${n}`, l: `Split across PCs: this machine + ${n}` });
     if (rpc.length > 1) opts.push({ v: `split:local,${rpc.join(",")}`, l: `Split across PCs: this machine + ${rpc.join(" + ")}` });
@@ -7638,7 +7685,7 @@ function ndModelRow(m, names) {
     } catch (e) { fail(e); }
   });
   const where = m.machine ? h("span", { class: "pill ok", title: m.split ? "one copy, its layers on each of these PCs (RPC)" : "" }, m.machine.split(" + ").map(machineName).join(" + "))
-    : h("span", { class: "muted" }, m.state);
+    : m.blocked ? h("span", { class: "pill bad", title: m.blocked }, "nowhere to run") : h("span", { class: "muted" }, m.state);
   const files = m.split ? h("span", { class: "muted", title: "the other PCs get the weights over the network" }, "here (sent over RPC)") : m.file ? (m.file_on.length ? m.file_on.join(", ") : h("span", { class: "muted", title: m.file }, "no node has the file")) : h("span", { class: "muted" }, "no -m file");
   // a saved profile is its own Argos model, <model>--<profile>: show the profile's name over its model
   const [base, label] = m.id.includes("--") ? [m.id.slice(0, m.id.indexOf("--")), m.id.slice(m.id.indexOf("--") + 2)] : [m.id, ""];
@@ -7759,7 +7806,7 @@ function addPeerBox() {
 function renderNodes() {
   const d = ND.data;
   if (!d) return;
-  const out = [clusterModeCard()];
+  const out = [clusterModeCard(), ndOfflineCard(d)];
   if (!d.enabled) {
     out.push(h("div", { class: "card" }, h("h2", {}, "Nodes are off"),
       h("p", { class: "hint" }, "Set ARGOS_NODE_TOKEN in Argos's .env (any long random string) and restart Argos. "
@@ -7773,10 +7820,11 @@ function renderNodes() {
   const pcOf = (n) => (n.host && !/^[0-9a-f]{12}$/.test(n.host) ? n.host : n.name);
   const onThis = (n) => thisName && pcOf(n).toLowerCase() === thisName.toLowerCase();
   const gpuLabel = (n, g) => (ND.names && ND.names[`${n.name}:${g.id}`]) || shortGpu(g.name) || `GPU ${g.id}`;
-  out.push(ndMachine(`${thisName || "This PC"} · ${(d.local || []).length} GPU${(d.local || []).length === 1 ? "" : "s"}`, h("span", { class: "pill ok" }, "main: runs Argos"), d.local));
+  out.push(ndMachine(`${thisName || "This PC"} · ${(d.local || []).length} GPU${(d.local || []).length === 1 ? "" : "s"}`, h("span", { class: "pill ok" }, "main: runs Argos"), d.local, null, null,
+    d.placement ? (c) => ndOfflineBtn(c.id, ndTarget(c.id), !!c.offline) : null));
   const sorted = [...d.nodes].sort((a, b) => (onThis(b) - onThis(a)) || pcOf(a).localeCompare(pcOf(b)) || a.name.localeCompare(b.name));
   for (const n of sorted) {
-    const sub = [h("span", { class: `pill ${n.online ? "ok" : "bad"}` }, n.online ? "online" : `offline · last seen ${ago(Date.parse(n.last_seen) / 1000)}`),
+    const sub = [h("span", { class: `pill ${n.online ? "ok" : "bad"}` }, n.online ? (n.taken_offline ? "connected" : "online") : `not connected · last seen ${ago(Date.parse(n.last_seen) / 1000)}`),
       svSmall(`${n.url}${n.backend ? ` · ${n.backend}` : ""}${n.version ? ` · argos-node ${n.version}` : ""}`),
       n.problem ? h("span", { class: "pill bad", title: n.problem }, n.problem) : null];
     const forget = btn("Forget", async () => { try { await api("DELETE", `/api/nodes/${encodeURIComponent(n.name)}`); loadNodes(); } catch (e) { fail(e); } }, "sm");
@@ -7789,13 +7837,17 @@ function renderNodes() {
       } catch (e) { fail(e); }
     }, n.disabled ? "sm primary" : "sm danger", "power");
     if (n.disabled) sub.unshift(h("span", { class: "pill bad" }, "switched off"));
+    if (n.taken_offline) sub.unshift(h("span", { class: "pill bad" }, "taken offline"));
+    const nodeOff = Object.hasOwn(d.offline || {}, n.name);
+    // one GPU: the node's own button is enough. A whole node offline: its cards have no switch of their own.
+    const perCard = (n.gpus || []).length > 1 && !nodeOff ? (c) => ndOfflineBtn(c.id, ndTarget(c.id), !!c.offline) : null;
     const cards = n.cards.length ? n.cards : n.gpus.map((g) => ({ id: `${n.name}:${g.id}`, cap_gib: g.total_gib, used_gib: 0, other_gib: g.used_gib, models: [] }));
     const title = `${pcOf(n)} · ${(n.gpus || []).map((g) => gpuLabel(n, g)).join(" + ") || n.name}`;
     sub.unshift(h("span", { class: "muted", title: "the argos-node agent that lends this GPU; picks on this page use its name" }, `node ${n.name}${onThis(n) ? " (on this PC)" : ""}`));
-    out.push(ndMachine(title, sub, cards, h("span", { class: "row", style: "gap:6px" }, sw, n.online ? null : forget), ndDetails(n)));
+    out.push(ndMachine(title, sub, cards, h("span", { class: "row", style: "gap:6px" }, ndOfflineBtn(n.name, n.name, nodeOff), sw, n.online ? null : forget), ndDetails(n), perCard));
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
-  const names = d.nodes.filter((n) => n.online && !n.disabled).map((n) => n.name);
+  const names = d.nodes.filter((n) => n.online && !n.disabled && !n.taken_offline).map((n) => n.name);
   if (d.enabled) out.push(ndDefaultCard(d, names));
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
@@ -8694,7 +8746,7 @@ function peerBars(pc) {
 
 /** One bar per GPU: a segment per model, sized by the VRAM it holds there. cards: [{id, cap_gib, used_gib, models}]
  *  ix (pcIndex) labels each card with its PC; showPc puts the PC's tag on the card too (All together). */
-function cardBars(cards, usage, real = {}, ix = null, showPc = false) {
+function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = null) {
   return h("div", { class: "gpu-cards" }, cards.map((c) => {
     const parts = c.models.map((m) => ({ id: m, gib: usage(m, c) })).filter((p) => p.gib > 0);
     // VRAM held by something other than Argos's models (another app), read live by the engine; the pool plans around it
@@ -8717,7 +8769,9 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false) {
         c.busy_pct != null ? h("span", { class: `pill ${c.busy ? "warn" : ""}`,
           title: c.busy ? `Other work keeps this card ${num(c.other_busy_pct, 0)}% busy while no Argos model on it is working. New models go to another GPU when one has room.`
             : `Compute in use now, by Argos and anything else. Other work: ${num(c.other_busy_pct ?? 0, 0)}%.` },
-          c.busy ? `busy with other work ${num(c.other_busy_pct, 0)}%` : `${num(c.busy_pct, 0)}% busy`) : null),
+          c.busy ? `busy with other work ${num(c.other_busy_pct, 0)}%` : `${num(c.busy_pct, 0)}% busy`) : null,
+        c.offline ? h("span", { class: "pill bad", title: "Taken offline on the Nodes page: Argos starts nothing on this GPU" }, "taken offline") : null,
+        action ? action(c) : null),
       nums,
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
         parts.map((p) => h("i", { "data-model": p.id, style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}\nRight-click: the model's menu` })),
@@ -8727,7 +8781,7 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false) {
         other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
         other && !c.node ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
-        : h("div", { class: "hint", style: "margin:8px 0 0" }, "empty"));
+        : h("div", { class: "hint", style: "margin:8px 0 0" }, c.offline ? "Argos puts nothing here" : "empty"));
   }));
 }
 
