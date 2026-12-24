@@ -5,12 +5,14 @@ For any model or person picking this repo up without the earlier chats. Written 
 Argos is the model hub: one OpenAI-style address for every model in the house, with a builder page, scheduling and several PCs.
 
 ## Read first
+- **Read the longer notes too:** this repo's branch `handoff` has its own `HANDOFF.md` with branches, build steps and ordered tasks.
 - `AGENTS.md`: layout and rules.
 - `docs/` for the feature you touch.
 - Handoff share: `memory/argos.md`, `threads/second-pc-heat.md`.
 
 ## Where things stand
 - **The live checkout has commits that are not on GitHub.** Build on top of the live checkout. Never reset it to this repo. A bundle of those commits is meant to be on the share in `code-only-here/`.
+- PR 10 (tool list in training prompts, Liquid models) is on `main`, although the branch note says it isn't. That branch also has one unmerged auto-tune fix from `claude/project-thread-c502cl`.
 - One PC's graphics card is switched off in Argos (Nodes page) until its blower is repaired.
 - Many features were tested with fakes only: auto-tune, checklists, LoRA serving, training, ComfyUI on the MI50.
 
