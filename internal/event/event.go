@@ -1,5 +1,5 @@
 // Copyright (c) Roman Atachiants and contributors. All rights reserved.
-// Licensed under the MIT license. See LICENSE file in the project root for details.
+// Licensed under the MIT license. See licenses/kelindar-event-MIT.txt in the project root.
 
 package event
 
