@@ -8,16 +8,16 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 
 ## State
 
-- `main` = `8a1223ef5` (take a PC or a GPU offline, PR 9). `handoff` = `main` + this file.
-- **PR 10 is open and not merged**: Train puts the tool list in the training prompt, and Liquid LFM2/LFM3 layers are trained too. 2 files, 10 of 10 tests in `tests/test_train.py` pass. Not checked: whether the pinned transformers 5.24.1 loads LFM3-VL, and whether the image's GGUF converter knows LFM3 (llama.cpp needs b11960 or newer). It came from another piece of work, so confirm with the owner before merging.
+- `main` = `8a1223ef5` (take a PC or a GPU offline, PR 9). `handoff` = `main` + PR 10 + the auto-tune branch below + this file. The builder tests for both pass together (`test_autotune.py`, `test_train.py`).
+- **PR 10 is on `handoff`, but open and not merged into `main`**: Train puts the tool list in the training prompt, and Liquid LFM2/LFM3 layers are trained too. 2 files, 10 of 10 tests in `tests/test_train.py` pass. Not checked: whether the pinned transformers 5.24.1 loads LFM3-VL, and whether the image's GGUF converter knows LFM3 (llama.cpp needs b11960 or newer). It came from another piece of work, so confirm with the owner before merging.
 - llama-swap fixes are ported up to v282 (`ec7239b`). Upstream was at v285 on 2026-12-20.
 
 ## Branches with commits that main lacks
 
 | Branch | What | Suggestion |
 |---|---|---|
-| `claude/project-thread-i4e59j` | PR 10 | Review and merge |
-| `claude/project-thread-c502cl` | Auto-tune measures a too-slow default again (1 commit, 3 files) | Review, looks unmerged |
+| `claude/project-thread-i4e59j` | PR 10 | On `handoff`. Review, then merge into `main` |
+| `claude/project-thread-c502cl` | Auto-tune measures a too-slow default again (1 commit, 3 files) | On `handoff`. Review, then merge into `main` |
 | `schedule-panel-move` | Companion flags for an MTP draft with `--split-mode tensor` (3 commits, November) | Check if main already has it, else port |
 | `claude/project-thread-m3r173` | Closed PR 6, an earlier take on RPC and multi-PC | Ignore, main has its own version |
 
