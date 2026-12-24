@@ -13,12 +13,12 @@ Argos is the model hub: one OpenAI-style address for every model in the house, w
 ## Where things stand
 - **The live checkout has commits that are not on GitHub.** Build on top of the live checkout. Never reset it to this repo. A bundle of those commits is meant to be on the share in `code-only-here/`.
 - PR 10 (tool list in training prompts, Liquid models) is on `main`, although the branch note says it isn't. That branch also has one unmerged auto-tune fix from `claude/project-thread-c502cl`.
-- One PC's graphics card is switched off in Argos (Nodes page) until its blower is repaired.
+- Don't load any model on the second PC's AMD card. Its blower is broken, and Argos may not be blocking it.
 - Many features were tested with fakes only: auto-tune, checklists, LoRA serving, training, ComfyUI on the MI50.
 
 ## Next steps
 - Bring the live-only commits to GitHub: compare, clean out private details, then push.
-- After the blower repair: check fans, run a short watched load, then put the PC back online on the Nodes page.
+- After the blower repair: check fans, run a short watched load, then use the card again.
 - Move the models that hide all GPUs on the second PC to normal placement.
 - Build and try the training image on one MI50 when Wizard gives a time.
 
