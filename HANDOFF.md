@@ -37,7 +37,7 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 5. Check the GPU power caps, tokens per watt and System RAM card on real hardware.
 6. Port llama-swap changes after v282 by hand.
 7. **`/v1/models`: the server folder follows the PC a profile runs on.** Approved by the owner on 2026-12-24. Models are grouped under the PC that runs them. Today `server_of()` in `builder/src/model_groups.py` works the folder out from the launch command (`llamacpp-rocm`, `llamacpp-cuda`), so it does not know the PC. Decide what "Any PC" profiles show. Names that apps have already saved must keep working (`resolve()` and `strip_prefix()`). Extend `builder/tests/test_model_groups.py`.
-8. **License: moving to PolyForm Shield 1.0.0.** Decided by the owner on 2026-12-24, and in progress in its own pull request, so do not start a second one. The llama-swap MIT notice must stay in the repo. Until that pull request is merged, the license is still MIT.
+8. **License: PolyForm Shield 1.0.0 once PR 13 merges**, MIT before that. Decided by the owner on 2026-12-24. PR 13 moves the llama-swap MIT notice from `LICENSE.md` to `licenses/llama-swap-MIT.txt` and puts the kelindar/event MIT notice (for `internal/event`) beside it. Keep both notices. The last MIT commit on `main` before the decision is `12f57ff04`.
 
 ## Traps
 
