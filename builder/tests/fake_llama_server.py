@@ -38,6 +38,11 @@ def main() -> None:
     prefill = speed * 20 * {256: 0.8, 512: 1.0, 1024: 1.15, 2048: 1.2}.get(args.ubatch_size, 1.0)
     if gpus > 1:  # two cards: layer split reads a little faster and writes a little slower; row is slower here
         prefill, decode = (prefill * 1.1, decode * 0.9) if args.split_mode != "row" else (prefill * 0.8, decode * 0.95)
+    # FAKE_SLOW_FIRST=<file>: the first launch (no file yet) writes 100 times slower, like a cold, busy machine
+    slow_first = os.environ.get("FAKE_SLOW_FIRST")
+    if slow_first and not os.path.exists(slow_first):
+        open(slow_first, "w").close()
+        decode /= 100
     # FAKE_DIE_WHEN / FAKE_LOOP_WHEN / FAKE_HANG_WHEN="ubatch-size=2048": misbehave when the command has that
     line = " ".join(sys.argv)
 
