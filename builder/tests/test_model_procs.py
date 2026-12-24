@@ -35,7 +35,7 @@ def test_ModelProcs_other_model_servers_are_read_too():
     ps = """  586693 2577468 300 crispasr --server --host 0.0.0.0 --port 5804 --threads 8 -m /app/models/c.gguf
   700 1000 20 /opt/kokoro/.venv/bin/python -m uvicorn api.src.main:app --host 127.0.0.1 --port 5849
   701 1000 1 sh -c crispasr --server --port 5804
-  702 1000 1 ssh -tt root@10.10.10.2 exec crispasr --server --port 5804
+  702 1000 1 ssh -tt root@pc2-link exec crispasr --server --port 5804
 """
     assert [r["pid"] for r in parse_ps(ps)] == [586693, 700], "the servers themselves, not a shell or ssh naming them"
 
