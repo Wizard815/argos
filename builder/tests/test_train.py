@@ -207,3 +207,41 @@ def test_Train_gets_overseers_set_with_a_read_token():
     assert url == "http://overseer:8099/api/dataset?split=sft&format=jsonl&source=faith"
     with pytest.raises(T.TrainError, match="address isn't set"):
         T.overseer_data(T.clean_settings({}), env={"OVERSEER_TOKEN": "x"}, http=http)
+
+
+def _trainer_module():
+    path = os.path.join(os.path.dirname(SERVER), "train.py")
+    spec = importlib.util.spec_from_file_location("argos_train_py", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_Train_shows_the_tools_in_the_prompt_and_trains_liquid_layers():
+    tr = _trainer_module()
+
+    class Tok:
+        seen = []
+
+        def apply_chat_template(self, msgs, tokenize=False, enable_thinking=False, tools=None):
+            self.seen.append(tools)
+            names = ",".join(t["function"]["name"] for t in tools or [])
+            return f"[tools:{names}]" + "".join(f"<{m['role']}>{m.get('content', '')}" for m in msgs)
+
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [ord(c) for c in text]}
+
+    tools = [{"type": "function", "function": {"name": "home_control", "parameters": {}}}]
+    row = {"messages": [{"role": "user", "content": "lights on"}, {"role": "assistant", "content": "On."}], "tools": tools}
+    ids, labels = tr.encode(Tok(), row)
+    assert "".join(map(chr, ids)).startswith("[tools:home_control]"), "the tool list is in the prompt the model learns from"
+    assert Tok.seen and all(t == tools for t in Tok.seen)
+    assert "".join(chr(i) for i, l in zip(ids, labels) if l != -100) == "<assistant>On."
+
+    import re
+    rx = re.compile(tr.TEXT_MODULES)
+    for name in ("model.layers.3.self_attn.out_proj", "model.layers.0.conv.in_proj", "model.layers.5.feed_forward.w2",
+                 "model.language_model.layers.1.self_attn.q_proj"):
+        assert rx.match(name), name
+    assert not any(k in "model.vision_tower.layers.0.self_attn.out_proj" for k in []) and any(
+        k in "model.vision_tower.layers.0.self_attn.out_proj" for k in tr.NOT_TEXT), "vision stays untouched"
