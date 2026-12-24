@@ -699,6 +699,8 @@ class Session:
         self.ref: dict = {}
         self.best: Optional[dict] = None
         self.tried: set = set()
+        self.default_cfg: Optional[dict] = None
+        self.ref_rechecked = False
         self.bad: dict[tuple, int] = {}
         self.fail_streak = 0
         self.deadline = time.time() + self.req["time_limit_min"] * 60 if self.req["time_limit_min"] else None
@@ -932,7 +934,7 @@ class Session:
             r.update(status="stopped", reason="stopped")
             raise
         except RunFailed as exc:
-            r.update(status="failed", reason=str(exc))
+            r.update(status="failed", reason=str(exc), haywire=isinstance(exc, Haywire))
             self.fail_streak += 1
             self.t.note(f"#{r['n']} {r['label']}: {exc}", "warn")
             self.rig.event("bench", f"auto-tune #{r['n']} failed: {exc}", level="warn")
@@ -1086,7 +1088,7 @@ class Session:
                     raise RunFailed("speed test: the server gave no timings")
                 if self.ref.get("decode") and d > self.ref["decode"] * 25:
                     test["why"] = "a speed 25 times the default's is not real"
-                    raise RunFailed(f"speed test went haywire: {d:.0f} t/s")
+                    raise Haywire(f"speed test went haywire: {d:.0f} t/s")
                 try:
                     rid = self.rig.record(run, timings, f"auto-tune {self.t.title()} #{r['n']}: {r['label']}")
                     if rid:
@@ -1199,12 +1201,39 @@ class Session:
         s = self.bases[mid].summary()
         cfg = {"model": mid, "gpus": None, "split": None, "ctx": s.get("ctx_size") or None, "ctk": s.get("cache_type_k"),
                "fa": None, "b": s.get("batch_size"), "ub": None, "np": s.get("parallel"), "draft": 0, "cpu_moe": None}
+        self.default_cfg = cfg
         r = self.execute("default", cfg, "default launch (Settings -> Prefab, nothing changed)")
         if r["status"] == "ok":
             self.ref = dict(r["metrics"])
             r["score"], r["misses"] = score(r["metrics"], self.ref, self.t.weights, self.req)
         else:
             self.t.note("the default launch failed: runs are compared with the first one that works instead", "warn")
+
+    def recheck_default(self) -> bool:
+        """A run came out 25 times faster than the default. Once per tune, measure
+        the default again: a first launch on a busy machine (cold disk, another
+        model loading) can be the slow one. True when the new default speed is
+        believable and the reference changed."""
+        if self.ref_rechecked or not self.default_cfg or not self.ref.get("decode"):
+            return False
+        self.ref_rechecked = True
+        old = self.ref["decode"]
+        self.t.note(f"a run came out more than 25 times faster than the default ({old} t/s): measuring the default again")
+        self.tried.discard(self.key(self.default_cfg))
+        saved, self.ref = self.ref, {}  # no haywire check against the number being checked
+        try:
+            r = self.execute("default", self.default_cfg, "default launch again (its first speed looked too slow)")
+        finally:
+            self.ref = saved
+        if r["status"] != "ok" or not r["metrics"].get("decode") or r["metrics"]["decode"] <= old * 3:
+            self.t.note("the default is just as slow the second time: fast runs still count as haywire", "warn")
+            return False
+        self.ref = dict(r["metrics"])
+        for x in self.t.runs:
+            if x["status"] == "ok":
+                x["score"], x["misses"] = score(x["metrics"], self.ref, self.t.weights, self.req)
+        self.t.note(f"the default now writes {self.ref['decode']} t/s: runs are compared with that")
+        return True
 
     def try_config(self, cfg: dict, label: str) -> Optional[dict]:
         if self.key(cfg) in self.tried:
@@ -1219,6 +1248,9 @@ class Session:
             self.skip("search", cfg, label, why)
             return None
         r = self.execute("search", cfg, label)
+        if r.get("haywire") and self.recheck_default():
+            self.tried.discard(self.key(cfg))  # the default was the odd one: this config gets a fair go
+            r = self.execute("search", cfg, label + " (again, after the default was measured again)")
         if r["status"] == "ok":
             if not self.ref:
                 self.ref = dict(r["metrics"])
@@ -1251,7 +1283,9 @@ class Session:
                     break
                 self.try_config({**start, "ctx": c}, f"starting point at {c // 1024}K")
         if self.best is None:
-            raise TuneError("no config even started: open the failed runs for the reason")
+            started = any(x.get("launch_id") or x["metrics"].get("load_s") for x in self.t.runs if x["stage"] == "search")
+            raise TuneError(("every starting config failed its tests" if started else "no config even started")
+                            + ": open the failed runs for the reason")
         reserve = min(3, max(1, budget // 5)) if self.req["use_assistant"] and self.rig.ask else 0
         for _pass in range(2):
             improved = False
@@ -1443,6 +1477,10 @@ class Session:
 
 class RunFailed(Exception):
     pass
+
+
+class Haywire(RunFailed):
+    """A speed far above the default's: the number, or the default, is wrong."""
 
 
 def _line_of(text: str, m: "re.Match") -> str:

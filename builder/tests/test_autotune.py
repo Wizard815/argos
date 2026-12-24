@@ -124,6 +124,30 @@ def test_Autotune_hung_answer_is_killed(client, monkeypatch):
     assert t["runs"][0]["status"] == "ok"
 
 
+def test_Autotune_slow_default_is_measured_again(client, tmp_path, monkeypatch):
+    # the first launch is 100 times slower (busy machine): every honest run after it looked "haywire"
+    monkeypatch.setenv("FAKE_SLOW_FIRST", str(tmp_path / "launched-once"))
+    r = client.post("/api/autotune", json={
+        "base_command": fake_command(), "search_runs": 3, "final_runs": 1, "use_assistant": False,
+        "unload_engine": False, "load_s": 20}).get_json()
+    t = _wait(client, r["tune"]["tune_id"])
+    assert t["state"] == "done", (t["error"], [(x["n"], x["stage"], x["label"], x["status"], x.get("reason"), x["metrics"].get("decode")) for x in t["runs"]])
+    defaults = [x for x in t["runs"] if x["stage"] == "default"]
+    assert len(defaults) == 2 and defaults[1]["metrics"]["decode"] > defaults[0]["metrics"]["decode"] * 25
+    assert any("measuring the default again" in (n.get("text") if isinstance(n, dict) else str(n)) for n in t["log"])
+    search_ok = [x for x in t["runs"] if x["stage"] == "search" and x["status"] == "ok"]
+    assert search_ok and t["profiles"]
+
+
+def test_Autotune_every_start_failing_says_so(client, monkeypatch):
+    monkeypatch.setenv("FAKE_LOOP_WHEN", "port")  # every launch starts, every answer loops
+    r = client.post("/api/autotune", json={
+        "base_command": fake_command("-c", "8192"), "search_runs": 3, "final_runs": 1, "use_assistant": False,
+        "unload_engine": False, "load_s": 20}).get_json()
+    t = _wait(client, r["tune"]["tune_id"])
+    assert t["state"] == "failed" and "every starting config failed its tests" in t["error"], t["error"]
+
+
 def test_Autotune_stop_ends_the_launch(client, app):
     r = client.post("/api/autotune", json={"base_command": fake_command("--load-delay", "3"), "search_runs": 5,
                                            "use_assistant": False, "unload_engine": False, "load_s": 30}).get_json()
