@@ -2,22 +2,23 @@
 
 State on 2026-12-24. Read this, then `AGENTS.md` (it is binding) and `docs/development.md`.
 
+**Which branch to start from:** `main`, once the pull request from `handoff` to `main` is merged. Until then, `handoff`.
+
 ## What this is
 
 One OpenAI-compatible `/v1` endpoint for all local models, with a launch command builder, GPU scheduler and benchmarks. Go engine (`internal/`, `cmd/`), Python builder (`builder/src`), Svelte UI (`ui/`). It began as a llama-swap fork. Default branch: `main`.
 
 ## State
 
-- `main` = `8a1223ef5` (take a PC or a GPU offline, PR 9). `handoff` = `main` + PR 10 + the auto-tune branch below + this file. The builder tests for both pass together (`test_autotune.py`, `test_train.py`).
-- **PR 10 is on `handoff`, but open and not merged into `main`**: Train puts the tool list in the training prompt, and Liquid LFM2/LFM3 layers are trained too. 2 files, 10 of 10 tests in `tests/test_train.py` pass. Not checked: whether the pinned transformers 5.24.1 loads LFM3-VL, and whether the image's GGUF converter knows LFM3 (llama.cpp needs b11960 or newer). It came from another piece of work, so confirm with the owner before merging.
+- `main` has PR 9 (take a PC or a GPU offline) and PR 10 (training: the tool list goes into the prompt, Liquid LFM2/LFM3 layers are trained). `handoff` adds one auto-tune fix: a too-slow default is measured again (`claude/project-thread-c502cl`).
+- Not checked for PR 10: whether the pinned transformers 5.24.1 loads LFM3-VL, and whether the image's GGUF converter knows LFM3 (llama.cpp needs b11960 or newer).
 - llama-swap fixes are ported up to v282 (`ec7239b`). Upstream was at v285 on 2026-12-20.
 
 ## Branches with commits that main lacks
 
 | Branch | What | Suggestion |
 |---|---|---|
-| `claude/project-thread-i4e59j` | PR 10 | On `handoff`. Review, then merge into `main` |
-| `claude/project-thread-c502cl` | Auto-tune measures a too-slow default again (1 commit, 3 files) | On `handoff`. Review, then merge into `main` |
+| `claude/project-thread-c502cl` | Auto-tune measures a too-slow default again (1 commit, 3 files) | Goes in with the pull request from `handoff` |
 | `schedule-panel-move` | Companion flags for an MTP draft with `--split-mode tensor` (3 commits, November) | Check if main already has it, else port |
 | `claude/project-thread-m3r173` | Closed PR 6, an earlier take on RPC and multi-PC | Ignore, main has its own version |
 
@@ -30,7 +31,7 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 
 ## Next tasks, in order
 
-1. Decide PR 10 (above).
+1. Check PR 10 with a real LFM3 model (above).
 2. **Test multi-PC on the real PCs.** `argos-node`, "Runs on" / "Any PC", RPC split and GPU offline were only tested against simulators. There is no `compose.cuda.yaml` yet for the NVIDIA cards.
 3. **Serving benchmark.** Add eugr/llama-benchy (MIT) as a serve test: concurrency, depth, prefix cache, time to first token over `/v1/chat/completions`. Run it from the builder and parse its JSON. Watch its heavy dependencies and its need for a tokenizer name. Recommended, not yet approved by the owner. Today's benchmarks live in `builder/src/bench.py`.
 4. **Auto-tune should sweep `-ub 1024/2048`** (with `-b` at least as large) for MoE models with 128 or more experts: `builder/src/autotune.py`, `builder/src/ttft.py`. One 35B MoE went from 292 to 826 t/s prefill between `-ub 512` and `-ub 2048`, with some experts on the CPU.
@@ -49,3 +50,25 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 
 - `AGENTS.md`: allowed technologies, commit format, and a new config option needs a guide in `docs/kb/guides/`. A pull request branch needs the file `I_DID_NOT_READ_CONTRIBUTING.md` (it is already on main).
 - No IP addresses, server paths or tokens in this public repo.
+
+## The live setup
+- **The live checkout has commits that are not on GitHub.** Build on top of the live checkout. Never reset it to this repo. A checked bundle is on the share in `code-only-here/argos/`. One test in them holds a private address: replace it before you push.
+- The second PC's AMD card is locked off in Argos: its blower is broken. The main server's MI50s are not locked, but only one of their fans works, so load no big model there either until Wizard says so.
+- Many features were tested with fakes only: auto-tune, checklists, LoRA serving, training, ComfyUI on the MI50.
+
+### Next for the live setup
+- Bring the live-only commits to GitHub: compare, clean out private details, then push.
+- After the blower repair: check fans, run a short watched load, then put the card back online on the Nodes page.
+- Move the models that hide all GPUs on the second PC to normal placement.
+- Build and try the training image on one MI50 when Wizard gives a time.
+
+## Don't
+- Don't take video memory by killing containers. Ask Argos to unload the model.
+- Don't raise the cards' clocks or power cap.
+- Don't unload the speech-to-text model or the small Home Assistant model.
+- Don't restart a machine's whole model compose project; other services share it.
+- Don't put addresses, hostnames, logins, people's names or keys in this repo. Secrets live in environment files on the servers; docs name the variable only.
+- Don't deploy, restart or change live settings without Wizard's OK. Tag the running image first so there is a way back.
+
+## The rest of the notes
+The full handoff (all systems, live paths, per-topic notes, project memory) is on the homelab NAS share: `HomeLab/handoff/START-HERE.md`. It isn't in this repo because it holds private details.
