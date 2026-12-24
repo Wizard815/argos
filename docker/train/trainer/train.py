@@ -29,7 +29,8 @@ import time
 
 # The text side of every model family this trains: attention and MLP projections in the language model only.
 # Vision/audio towers (vision_tower, audio_tower, multi_modal_projector, embed_vision...) never match.
-TEXT_MODULES = r"(?:^|.*\.)(?:language_model|model\.layers|layers)\..*\.(?:q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
+# LFM2/LFM3 (Liquid) name theirs differently: attention out_proj, short-conv in_proj/out_proj, MLP w1/w2/w3.
+TEXT_MODULES = r"(?:^|.*\.)(?:language_model|model\.layers|layers)\..*\.(?:q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj|out_proj|in_proj|w1|w2|w3)$"
 NOT_TEXT = ("vision", "audio", "multi_modal", "mm_", "embed_vision", "embed_audio")
 
 
@@ -66,8 +67,10 @@ def _learned(m: dict) -> bool:
     return m.get("role") == "assistant" and m.get("weight", 1) not in (0, 0.0, False)
 
 
-def render(tok, msgs: list[dict]) -> str:
-    kw = {"tokenize": False}
+def render(tok, msgs: list[dict], tools: list | None = None) -> str:
+    # The tool list goes into the prompt the way the model server puts it there, or the model learns
+    # to call tools it was never shown.
+    kw = {"tokenize": False, **({"tools": tools} if tools else {})}
     try:
         return tok.apply_chat_template(msgs, enable_thinking=False, **kw)
     except TypeError:
@@ -81,14 +84,15 @@ def encode(tok, row: dict) -> tuple[list[int], list[int]]:
     rewrites earlier turns (some drop old reasoning) breaks that: then the whole conversation is kept as
     context and only its last assistant turn is learned."""
     msgs = row.get("messages") or []
+    tools = row.get("tools") or None
     clean = [_clean(m) for m in msgs]
     ids: list[int] = []
     labels: list[int] = []
     prev = ""
     for i in range(len(msgs)):
-        text = render(tok, clean[: i + 1])
+        text = render(tok, clean[: i + 1], tools)
         if not text.startswith(prev):
-            return _last_turn_only(tok, msgs, clean)
+            return _last_turn_only(tok, msgs, clean, tools)
         piece = tok(text[len(prev):], add_special_tokens=False)["input_ids"]
         ids += piece
         labels += piece if _learned(msgs[i]) else [-100] * len(piece)
@@ -96,12 +100,12 @@ def encode(tok, row: dict) -> tuple[list[int], list[int]]:
     return ids, labels
 
 
-def _last_turn_only(tok, msgs, clean):
+def _last_turn_only(tok, msgs, clean, tools=None):
     last = max((i for i, m in enumerate(msgs) if _learned(m)), default=-1)
     if last < 0:
         return [], []
-    head = render(tok, clean[:last])
-    full = render(tok, clean[: last + 1])
+    head = render(tok, clean[:last], tools)
+    full = render(tok, clean[: last + 1], tools)
     a = tok(head, add_special_tokens=False)["input_ids"]
     b = tok(full[len(head):] if full.startswith(head) else full, add_special_tokens=False)["input_ids"]
     return a + b, [-100] * len(a) + b

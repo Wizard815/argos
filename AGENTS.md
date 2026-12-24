@@ -72,3 +72,5 @@ Follow these rules when performing a code review
 - Low severity are nice to have changes
 - Include a suggestion for high and medium severity items
 - Limit your code review to three items sorted by severity
+
+Where the work stands and what is next (2026-12-24): [HANDOFF.md](HANDOFF.md).
