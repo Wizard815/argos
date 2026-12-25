@@ -2,7 +2,7 @@
 
 State on 2026-12-24. Read this, then `AGENTS.md` (it is binding) and `docs/development.md`.
 
-**Which branch to start from:** `main`. `handoff` holds the same code, and at times a newer copy of this file.
+**Which branch to start from:** `handoff`. Pull requests go into `handoff` too, see "Branches and pull requests". `main` holds what the owner has approved.
 
 ## What this is
 
@@ -13,6 +13,19 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 - `main` has PR 9 (take a PC or a GPU offline) and PR 10 (training: the tool list goes into the prompt, Liquid LFM2/LFM3 layers are trained). PR 11 added an auto-tune fix: a too-slow default is measured again.
 - Not checked for PR 10: whether the pinned transformers 5.24.1 loads LFM3-VL, and whether the image's GGUF converter knows LFM3 (llama.cpp needs b11960 or newer).
 - llama-swap fixes are ported up to v282 (`ec7239b`). Upstream was at v285 on 2026-12-20.
+
+## Branches and pull requests
+
+The owner's rule, 2026-12-25:
+
+- **Start from `handoff`.** Make a new branch from it and open your pull request into `handoff`, not `main`.
+- **Claude merges, local models do not.** Claude merges pull requests into `handoff`, and the next work builds on that.
+- **`main` gets only what the owner has approved.** Claude takes an approved pull request there, then brings `handoff` level
+  with `main` again. `handoff` can hold work that is not approved yet, so approving one pull request does not move the rest of
+  it: Claude carries over only that pull request's own commits. Keep each pull request to one change, so this stays easy.
+- Never push straight to `handoff` or `main`, and never go around the review rule.
+- The Go and UI checks on GitHub run only for pull requests into `main`. For one into `handoff`, run `make test-all`
+  yourself and put the result in the pull request.
 
 ## Branches with commits that main lacks
 
@@ -37,7 +50,7 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 5. Check the GPU power caps, tokens per watt and System RAM card on real hardware.
 6. Port llama-swap changes after v282 by hand.
 7. **`/v1/models`: the server folder follows the PC a profile runs on.** Approved by the owner on 2026-12-24. Models are grouped under the PC that runs them. Today `server_of()` in `builder/src/model_groups.py` works the folder out from the launch command (`llamacpp-rocm`, `llamacpp-cuda`), so it does not know the PC. Decide what "Any PC" profiles show. Names that apps have already saved must keep working (`resolve()` and `strip_prefix()`). Extend `builder/tests/test_model_groups.py`.
-8. **License: PolyForm Shield 1.0.0 once PR 13 merges**, MIT before that. Decided by the owner on 2026-12-24. PR 13 moves the llama-swap MIT notice from `LICENSE.md` to `licenses/llama-swap-MIT.txt` and puts the kelindar/event MIT notice (for `internal/event`) beside it. Keep both notices. The last MIT commit on `main` before the decision is `12f57ff04`.
+8. **License: PolyForm Shield 1.0.0** since PR 13 (2026-12-24), MIT before that. PR 13 moved the llama-swap MIT notice from `LICENSE.md` to `licenses/llama-swap-MIT.txt` and put the kelindar/event MIT notice (for `internal/event`) beside it. Keep both notices. The last MIT commit on `main` before the decision is `12f57ff04`.
 
 ## Traps
 
