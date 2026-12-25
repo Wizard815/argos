@@ -2,7 +2,7 @@
 
 State on 2026-12-24. Read this, then `AGENTS.md` (it is binding) and `docs/development.md`.
 
-**Which branch to start from:** `handoff`. Pull requests go into `handoff` too, see "Branches and pull requests". `main` holds what the owner has approved.
+**Which branch to start from:** `handoff`. Finished work goes from there to `main`, see "Branches and pull requests".
 
 ## What this is
 
@@ -16,18 +16,30 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 
 ## Branches and pull requests
 
-The owner's rule, 2026-12-25:
+The owner's rule, 2026-12-25: **`handoff` is the place to work from. Finished work goes from `handoff` to `main`.**
 
-- **Start from `handoff`.** Make a new branch from it and open your pull request into `handoff`, not `main`.
-- **Local models build this project from now on.** Claude is no longer on it day to day, and joins only when the owner asks.
-- **The owner merges into `handoff`**, unless the owner has told you that you may. While one pull request waits, take the next
-  task on its own branch from `handoff`. If it needs the waiting work, branch from that work and say so in the pull request.
-- **`main` gets only what the owner has approved.** `handoff` can hold work that is not approved yet, so an approved pull
-  request goes there with its own commits only, on a pull request of its own. After that, `main` is merged back into `handoff`.
-  Do this only when the owner asks you to. Keep each pull request to one change, so it stays easy.
-- Never push straight to `handoff` or `main`, and never go around the review rule.
-- The Go and UI checks on GitHub run only for pull requests into `main`. For one into `handoff`, run `make test-all`
-  yourself and put the result in the pull request.
+- **Local models build this project from now on.** Claude joins only when the owner asks.
+- **Working:** make a branch from `handoff` for each task. Merge it into `handoff` yourself and push, with no need to wait for
+  anyone. Half-done work may sit there, but it must not break the build or the tests. Never force-push `handoff`.
+- **Finished** means the whole task is done and its tests pass. Then open a pull request into `main`. **The owner merges it.** Never
+  push to `main`, never merge into it yourself, and never go around the review rule.
+- **Keep half-done work out of that pull request.** Do not open it from `handoff` itself, because that would bring everything in
+  `handoff` along. Make a clean branch and copy over only the finished task's commits:
+
+  ```bash
+  git fetch origin
+  git log --oneline --no-merges origin/main..origin/handoff   # find the task's commits
+  git checkout -b finished/<task> origin/main
+  git cherry-pick -x <commit> <commit>                       # oldest first
+  git diff --stat origin/main                                 # only this task's files may show
+  ```
+
+  Run the tests again on this branch, then push it. If a commit does not apply because it needs other unfinished work, finish
+  that work first. To make this easy, name the task in every commit message, and put changes to this file in commits
+  of their own.
+- **After the owner merges,** bring `handoff` level: `git checkout handoff && git pull && git merge origin/main`, then push.
+- The Go and UI checks on GitHub run only for pull requests into `main`. Before you merge into `handoff`, run
+  `make test-all` yourself.
 
 ## Branches with commits that main lacks
 
