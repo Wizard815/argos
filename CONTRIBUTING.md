@@ -26,3 +26,12 @@ The Argos project considers two types of contributing roles:
 8. Write the PR description so it can be used as the squash commit message.
 9. Maintainers may ask you to squash your PR into a single commit before merging.
 10. Keep PRs small and focused. Change only the code necessary to fix the referenced issue. Maintainers will reject changes that are outside the issue discussion.
+
+## 4. License of contributions
+
+Argos is under the [PolyForm Shield License 1.0.0](LICENSE), and its maker
+also offers it under other terms, such as commercial licenses. By opening a
+pull request, you agree that your contribution is licensed to the maker
+(Wizard815) under the MIT License, so it can ship under Shield and under those
+other terms. You keep the copyright in what you wrote. If you can't agree to
+this, say so in the pull request before it is merged.
