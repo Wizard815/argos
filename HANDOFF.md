@@ -19,10 +19,12 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 The owner's rule, 2026-12-25:
 
 - **Start from `handoff`.** Make a new branch from it and open your pull request into `handoff`, not `main`.
-- **Claude merges, local models do not.** Claude merges pull requests into `handoff`, and the next work builds on that.
-- **`main` gets only what the owner has approved.** Claude takes an approved pull request there, then brings `handoff` level
-  with `main` again. `handoff` can hold work that is not approved yet, so approving one pull request does not move the rest of
-  it: Claude carries over only that pull request's own commits. Keep each pull request to one change, so this stays easy.
+- **Local models build this project from now on.** Claude is no longer on it day to day, and joins only when the owner asks.
+- **The owner merges into `handoff`**, unless the owner has told you that you may. While one pull request waits, take the next
+  task on its own branch from `handoff`. If it needs the waiting work, branch from that work and say so in the pull request.
+- **`main` gets only what the owner has approved.** `handoff` can hold work that is not approved yet, so an approved pull
+  request goes there with its own commits only, on a pull request of its own. After that, `main` is merged back into `handoff`.
+  Do this only when the owner asks you to. Keep each pull request to one change, so it stays easy.
 - Never push straight to `handoff` or `main`, and never go around the review rule.
 - The Go and UI checks on GitHub run only for pull requests into `main`. For one into `handoff`, run `make test-all`
   yourself and put the result in the pull request.
@@ -31,7 +33,7 @@ The owner's rule, 2026-12-25:
 
 | Branch | What | Suggestion |
 |---|---|---|
-| `schedule-panel-move` | Companion flags for an MTP draft with `--split-mode tensor` (3 commits, November) | Check if main already has it, else port |
+| `schedule-panel-move` | Adds `--device-draft` to an MTP draft with `--split-mode tensor` (3 commits, November) | **Do not port.** The llama.cpp fork now ignores `--device-draft` for that combination, because it made the server abort (its commit `ba898e4fc`). This branch would add the flag back |
 | `claude/project-thread-m3r173` | Closed PR 6, an earlier take on RPC and multi-PC | Ignore, main has its own version |
 
 `claude/project-thread-gfkjo1` and `-v6x6r1` were squash-merged, so ignore their "ahead" count.
