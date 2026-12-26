@@ -19,6 +19,7 @@ from .command import parse_command
 from .db import Store
 from .library import model_id_for_command
 from .model_perf import model_perf, signature
+from .moe import is_wide
 from .schedule_rows import file_bytes
 
 GB = 1e9
@@ -54,10 +55,11 @@ def _flags(command: str) -> dict[str, Any]:
     return out
 
 
-def _tips(f: dict[str, Any], load_mode: str) -> list[dict]:
+def _tips(f: dict[str, Any], load_mode: str, wide_moe: bool = False) -> list[dict]:
     """Settings worth trying, each with the edit the Builder applies (``edits``, null removes a flag)."""
     tips: list[dict] = []
     ub = _num(f.get("ubatch-size")) or 512
+    np_ = _num(f.get("parallel")) or 1
     if load_mode == "dio":
         tips.append({"flag": "-lm", "current": "dio", "suggest": "dio-auto", "edits": {"load-mode": "dio-auto"}, "phase": "load",
                      "why": "dio reads with O_DIRECT, past the page cache, so every reload goes back to the disk. "
@@ -70,7 +72,12 @@ def _tips(f: dict[str, Any], load_mode: str) -> list[dict]:
     if "no-warmup" not in f:
         tips.append({"flag": "--no-warmup", "current": "off", "suggest": "on", "edits": {"no-warmup": True}, "phase": "load",
                      "why": "skips the empty warmup run at start (a second or two); the first request pays the kernel loading instead."})
-    if ub < 512:
+    if wide_moe and ub < 2048 and np_ <= 1:  # with parallel chats a chunk this big would stall the other answers
+        batch = str(int(max(_num(f.get("batch-size")) or 2048, 2048)))
+        tips.append({"flag": "-ub", "current": str(int(ub)), "suggest": "2048", "edits": {"ubatch-size": "2048", "batch-size": batch}, "phase": "prefill",
+                     "why": "this MoE model has 128 or more experts, so a small micro-batch gives each one only a few tokens and "
+                            "long prompts read slowly; it costs some VRAM. Auto-tune also tries 4096."})
+    elif ub < 512:
         tips.append({"flag": "-ub", "current": str(int(ub)), "suggest": "512", "edits": {"ubatch-size": "512", "batch-size": "2048"}, "phase": "prefill",
                      "why": "a larger micro-batch feeds the matrix kernels better and usually raises prompt speed; it costs some VRAM."})
     elif ub < 1024:
@@ -83,7 +90,6 @@ def _tips(f: dict[str, Any], load_mode: str) -> list[dict]:
     if "cache-reuse" not in f:
         tips.append({"flag": "--cache-reuse", "current": "off", "suggest": "256", "edits": {"cache-reuse": "256"}, "phase": "prefill",
                      "why": "reuses a matching prompt prefix from the slot's cache, so a chat's next turn only processes the new part."})
-    np_ = _num(f.get("parallel")) or 1
     if np_ > 1:
         tips.append({"flag": "-np", "current": str(int(np_)), "suggest": None, "edits": None, "phase": "prefill",
                      "why": "slots share the GPUs: a prompt that arrives while another slot is busy waits or runs slower."})
@@ -160,7 +166,7 @@ def ttft_estimate(store: Store, command: str, disk_gbps: float = DEFAULT_DISK_GB
         "load": {"seconds": round(load_s, 1) if load_s is not None else None, "source": load_src, "n": load_n,
                  "estimate_s": round(est_load, 1) if est_load is not None else None},
         "prefill": {"tps": round(pp, 1) if pp else None, "source": pp_src, "n": pp_n},
-        "rows": rows, "configs": configs[:8], "tips": _tips(flags, load_mode),
+        "rows": rows, "configs": configs[:8], "tips": _tips(flags, load_mode, is_wide(path)),
     }
 
 

@@ -201,6 +201,11 @@ def parse_extras(items) -> list[dict]:
     return out
 
 
+# Words in the speed test's prompt when a MoE model with many experts is tuned: about 8000 tokens. A micro-batch larger
+# than the prompt is never filled, so with the usual 800 words -ub 2048 and 4096 would test the same.
+WIDE_MOE_WORDS = 7000
+
+
 # ----- one way to launch the model ----------------------------------------------------------------------------
 KEYS = ("model", "gpus", "split", "ctx", "ctk", "fa", "b", "ub", "np", "draft", "cpu_moe")
 LABELS = {"model": "quant", "gpus": "GPUs", "split": "split", "ctx": "context", "ctk": "KV cache", "fa": "flash attention",
@@ -740,6 +745,7 @@ class Session:
 
     # ----- setup -----------------------------------------------------------------------------------------
     def load_models(self) -> None:
+        from .moe import is_wide
         for mid in self.req["models"]:
             m = self.rig.model(mid)
             if not m:
@@ -760,10 +766,12 @@ class Session:
                 if not m["_moe"]:
                     self.t.note(f"{m.get('name') or mid} is not a MoE model: experts on the CPU are not tried", "warn")
             self.bases[mid] = parse_command(cmd)
+            m["_wide_moe"] = is_wide(m.get("path") or self.bases[mid].summary().get("model") or "")
         if not self.models:  # a command only (a profile): its model file stands in for the library model
             cmd = parse_command(self.req["base_command"])
             path = cmd.summary().get("model") or "model"
-            self.models["command"] = {"id": "command", "name": os.path.basename(path), "path": "", "quant": "", "size": 0}
+            self.models["command"] = {"id": "command", "name": os.path.basename(path), "path": "", "quant": "", "size": 0,
+                                      "_wide_moe": is_wide(path)}
             self.t.model_names["command"] = os.path.basename(path)
             self.bases["command"] = cmd
             self.req["models"] = ["command"]
@@ -844,10 +852,16 @@ class Session:
             out.append(("split", ["layer", "row", "tensor"]))
         if (self.models.get(mid) or {}).get("_moe"):
             out.append(("cpu_moe", [0, 25, 50, 75, 100]))
+        wide = bool((self.models.get(mid) or {}).get("_wide_moe"))
+        ctx = int(cfg.get("ctx") or 0)
+        ubs = [v for v in ([512, 1024, 2048, 4096] if wide else [256, 512, 1024, 2048]) if v <= 2048 or v <= ctx]
+        if wide:  # often its largest gain, so it comes before the settings that may use up the runs
+            out.append(("ub", ubs))
         out.append(("ctk", ["q8_0", "f16", "q4_0"]))
         out.append(("ctx", self.ctx_options(mid, cfg)))
-        out.append(("ub", [256, 512, 1024, 2048]))
-        out.append(("b", [2048, 4096]))
+        if not wide:
+            out.append(("ub", ubs))
+        out.append(("b", [v for v in (2048, 4096) if v >= int(cfg.get("ub") or 0)]))  # below ub it is raised to ub
         out.append(("fa", ["on", "off"]))
         if self.t.weights.get("ttft", 0) >= 0.7 or self.req["frames"].get("agent"):
             out.append(("np", [1, 2]))
@@ -1069,6 +1083,8 @@ class Session:
         per_chat = ctx // max(int(r["config"].get("np") or 1), 1)
         if tests["speed"]:
             words = 3000 if self.req["frames"].get("long") else 1500 if self.req["frames"].get("coding") else 800
+            if any(m.get("_wide_moe") for m in self.models.values()):  # every run of the tune, so they compare
+                words = WIDE_MOE_WORDS
             words = min(words, int(per_chat * 0.6))
             sizes = [(words, 128)] * (3 if final else 1)
             if final:
@@ -1297,6 +1313,8 @@ class Session:
                     cfg = {**base["config"], name: v}
                     if name == "gpus":
                         cfg["split"] = "layer" if len(v) > 1 else None
+                    if name == "ub":  # a micro-batch is never larger than the batch
+                        cfg["b"] = max(int(cfg.get("b") or 2048), v)
                     r = self.try_config(cfg, change_label(cfg, base["config"], self.models, self.extras))
                     improved = improved or (r is not None and r is self.best)
             if not improved:
