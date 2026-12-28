@@ -30,6 +30,59 @@ type OfflineGuard interface {
 	Launchers() map[string]string
 }
 
+// ReachGuard is a router that knows which PCs are not answering.
+type ReachGuard interface {
+	// UnreachableWhy says why model's PC cannot be reached, "" when it can or
+	// that is not known.
+	UnreachableWhy(model string) string
+}
+
+// UnreachableWhy implements ReachGuard.
+func (r *Pool) UnreachableWhy(model string) string {
+	r.swapper.mu.RLock()
+	defer r.swapper.mu.RUnlock()
+	return r.swapper.unreachableWhy(model)
+}
+
+// unreachableWhy goes by the nodes' heartbeats: a model whose own command
+// starts on a node (pool.nodes.launchers, or a node with the backend's name),
+// or whose file only nodes have, cannot start while none of them answers.
+// Called with p.mu held.
+func (p *poolSwapper) unreachableWhy(target string) string {
+	if p.nodes == nil {
+		return ""
+	}
+	if b := p.launcher[target]; b != "" {
+		var linked []string
+		for node, backends := range p.launchers {
+			if slices.ContainsFunc(backends, func(x string) bool { return strings.EqualFold(x, b) }) {
+				linked = append(linked, strings.ToLower(node))
+			}
+		}
+		online := false
+		for _, n := range p.nodes.List() {
+			if strings.EqualFold(n.Name, b) && !slices.Contains(linked, n.Name) {
+				linked = append(linked, n.Name)
+			}
+			online = online || (n.Online && slices.Contains(linked, n.Name))
+		}
+		if online || len(linked) == 0 {
+			return ""
+		}
+		slices.Sort(linked)
+		return "not answering: " + strings.Join(linked, ", ")
+	}
+	if !p.nodeOnly[target] || p.cpuOnly[target] {
+		return ""
+	}
+	for _, n := range p.nodes.Online() {
+		if p.sizeOn(target, n.Name) > 0 {
+			return ""
+		}
+	}
+	return "no node that has its file is answering"
+}
+
 // remoteLlama finds "remote-llama <backend>" in a command, also inside a
 // shell wrapper (sh -c '... remote-llama rocm ...').
 var remoteLlama = regexp.MustCompile(`(?:^|[\s"'/])remote-llama(?:\.sh)?["']?\s+["']?([A-Za-z0-9_-]+)`)

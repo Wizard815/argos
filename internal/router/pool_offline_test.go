@@ -2,6 +2,7 @@ package router
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Wizard815/Argos/internal/nodes"
 	"github.com/Wizard815/Argos/internal/process"
@@ -169,4 +170,23 @@ func TestPool_LauncherOf(t *testing.T) {
 	} {
 		assert.Equal(t, want, launcherOf(cmd), cmd)
 	}
+}
+
+// A failover selector asks which PCs are not answering: heartbeats say so.
+func TestPool_UnreachableByHeartbeat(t *testing.T) {
+	p, reg := offlinePool(t, map[string]float64{"stt": 2, "file": 2},
+		map[string]string{"stt": "/x/stt.gguf", "file": "/x/file.gguf"}, nil)
+	p.launcher["stt"] = "pc3rocm"
+	p.launchers = map[string][]string{"pc3": {"PC3rocm"}}
+	p.cpuOnly["stt"] = true
+
+	assert.Equal(t, "not answering: pc3", p.unreachableWhy("stt"), "a node that never answered")
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc3", URL: "http://10.0.0.7:8089"}))
+	assert.Empty(t, p.unreachableWhy("stt"))
+	later := time.Now().Add(nodes.OfflineAfter + time.Second)
+	reg.SetClock(func() time.Time { return later })
+	assert.NotEmpty(t, p.unreachableWhy("stt"), "its heartbeats stopped")
+
+	p.launcher["file"] = "nobody"
+	assert.Empty(t, p.unreachableWhy("file"), "a backend no node is linked to is not known")
 }

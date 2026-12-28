@@ -100,7 +100,7 @@ selectors:
     description: "Best currently loaded coding model"
 ```
 
-Three strategies:
+Four strategies:
 
 **`warm`** — use the first target that is already ready; failing that, one that
 is already starting; failing that, cold-start the first. This is the one you
@@ -120,6 +120,26 @@ selectors:
     settings:
       spillover: 4     # requests per active target before spilling over
 ```
+
+**`failover`** — the first target that works, in the order written. Use it for a
+model that should run on another PC and fall back to this one:
+
+```yaml
+selectors:
+  stt:
+    strategy: failover
+    targets: [stt-on-second-pc, stt-here]
+```
+
+A target is passed over when it is taken offline, when its node has sent no
+heartbeat for 20 seconds, or for a minute after it failed to start or did not
+answer. A request that fails that way is sent to the next target. When the node
+returns, requests go back to it.
+
+The node is found from `routing.router.settings.pool.nodes.launchers` (or a node
+with the same name as the `remote-llama` backend). Without a node, only the
+failure rule applies, so the first request after the PC goes down waits for the
+start to fail. A node that is stopped counts as down even if the PC is up.
 
 Rules worth knowing:
 

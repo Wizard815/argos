@@ -165,7 +165,7 @@ if [[ $bench == 1 ]]; then
 fi
 
 exec ssh -tt -i "$key" -p "$sport" \
-  -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known" \
+  -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known" -o ConnectTimeout=5 \
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
   -L "${lport}:127.0.0.1:${lport}" \
   "${user}@${host}" "$rcmd"

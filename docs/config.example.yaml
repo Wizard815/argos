@@ -323,6 +323,15 @@ selectors:
       # - optional, default: 1
       spillover: 4
 
+  # failover uses the first target that works. A target whose node does not
+  # answer, or that just failed, is tried last, and a request that fails on one
+  # target goes to the next
+  "stt":
+    strategy: failover
+    targets:
+      - "modelA"
+      - "modelB"
+
 # models: a dictionary of model configurations
 # - required
 # - each key is the model's ID, used in API requests
