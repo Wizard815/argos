@@ -254,7 +254,7 @@ class Benches:
         run = BenchRun(bench_id=f"bench-{int(time.time() * 1000)}-{os.urandom(2).hex()}", argv=argv, env=env, meta=meta)
         try:
             run.proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        env={**os.environ, **env}, start_new_session=True)
+                                        env={**os.environ, **env, "ARGOS_MODEL_ENV": " ".join(env)}, start_new_session=True)
         except OSError as exc:
             raise RuntimeError(f"could not start {argv[0]}: {exc}") from None
         model = meta.get("profile_name") or meta.get("base_model") or os.path.basename(argv[argv.index("-m") + 1] if "-m" in argv[:-1] else "")

@@ -1,6 +1,22 @@
 package process
 
-import "sync/atomic"
+import (
+	"strings"
+	"sync/atomic"
+)
+
+// modelEnvNames is the ARGOS_MODEL_ENV entry: the names of the model's own
+// variables. A launcher that runs the model elsewhere (remote-llama over SSH,
+// docker-llama) passes those on; the rest of Argos's environment stays here.
+func modelEnvNames(env []string) string {
+	names := make([]string, 0, len(env))
+	for _, e := range env {
+		if name, _, ok := strings.Cut(e, "="); ok {
+			names = append(names, name)
+		}
+	}
+	return "ARGOS_MODEL_ENV=" + strings.Join(names, " ")
+}
 
 // LaunchEnvPolicy, when set, rewrites a model's launch environment just before
 // the upstream command is started.

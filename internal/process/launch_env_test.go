@@ -47,3 +47,10 @@ func TestProcess_LaunchEnvPolicySeesExpandedArgv(t *testing.T) {
 		t.Errorf("policy should receive the expanded argv, saw %v", seen)
 	}
 }
+
+func TestProcess_ModelEnvNames(t *testing.T) {
+	got := modelEnvNames([]string{"HSA_ENABLE_SDMA=0", "A=b=c", "junk"})
+	if got != "ARGOS_MODEL_ENV=HSA_ENABLE_SDMA A" {
+		t.Errorf("got %q", got)
+	}
+}
