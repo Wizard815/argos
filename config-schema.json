@@ -441,7 +441,8 @@
                         "enum": [
                             "warm",
                             "pin",
-                            "spillover"
+                            "spillover",
+                            "failover"
                         ],
                         "description": "How a target is selected for each request."
                     },

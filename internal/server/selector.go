@@ -91,6 +91,7 @@ func (t *selectorSpilloverTracker) release(selectorID, target string) {
 func CreateSelectorMiddleware(s *Server) chain.Middleware {
 	spillovers := newSelectorSpilloverTracker(s.cfg)
 	spillovers.skip = func(id string) bool { return s.spreadCopyDown(id) || s.offlineWhy(id) != "" }
+	failovers := newFailoverTracker()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(s.cfg.Selectors) == 0 {
@@ -113,6 +114,7 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 			selector = s.withoutOfflineTargets(selector)
 
 			var target string
+			var order []string // failover: the targets to try, in turn
 			switch selector.Strategy {
 			case config.SelectorStrategyPin:
 				target, err = strategyPin(selector)
@@ -136,6 +138,13 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 					if id, ok := s.cfg.RealModelName(target); ok {
 						s.affinity.rememberCopy(model, key, id)
 					}
+				}
+			case config.SelectorStrategyFailover:
+				if len(selector.Targets) == 0 {
+					err = fmt.Errorf("selector has no targets")
+				} else {
+					order = s.failoverOrder(failovers, selector.Targets)
+					target = order[0]
 				}
 			default:
 				err = fmt.Errorf("unknown selector strategy %q", selector.Strategy)
@@ -165,6 +174,10 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 				} else {
 					defer spillovers.release(model, target)
 				}
+			}
+			if len(order) > 1 && !swaputil.IsWebSocketUpgrade(updated) {
+				s.serveFailover(failovers, next, w, updated, model, order)
+				return
 			}
 			next.ServeHTTP(w, withSelectorContext(updated, model))
 		})
