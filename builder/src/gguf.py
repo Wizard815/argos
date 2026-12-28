@@ -69,7 +69,7 @@ _STRING, _ARRAY = 8, 9
 # arch-specific keys we care about, as suffixes after "<arch>."
 _WANT = ("block_count", "attention.head_count", "attention.head_count_kv", "attention.key_length",
          "attention.value_length", "embedding_length", "full_attention_interval", "context_length",
-         "attention.sliding_window", "attention.sliding_window_pattern")
+         "attention.sliding_window", "attention.sliding_window_pattern", "expert_count")
 
 
 _NEEDED = ("block_count", "attention.head_count", "embedding_length")
@@ -130,9 +130,11 @@ class _Reader:
 
 
 def read_arch(path: str) -> Optional[dict]:
-    """``{"arch", "layers", "heads", "kv_heads", "key_len", "value_len", "attn_layers", "train_ctx", "ftype"}`` or None.
+    """``{"arch", "layers", "heads", "kv_heads", "key_len", "value_len", "attn_layers", "train_ctx", "experts", "ftype"}`` or None.
 
     ``ftype`` is llama.cpp's ``general.file_type`` (the quant written into the file), or None.
+
+    ``experts`` is how many experts each MoE layer has, 0 for a dense model.
 
     ``attn_layers`` is the number of layers that keep a KV cache: all of them, or
     one in ``full_attention_interval`` for hybrid models that mix in linear layers.
@@ -359,7 +361,8 @@ def _summarize(arch: str, found: dict) -> Optional[dict]:
         swa_layers = min(swa_layers, int(attn_layers))
     return {"arch": arch, "layers": int(layers), "heads": int(heads), "kv_heads": int(kv_heads),
             "key_len": int(key_len), "value_len": int(value_len), "attn_layers": int(attn_layers),
-            "train_ctx": int(found.get("context_length") or 0), "swa_window": window, "swa_layers": swa_layers}
+            "train_ctx": int(found.get("context_length") or 0), "swa_window": window, "swa_layers": swa_layers,
+            "experts": int(_scalar_or_max(found.get("expert_count")) or 0)}
 
 
 __all__ = ["read_arch"]

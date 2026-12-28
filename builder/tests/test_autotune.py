@@ -10,7 +10,7 @@ from src import autotune
 from src.autotune import frames_from_text, normalize, repeats_itself, score, stream_chat, weights_for
 
 from .conftest import FAKE_SERVER, fake_command
-from .ggufs import llama_kvs, write_gguf
+from .ggufs import kv_u32, llama_kvs, write_gguf
 
 
 def test_Autotune_request_is_clamped_and_reads_the_words():
@@ -265,3 +265,34 @@ def test_Autotune_more_things_to_try():
     assert dims["split"] == ["layer", "row", "tensor"] and dims["cpu_moe"] == [0, 25, 50, 75, 100]
     assert dims["draft"] == [2, 3, 4, "off", "ngram-simple", "ngram-mod"]
     assert dims["x0"] == [False, True] and "x2" in dims
+
+
+def _moe_model(path, experts):
+    kvs = llama_kvs(train_ctx=65536)
+    write_gguf(str(path), kvs[:-1] + [kv_u32("llama.expert_count", experts)] + kvs[-1:], size=1 << 30)
+    return str(path)
+
+
+def test_Autotune_wide_moe_tries_larger_ubatches_on_a_long_prompt(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_DIE_WHEN", "ubatch-size=4096")  # the larger compute buffer does not fit
+    path = _moe_model(tmp_path / "Wide-35B-A3B-Q8_0.gguf", 256)
+    req = {"base_command": fake_command("-m", path, "-c", "16384"), "search_runs": 5, "final_runs": 1,
+           "use_assistant": False, "unload_engine": False, "load_s": 20}
+    dims = {d["setting"]: d["values"] for d in client.post("/api/autotune/preview", json=req).get_json()["dims"]}
+    assert dims["ub"] == [512, 1024, 2048, 4096] and list(dims).index("ub") < list(dims).index("ctk")
+    t = _wait(client, client.post("/api/autotune", json=req).get_json()["tune"]["tune_id"])
+    assert t["state"] == "done", (t["error"], t["log"])
+    big = next(x for x in t["runs"] if x["config"]["ub"] == 4096)
+    assert big["status"] == "failed" and "out of memory" in big["reason"]
+    assert big["config"]["b"] == 4096 and "--batch-size 4096" in big["command"]
+    best = next(x for x in t["runs"] if x["stage"] == "final")
+    assert best["config"]["ub"] == 2048 and "--ubatch-size 2048" in t["profiles"][0]["command"]
+    # every run, the default too, reads a prompt longer than the largest micro-batch
+    for r in (x for x in t["runs"] if x["status"] == "ok"):
+        assert next(x for x in r["tests"] if x["test"].startswith("speed"))["input_tokens"] > 4096, r["label"]
+
+
+def test_Autotune_few_experts_keep_the_usual_ubatches(client, tmp_path):
+    path = _moe_model(tmp_path / "Mix-8x7B-Q8_0.gguf", 8)
+    pv = client.post("/api/autotune/preview", json={"base_command": fake_command("-m", path, "-c", "16384")}).get_json()
+    assert {d["setting"]: d["values"] for d in pv["dims"]}["ub"] == [256, 512, 1024, 2048]

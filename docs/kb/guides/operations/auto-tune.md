@@ -4,7 +4,7 @@ summary: Pick a model and say what you want from it; Argos launches it many ways
 category: guides
 tags: [auto-tune, autotune, tune, tuning, benchmark, profile, kv cache, context, ubatch, batch, mtp, ngram, n-gram, moe, cpu-moe, n-cpu-moe, tensor split, env, environment variable, flags, vision, gpu, split mode, watcher, loop, ttft, assistant]
 config_keys: []
-updated: 2026-12-12
+updated: 2026-12-26
 ---
 
 # Auto-tune
@@ -61,6 +61,24 @@ the rules without it. With two or more quants picked, each quant is its own
 model: the final stage tests the best config of each, and each gets its own
 profile with its quant in the name ("Coder Q4_K_M", "Coder Q6_K"). Any run that worked can be saved by hand from its
 details.
+
+## MoE models with many experts
+
+A MoE model with 128 or more experts per layer reads prompts slowly at the
+default `-ub 512`: each expert gets only a few tokens at a time. Argos reads
+the number of experts from the model file, and for these models the tune:
+
+- tries `-ub` 512, 1024, 2048 and 4096 (other models: 256 to 2048), before the
+  KV cache and context, with `-b` raised to at least the same number;
+- uses a speed test of about 8,000 tokens in every run, when the context has
+  room for it. A short prompt never fills a large micro-batch, so it can't
+  show the gain.
+
+You don't have to turn on **Try MoE experts on the CPU** for this. A larger
+`-ub` needs more VRAM, which the fit check does not count: a value too big for
+the cards runs out of memory, is killed, and the search goes on. It also makes
+other chats wait longer while a prompt is read, so for a model that serves
+several chats at once, compare with a run at 512 or 1024 before you save.
 
 ## Live board
 

@@ -4,6 +4,8 @@ import time
 from src.library import model_id_for_command
 from src.ttft import ttft_estimate
 
+from .ggufs import kv_u32, llama_kvs, write_gguf
+
 
 def _model(tmp_path, gb=2):
     p = tmp_path / "m-Q8_0.gguf"
@@ -55,3 +57,17 @@ def test_ttft_uses_measured_loads_and_prompt_speed(app, tmp_path):
 
 def test_ttft_bad_command(app):
     assert ttft_estimate(app.extensions["pb"].store, "llama-server 'broken")["ok"] is False
+
+
+def test_ttft_wide_moe_suggests_a_large_ubatch(app, tmp_path):
+    store = app.extensions["pb"].store
+    path = str(tmp_path / "moe-Q8_0.gguf")
+    kvs = llama_kvs()
+    write_gguf(path, kvs[:-1] + [kv_u32("llama.expert_count", 256)] + kvs[-1:], size=1 << 30)
+
+    def ub_tip(flags):
+        return next((x for x in ttft_estimate(store, f"llama-server -m {path} -c 32768 {flags}")["tips"] if x["flag"] == "-ub"), None)
+    assert ub_tip("-ub 512")["edits"] == {"ubatch-size": "2048", "batch-size": "2048"}
+    assert ub_tip("-ub 1024 -b 4096")["edits"] == {"ubatch-size": "2048", "batch-size": "4096"}, "a larger -b is kept"
+    assert ub_tip("-ub 2048") is None
+    assert ub_tip("-ub 512 -np 4")["suggest"] == "1024", "parallel chats: a big chunk stalls the others"

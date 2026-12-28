@@ -19,6 +19,16 @@ from .gguf import read_moe
 KEY = "_moe_overrides"
 GIB = 2 ** 30
 
+# From this many experts a layer, a 512-token micro-batch gives each expert only a few tokens (512 tokens x 8 picked /
+# 256 experts = 16), so the GPU works on half-empty tiles and reads prompts slowly. A larger -ub fills them.
+WIDE_EXPERTS = 128
+
+
+def is_wide(path: str) -> bool:
+    """Whether a model file is a MoE with so many experts that it needs a large micro-batch to read prompts fast."""
+    from .schedule_rows import arch_of
+    return bool(path) and int((arch_of(path) or {}).get("experts") or 0) >= WIDE_EXPERTS
+
 
 def overrides(store) -> dict:
     return {k: v for k, v in (store.get_settings().get(KEY) or {}).items() if isinstance(v, dict)}
