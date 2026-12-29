@@ -188,6 +188,9 @@ own, because ComfyUI custom nodes run Python.
 
 ## What goes wrong
 
+- **3D fails at painting with `libGL.so.1: cannot open shared object file`**:
+  the image lacks the GL libraries. `argos-setup.sh` installs them on start;
+  restart `comfyui` (it needs to reach the Ubuntu/Debian package mirrors).
 - **422 "Value not in list: ckpt_name"**: the checkpoint or LoRA file is not
   in ComfyUI's `models/` folder. Put it there or set `vars.checkpoint`.
 - **422 naming a node and "HIP out of memory"**: another model holds the

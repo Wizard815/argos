@@ -14,6 +14,17 @@ COMMIT_3D="712acffbea502941a3be986f25e69b007b98afc1"
 
 mkdir -p "$NODES" "$DATA/models/background_removal" "$DATA/models/loras" "$DATA/models/checkpoints"
 
+# 3D texture painting imports pymeshlab, which needs system GL libraries the
+# image doesn't ship ("libGL.so.1: cannot open shared object file"). They live
+# in the container, not /data, so this runs again after a recreate. A failure
+# only costs 3D painting, so ComfyUI still starts.
+if ! ldconfig -p | grep -q 'libGL\.so\.1' || ! ldconfig -p | grep -q 'libOpenGL\.so\.0'; then
+  echo "argos-setup: installing GL libraries for 3D painting"
+  if ! { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libgl1 libopengl0 libglib2.0-0 >/dev/null; }; then
+    echo "argos-setup: could not install the GL libraries; 3D painting will fail until they are"
+  fi
+fi
+
 # The image's entrypoint copies its own folders into /data on every start and
 # creates the venv only if missing; make the venv now so pip installs land in it.
 if ! [ -e "$VENV/bin/activate" ]; then
