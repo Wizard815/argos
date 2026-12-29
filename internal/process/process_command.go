@@ -640,6 +640,7 @@ func (p *ProcessCommand) doStart(startCtx context.Context, healthCheckTimeout ti
 	cmd.Stderr = out
 	cmd.Stdout = out
 	cmd.Env = append(cmd.Environ(), launchEnv...)
+	cmd.Env = append(cmd.Env, modelEnvNames(launchEnv))
 	cmd.Dir = p.config.Cwd
 	cmd.Cancel = func() error { return p.sendStopSignal(cmd) }
 	cmd.WaitDelay = p.waitDelay

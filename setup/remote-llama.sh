@@ -21,6 +21,8 @@
 # Per backend NAME (rocm, cuda, custom) it reads, upper-cased:
 #   <NAME>_SSH_HOST (required)  <NAME>_SSH_PORT (22)  <NAME>_SSH_USER (root)
 #   <NAME>_SSH_BIN  (llama-server, path of the binary inside that container)
+# The variables a model or profile sets itself (ARGOS_MODEL_ENV, from Argos) are
+# passed on too, except keys, tokens and passwords, and the settings named here.
 # Shared: REMOTE_SSH_KEY (/run/secrets/argos_ssh_key), REMOTE_ENV_PASSTHRU,
 #         REMOTE_KNOWN_HOSTS (/data/ssh_known_hosts)
 #
@@ -52,6 +54,12 @@ key="${REMOTE_SSH_KEY:-/run/secrets/argos_ssh_key}"
 [[ -r "$key" ]] || { echo "remote-llama: no SSH key at $key. Set REMOTE_SSH_KEY_FILE in .env to the private key on the host and mount it there (docker-compose.override.yaml: \${REMOTE_SSH_KEY_FILE}:/run/secrets/argos_ssh_key:ro), then recreate the container." >&2; exit 2; }
 known="${REMOTE_KNOWN_HOSTS:-/data/ssh_known_hosts}"
 passthru="${REMOTE_ENV_PASSTHRU:-HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION LLAMA_ENABLE_MTP_OPT}"
+for v in ${ARGOS_MODEL_ENV:-}; do
+  [[ "$v" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && " $passthru " != *" $v "* ]] || continue
+  [[ "${v^^}" =~ (^|_)(API_?KEY|APIKEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIALS?)(_|$) ]] && continue
+  case "$v" in PATH|HOME|ARGOS_*|REMOTE_*|*_SSH_*) continue ;; esac
+  passthru+=" $v"
+done
 
 # --ps: what the model server processes there use (llama.cpp, CrispASR, whisper, sd, Kokoro), for Argos's CPU view (no tty, nothing forwarded):
 # one line each, "<pid> <rss KiB> <cpu seconds so far> <command line>"

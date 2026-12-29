@@ -101,7 +101,8 @@ class Runner:
         host = s["host"] if s["host"] and s["host"] not in ("0.0.0.0", "::") else "127.0.0.1"
         launch_id = new_id("run")
         log_path = os.path.join(self.runs_dir, f"{launch_id}.log")
-        env = {**os.environ, **cmd.env}
+        # ARGOS_MODEL_ENV: the command's own variables, which remote-llama and docker-llama pass on
+        env = {**os.environ, **cmd.env, "ARGOS_MODEL_ENV": " ".join(cmd.env)}
         with open(log_path, "w", encoding="utf-8") as log:
             log.write(f"$ {cmd.to_string()}\n")
             log.flush()

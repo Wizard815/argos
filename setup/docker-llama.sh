@@ -71,7 +71,15 @@ case "$(get GPU "$name")" in
 esac
 for v in ${ARGOS_DOCKER_VOLUMES:-}; do run+=(-v "$v"); done
 [[ "$NAME" == CUSTOM && -n "${HOST_CUSTOM_BIN:-}" ]] && run+=(-v "${HOST_CUSTOM_BIN}:/opt/custom:ro")
-for v in ${REMOTE_ENV_PASSTHRU:-HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION LLAMA_ENABLE_MTP_OPT}; do
+passthru="${REMOTE_ENV_PASSTHRU:-HIP_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION LLAMA_ENABLE_MTP_OPT}"
+# and the model's or profile's own variables (ARGOS_MODEL_ENV), but no secrets
+for v in ${ARGOS_MODEL_ENV:-}; do
+  [[ "$v" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && " $passthru " != *" $v "* ]] || continue
+  [[ "${v^^}" =~ (^|_)(API_?KEY|APIKEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIALS?)(_|$) ]] && continue
+  case "$v" in PATH|HOME|ARGOS_*|REMOTE_*|*_SSH_*|HOST_*) continue ;; esac
+  passthru+=" $v"
+done
+for v in $passthru; do
   [[ -n "${!v:-}" ]] && run+=(-e "$v=${!v}")
 done
 run+=(--entrypoint "$bin" "$image")
