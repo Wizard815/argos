@@ -559,6 +559,11 @@ func (s *Server) handleImageGenerate(w http.ResponseWriter, r *http.Request) {
 		if d.Preview != "" {
 			preview, _ = base64.StdEncoding.DecodeString(d.Preview)
 		}
+		// A workflow without a preview node (3D from a picture): show the
+		// picture it was made from, so the gallery card isn't blank.
+		if len(preview) == 0 && wf.Kind == comfy.KindMesh && http.DetectContentType(input) == "image/png" {
+			preview = input
+		}
 		e := &gallery.Entry{Kind: string(wf.Kind), Model: wf.ID, Title: title, Prompt: req.Prompt, Negative: req.NegativePrompt,
 			Seed: d.Seed, Size: req.Size, Vars: req.Vars, Source: req.Source, From: from, Ref: ref, MadeBy: "ai", Batch: batch, Mime: mime,
 			Duration: took.Milliseconds() / int64(max(1, len(resp.Data)))}

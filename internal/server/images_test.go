@@ -465,3 +465,21 @@ func TestImages_LlamaMeshMakesAGLB(t *testing.T) {
 		t.Fatalf("code %d %v", code, res)
 	}
 }
+
+func TestImages_MeshWithoutAPreviewShowsItsSourcePicture(t *testing.T) {
+	s, local, _, galDir := imagesServer(t)
+	local.serveHTTP = func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"b64_data":"`+base64.StdEncoding.EncodeToString([]byte("glTF"))+`","mime_type":"model/gltf-binary"}]}`)
+	}
+	png := []byte("\x89PNG\r\n\x1a\nsource")
+	code, res := doJSON(t, s, http.MethodPost, "/api/images/generate",
+		map[string]any{"model": "mesh-image", "image": base64.StdEncoding.EncodeToString(png)})
+	if code != 200 {
+		t.Fatalf("code %d %v", code, res)
+	}
+	name, _ := res["entries"].([]any)[0].(map[string]any)["preview"].(string)
+	got, err := os.ReadFile(filepath.Join(galDir, name))
+	if name == "" || err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("preview %q %v", name, err)
+	}
+}
