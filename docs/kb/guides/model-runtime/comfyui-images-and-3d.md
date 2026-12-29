@@ -188,6 +188,12 @@ own, because ComfyUI custom nodes run Python.
 
 ## What goes wrong
 
+- **3D painting runs out of VRAM (`Tried to allocate 33.75 GiB`)**: the
+  multiview attention is too big for one piece on a card without
+  memory-efficient attention. `argos-setup.sh` patches the 3D node to do it in
+  1024-row pieces (`ARGOS_SDPA_CHUNK`, smaller = less VRAM, slower); restart
+  `comfyui`. After bumping the node's pinned commit, check the log says the
+  attention patch applied.
 - **3D fails at painting with `libGL.so.1: cannot open shared object file`**:
   the image lacks the GL libraries. `argos-setup.sh` installs them on start;
   restart `comfyui` (it needs to reach the Ubuntu/Debian package mirrors).

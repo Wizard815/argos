@@ -40,6 +40,7 @@ fi
 cur="$(git -C "$NODES/ComfyUI-3D-rocm" rev-parse HEAD)"
 if [ "$cur" != "$COMMIT_3D" ]; then
   git -C "$NODES/ComfyUI-3D-rocm" fetch -q origin
+  git -C "$NODES/ComfyUI-3D-rocm" checkout -q -- vendor/hy3dpaint/utils/attention_utils.py
   git -C "$NODES/ComfyUI-3D-rocm" checkout -q "$COMMIT_3D"
   rm -f "$VENV/.argos-3d-reqs"
 fi
@@ -48,6 +49,42 @@ if [ "$(cat "$VENV/.argos-3d-reqs" 2>/dev/null)" != "$COMMIT_3D" ]; then
   pip install -q -r "$NODES/ComfyUI-3D-rocm/requirements.txt"
   echo "$COMMIT_3D" > "$VENV/.argos-3d-reqs"
 fi
+
+# Hunyuan3D paint's multiview attention builds one query x key table (33.75 GiB
+# at 6 views), more than an MI50 holds, because gfx906 PyTorch has no
+# memory-efficient attention. Splitting the queries gives the same result a few
+# rows at a time (softmax is per query row). Applied to the node's own helper;
+# ARGOS_SDPA_CHUNK sets the rows per piece.
+ATTN="$NODES/ComfyUI-3D-rocm/vendor/hy3dpaint/utils/attention_utils.py"
+python3 - "$ATTN" <<'PY' || echo "argos-setup: could not patch 3D painting attention; painting may run out of VRAM"
+import sys
+
+path = sys.argv[1]
+src = open(path).read()
+if "_argos_chunked_sdpa" not in src:
+    call = "F.scaled_dot_product_attention(query, key,"
+    if call not in src:
+        sys.exit("attention_utils.py has changed: no call to patch")
+    src = src.replace(call, "_argos_chunked_sdpa(query, key,")
+    src += """
+
+def _argos_chunked_sdpa(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, **kwargs):
+    import os
+
+    import torch
+
+    rows = int(os.environ.get("ARGOS_SDPA_CHUNK", "1024"))
+    if attn_mask is not None or is_causal or rows <= 0 or q.shape[-2] <= rows:
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=dropout_p,
+                                              is_causal=is_causal, **kwargs)
+    return torch.cat(
+        [F.scaled_dot_product_attention(part, k, v, dropout_p=dropout_p, **kwargs) for part in q.split(rows, dim=-2)],
+        dim=-2,
+    )
+"""
+    open(path, "w").write(src)
+    print("argos-setup: 3D painting attention now runs in chunks")
+PY
 
 fetch() { # url dest
   if ! [ -s "$2" ]; then
