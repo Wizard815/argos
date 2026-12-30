@@ -36,7 +36,7 @@ function ovStats(d) {
   const lh = d.last_hour;
   return h("div", { class: "stats ov-stats", role: "status", "aria-live": "polite" },
     h("button", { type: "button", class: `stat ov-btn ${on ? "ov-ok" : "ov-bad"}`, "aria-pressed": on ? "true" : "false",
-      title: on ? "Model requests are answered. Click to switch serving off (you'll be asked first)." : "Every model request is refused. Click to switch serving back on.",
+      title: on ? "Model requests are answered. Click to switch serving off (you'll be asked first)." : "No model request reaches a model. Click to switch serving back on.",
       onclick: () => Promise.resolve(setServing(!on)).finally(loadOverview) },
       h("div", { class: "k" }, "Serving"), h("div", { class: "v" }, on ? "On" : "Off", h("small", {}, on ? "click: off" : "click: on"))),
     ovStat("Engine", e.connected ? "Up" : "Down", e.connected ? (e.pool ? "pool" : "router") : "", e.connected ? "ok" : "bad",

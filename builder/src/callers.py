@@ -1,8 +1,9 @@
 """Who calls Argos for models, and the switches that stop them (sidebar switch, Callers page).
 
-- **Serving switch**: off, every model request on Argos's port gets a clear refusal (503, ``argos_paused``) instead
-  of an answer. Loaded models stay loaded, so turning it back on answers at once. The page, its API and the GPU
-  nodes' heartbeats keep working: only model requests are refused.
+- **Serving switch**: off, no model request on Argos's port reaches a model. It is either turned away with a clear
+  refusal (503, ``argos_paused``) or, in ``hold`` mode, kept waiting until the switch is back on and then answered
+  (engine_proxy.py). Loaded models stay loaded, so turning it back on answers at once. The page, its API and the GPU
+  nodes' heartbeats keep working: only model requests are stopped.
 - **Endpoints**: groups of model paths (chat, embeddings, audio, ...) can be switched off one by one (503,
   ``endpoint_off``).
 - **Machines**: a caller's address can be blocked (403, ``caller_blocked``) and given a name.
@@ -22,7 +23,10 @@ import threading
 import time
 from typing import Any, Optional
 
-SERVING_KEY = "_serving"  # {"on": bool, "since": ts, "note": str}
+SERVING_KEY = "_serving"  # {"on": bool, "since": ts, "note": str, "mode": str, "hold_minutes": int}
+MODES = ("refuse", "hold")  # what a model request gets while serving is off
+HOLD_MINUTES = 30  # the longest a held request waits, unless set otherwise
+MAX_HOLD_MINUTES = 720
 ENDPOINTS_KEY = "_endpoints_off"  # [group id, ...]
 BLOCKED_KEY = "_callers_blocked"  # [address, ...]
 NAMES_KEY = "_caller_names"  # {address: name}
@@ -76,14 +80,34 @@ def _settings(store) -> dict:
 
 
 def serving(store, settings: Optional[dict] = None) -> dict:
-    """{"on": bool, "since": ts, "note": str}: on unless switched off."""
+    """{"on", "since", "note", "mode", "hold_minutes", "mode_set"}: on unless switched off. ``mode`` is what
+    requests get while off; ``mode_set`` says whether anyone has picked one."""
     v = (settings if settings is not None else _settings(store)).get(SERVING_KEY)
     v = v if isinstance(v, dict) else {}
-    return {"on": v.get("on") is not False, "since": float(v.get("since") or 0), "note": str(v.get("note") or "")}
+    mode = v.get("mode")
+    return {"on": v.get("on") is not False, "since": float(v.get("since") or 0), "note": str(v.get("note") or ""),
+            "mode": mode if mode in MODES else "refuse", "mode_set": mode in MODES,
+            "hold_minutes": int(v.get("hold_minutes") or HOLD_MINUTES)}
 
 
-def set_serving(store, on: bool, note: str = "") -> dict:
-    store.set_setting(SERVING_KEY, {"on": bool(on), "since": time.time(), "note": str(note or "")[:200]})
+def set_serving(store, on: bool, note: str = "", mode: Optional[str] = None, hold_minutes: Any = None) -> dict:
+    """Flip the switch. ``mode`` and ``hold_minutes`` left out keep what was picked before."""
+    old = serving(store)
+    if mode is None:
+        mode = old["mode"] if old["mode_set"] else None
+    elif mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    if hold_minutes is None:
+        hold_minutes = old["hold_minutes"]
+    else:
+        try:
+            hold_minutes = int(hold_minutes)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("hold_minutes must be a whole number") from None
+        if not 1 <= hold_minutes <= MAX_HOLD_MINUTES:
+            raise ValueError(f"hold_minutes must be 1 to {MAX_HOLD_MINUTES}")
+    store.set_setting(SERVING_KEY, {"on": bool(on), "since": time.time(), "note": str(note or "")[:200],
+                                    "mode": mode, "hold_minutes": hold_minutes})
     return serving(store)
 
 
@@ -148,10 +172,6 @@ def set_name(store, addr: str, name: str) -> dict[str, str]:
 def refusal(store, path: str, addr: str) -> Optional[tuple[int, str, str]]:
     """(status, code, message) when this model request must be refused, else None."""
     s = _settings(store)
-    if not serving(store, s)["on"]:
-        return (503, "argos_paused",
-                "Argos is not serving models right now: model serving is switched off in Argos (the switch in its "
-                "sidebar). Nothing was sent to a model. Try again once it is switched back on.")
     gid = endpoint_of(path)
     if gid and gid in endpoints_off(store, s):
         label = next(e[1] for e in ENDPOINTS if e[0] == gid)
@@ -160,6 +180,11 @@ def refusal(store, path: str, addr: str) -> Optional[tuple[int, str, str]]:
     if addr and addr in blocked(store, s):
         return (403, "caller_blocked",
                 f"this machine ({addr}) is blocked from Argos's models (Callers -> Machines). Ask the owner to unblock it.")
+    # last: a blocked machine or a switched-off endpoint is turned away at once, never held
+    if not serving(store, s)["on"]:
+        return (503, "argos_paused",
+                "Argos is not serving models right now: model serving is switched off in Argos (the switch in its "
+                "sidebar). Nothing was sent to a model. Try again once it is switched back on.")
     return None
 
 
