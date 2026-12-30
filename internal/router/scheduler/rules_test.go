@@ -104,3 +104,28 @@ func TestFIFO_OnlySoManyRequestsWaitForARule(t *testing.T) {
 	s.OnRequest(keepReq("dm", "cap-dm"))
 	assert.Equal(t, 1, eff.served("dm"), "the kept model still answers")
 }
+
+type givingUp struct{ *keepPlanner }
+
+func (givingUp) GiveUp() time.Duration { return time.Minute }
+
+func TestFIFO_AutoHoldTurnsAwayALongWait(t *testing.T) {
+	k := &keepPlanner{inUse: true}
+	eff := newFakeEffects()
+	eff.states["dm"] = process.StateReady
+	eff.states["helper"] = process.StateStopped
+	k.evict = map[string][]string{"helper": {"dm"}}
+	s := newFIFO(givingUp{k}, eff)
+
+	fresh := keepReq("helper", "give-1")
+	fresh.Arrived = time.Now()
+	s.OnRequest(fresh)
+	s.OnRequest(keepReq("helper", "give-2")) // has waited an hour
+	s.OnTick()
+	if assert.Len(t, eff.grants, 1) {
+		var busy swaputil.ConcurrencyLimitError
+		assert.ErrorAs(t, eff.grants[0].err, &busy)
+		assert.Contains(t, busy.Message, "busy, try later")
+	}
+	assert.Empty(t, eff.starts)
+}

@@ -54,6 +54,14 @@ DEFAULT_PLAN: dict[str, Any] = {
     # from / to: the only hours those requests may load a model (low_priority_only: just the low priority ones)
     "rules": [],
     "timezone": "",          # IANA name the rules' hours are in; blank = the engine's clock
+    # auto mode: a model with auto_hot_requests requests in the last auto_hot_minutes is held on its GPUs (others
+    # use another card, else wait, and are turned away after auto_give_up_s); a quiet one is unloaded, its chats
+    # saved, when another request wants its room and it has been idle auto_idle_s (or twice its load time)
+    "auto_hold": False,
+    "auto_hot_requests": 5,
+    "auto_hot_minutes": 10,
+    "auto_idle_s": 60,
+    "auto_give_up_s": 300,
     # model ids where a long new prompt waits while another chat on the model is answering, so the answer keeps
     # its speed; prompts under answer_first_min_tokens go straight in, and none waits past answer_first_max_wait_s
     # model ids that get one request at a time: the rest wait in Argos, in order (each runs at its own full speed)
@@ -238,7 +246,8 @@ def clean_plan(values: dict) -> dict:
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
+        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back",
+                   "auto_hold"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -254,6 +263,12 @@ def clean_plan(values: dict) -> dict:
                 raise PlanError("buffer_percent must be at most 100 (%)")
         elif key in ("protect_seconds", "protect_wait_s", "max_wait_s"):
             out[key] = int(_num(v, key))
+        elif key in ("auto_hot_requests", "auto_hot_minutes"):
+            out[key] = int(_num(v, key, 1))
+        elif key in ("auto_idle_s", "auto_give_up_s"):
+            out[key] = int(_num(v, key))
+            if key == "auto_give_up_s" and out[key] > 540:
+                raise PlanError("auto_give_up_s must be at most 540: Argos's port gives up on any request after 600")
         elif key == "placement":
             if v not in ("auto", "off"):
                 raise PlanError("placement must be auto or off")
@@ -485,6 +500,11 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
     pool["protectWaitSeconds"] = int(plan.get("protect_wait_s", 15))
     pool["maxWaitSeconds"] = int(plan.get("max_wait_s", 60))
     pool["placement"] = plan["placement"]
+    if plan.get("auto_hold"):
+        pool["autoHold"] = {"enabled": True, "hotRequests": int(plan.get("auto_hot_requests") or 5),
+                            "hotMinutes": int(plan.get("auto_hot_minutes") or 10),
+                            "idleSeconds": int(plan.get("auto_idle_s", 60)),
+                            "giveUpSeconds": int(plan.get("auto_give_up_s", 300))}
     persistent = [m for m in plan["persistent"] if keep(m)]
     if persistent:
         pool["persistent"] = persistent

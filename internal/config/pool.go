@@ -116,6 +116,9 @@ func validatePool(config *Config) error {
 	}
 	pool.CPUFallback = cpu
 
+	if a := &pool.AutoHold; a.HotRequests < 0 || a.HotMinutes < 0 || (a.IdleSeconds != nil && *a.IdleSeconds < 0) || (a.GiveUpSeconds != nil && *a.GiveUpSeconds < 0) {
+		return fmt.Errorf("routing.router.settings.pool.autoHold: hotRequests, hotMinutes, idleSeconds and giveUpSeconds must be >= 0")
+	}
 	for i := range pool.Rules {
 		r := &pool.Rules[i]
 		where := fmt.Sprintf("routing.router.settings.pool.rules[%d]", i)

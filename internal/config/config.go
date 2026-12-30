@@ -429,6 +429,9 @@ type PoolConfig struct {
 	// Rules are scheduling rules for chosen models and apps (ScheduleRule).
 	Rules []ScheduleRule `yaml:"rules"`
 
+	// AutoHold lets the pool decide by itself whether to hold a model.
+	AutoHold AutoHoldConfig `yaml:"autoHold"`
+
 	// Timezone is the IANA name the rules' hours are in, such as
 	// America/Detroit. Empty is Argos's own clock, which is UTC in most
 	// containers.
@@ -445,6 +448,29 @@ type PoolConfig struct {
 	// runs on the first machine in its list where it fits, never split
 	// across machines. Default: every model on this machine only.
 	Nodes PoolNodesConfig `yaml:"nodes"`
+}
+
+// AutoHoldConfig is auto mode. A model that is in heavy use (HotRequests
+// requests in the last HotMinutes) is held on its GPUs: other work uses
+// another GPU with room, else waits, and is turned away after GiveUpSeconds.
+// A quiet model is unloaded when another request needs its room, after it has
+// been idle IdleSeconds or twice its load time (the longer, at most 5
+// minutes), and its chats are saved first when it has --slot-save-path.
+type AutoHoldConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// HotRequests in HotMinutes make a model busy. Low priority requests do
+	// not count. Defaults 5 and 10.
+	HotRequests int `yaml:"hotRequests"`
+	HotMinutes  int `yaml:"hotMinutes"`
+
+	// IdleSeconds is the shortest a quiet model stays loaded after its last
+	// request while another request wants its room. Default 60.
+	IdleSeconds *int `yaml:"idleSeconds"`
+
+	// GiveUpSeconds is how long a request waits for a held model before it is
+	// answered 429. Default 300; 0 waits without limit.
+	GiveUpSeconds *int `yaml:"giveUpSeconds"`
 }
 
 // ScheduleRule says how the pool treats some requests. A request matches when

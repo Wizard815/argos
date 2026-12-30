@@ -141,6 +141,12 @@ type Keeper interface {
 	KeptFrom(target, client string, evict []string) []string
 }
 
+// GiveUpLimit is a planner that turns a request away once it has waited this
+// long for a kept or busy model, or a rule's hours; 0 = never.
+type GiveUpLimit interface {
+	GiveUp() time.Duration
+}
+
 // HoursGate is what a planner reports when a request may not load its model at
 // this hour.
 type HoursGate interface {
@@ -150,7 +156,7 @@ type HoursGate interface {
 // ClientObserver is a planner that wants to know which app each served request
 // came from, beside UsageObserver.
 type ClientObserver interface {
-	OnClientStart(model, client string)
+	OnClientStart(model, client string, low bool) // low: a low priority request
 	OnClientDone(model, client string)
 }
 

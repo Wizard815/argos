@@ -8921,6 +8921,8 @@ function syncPlanForm() {
     dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60,
     hold_back: p.hold_back !== false, hold_back_temp_c: p.hold_back_temp_c ?? 80, hold_back_cpu_percent: p.hold_back_cpu_percent ?? 90,
     hold_back_ram_percent: p.hold_back_ram_percent ?? 92,
+    auto_hold: !!p.auto_hold, auto_hot_requests: p.auto_hot_requests ?? 5, auto_hot_minutes: p.auto_hot_minutes ?? 10,
+    auto_idle_s: p.auto_idle_s ?? 60, auto_give_up_s: p.auto_give_up_s ?? 300,
     timezone: p.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "" };
   SC.rules = (p.rules || []).map((r) => ({ ...r, models: [...r.models], apps: r.apps.join(", ") }));
   SC.sizes = { ...p.sizes };
@@ -9488,6 +9490,15 @@ function renderPlan() {
     more(toggle("protect_waits", "A request for another model waits instead of unloading a model used a moment ago",
       "Off: a just-used model is only the last one unloaded, and goes as soon as it is idle", true)));
 
+  // 4a. auto mode
+  const auto = section("Auto hold", "Argos decides by itself from how much each model is used. A busy model stays on its GPU: other work uses another GPU with room, or waits, and is told to try later if it waits too long. A quiet model is unloaded when something else needs the room, and its chats are saved first (needs --slot-save-path). Go next on Live overrides it.",
+    toggle("auto_hold", "Hold busy models, swap out quiet ones", "", true),
+    P.auto_hold ? h("div", { class: "fields" },
+      field("Busy from", "auto_hot_requests", "requests", "low priority ones do not count", { step: "1", min: "1" }),
+      field("…within", "auto_hot_minutes", "min", "", { step: "1", min: "1" }),
+      field("A quiet model stays at least", "auto_idle_s", "s", "after its last request, or twice its load time (up to 5 min); replaces the wait above", { step: "15", min: "0" }),
+      field("Turn a waiting request away after", "auto_give_up_s", "s", "it gets a 429; 0 = no limit, at most 540", { step: "30", min: "0", max: "540" })) : null);
+
   // 4b. schedule rules
   const bind = (rule, key, attrs) => {
     const check = attrs.type === "checkbox";
@@ -9588,7 +9599,7 @@ function renderPlan() {
   bindLiveContextMenu(el);
   fill(el,
     h("div", { class: "plan-bar" }, h("h2", { style: "margin:0" }, "Plan"), h("span", { class: "muted" }, "how models share your GPUs"), h("span", { class: "spacer" }), headBox),
-    off, pick, room, heat, keep, rulesCard, share, sizes,
+    off, pick, room, heat, keep, auto, rulesCard, share, sizes,
     h("details", { class: "card" }, h("summary", { class: "strong" }, "Advanced: the engine's settings file"),
       P.enabled ? toggle("enabled", "Use the pool router (off: the engine keeps its own router)") : null,
       h("div", { class: "row", style: "margin:8px 0" }, h("span", { class: "hint", style: "flex:1;margin:0" }, D.known_from

@@ -193,7 +193,7 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 	if why := s.waitReason(req, state, evict); why != "" {
 		if s.ruleHold(req, state, evict) != "" && s.ruleWaits() >= maxRuleWaits {
 			s.grantError(req, swaputil.ConcurrencyLimitError{RetryAfter: 60, Message: fmt.Sprintf(
-				"%d requests are already waiting for a schedule rule, the most Argos holds. This one %s. Try again later.", maxRuleWaits, why)})
+				"%d requests are already waiting for a busy model or a schedule rule, the most Argos holds. This one %s. Try again later.", maxRuleWaits, why)})
 			return
 		}
 		s.logger.Debugf("%s: queuing request for model %s (%s)", s.name, req.Model, why)
@@ -461,7 +461,7 @@ func (s *FIFO) grantHandler(req HandlerReq, modelID string) {
 			s.usage.OnServeStart(modelID)
 		}
 		if o, ok := s.planner.(ClientObserver); ok {
-			o.OnClientStart(modelID, req.Client)
+			o.OnClientStart(modelID, req.Client, Marks.Low(RequestID(req.Ctx)))
 		}
 	} else {
 		s.release(modelID)
@@ -668,6 +668,11 @@ func (s *FIFO) drainQueue() {
 			continue
 		}
 		if why := s.waitReason(req, state, evict); why != "" {
+			if s.tooLong(req) && s.ruleHold(req, state, evict) != "" {
+				s.grantError(req, swaputil.ConcurrencyLimitError{RetryAfter: 60, Message: fmt.Sprintf(
+					"busy, try later: this request waited %.0f s and %s", time.Since(req.Arrived).Seconds(), why)})
+				continue
+			}
 			Marks.say(RequestID(req.Ctx), why)
 			remaining = append(remaining, req)
 			continue
@@ -714,6 +719,16 @@ func (s *FIFO) waitReason(req HandlerReq, state process.ProcessState, evict []st
 	return ""
 }
 
+// tooLong: req has waited as long as the planner lets a request wait.
+func (s *FIFO) tooLong(req HandlerReq) bool {
+	g, ok := s.planner.(GiveUpLimit)
+	if !ok {
+		return false
+	}
+	limit := g.GiveUp()
+	return limit > 0 && !req.Arrived.IsZero() && time.Since(req.Arrived) >= limit
+}
+
 // ruleHold says which schedule rule makes req wait, or "": outside its hours,
 // or it would unload a model a rule keeps. Go next passes both.
 func (s *FIFO) ruleHold(req HandlerReq, state process.ProcessState, evict []string) string {
@@ -731,7 +746,7 @@ func (s *FIFO) ruleHold(req HandlerReq, state process.ProcessState, evict []stri
 	}
 	if k, ok := s.planner.(Keeper); ok {
 		if kept := k.KeptFrom(req.Model, req.Client, evict); len(kept) > 0 {
-			return fmt.Sprintf("waits for %s: a schedule rule keeps it on its GPU until it falls idle (Go next unloads it now)", strings.Join(kept, ", "))
+			return fmt.Sprintf("waits for %s: it is busy or a schedule rule keeps it on its GPU (Go next unloads it now)", strings.Join(kept, ", "))
 		}
 	}
 	return ""

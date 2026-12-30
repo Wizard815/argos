@@ -213,6 +213,8 @@ type poolSwapper struct {
 	holdBack                   bool
 	holdTemp, holdCPU, holdRAM float64
 
+	auto autoHold // auto mode (autohold.go)
+
 	// schedule rules (rules.go)
 	rules    []config.ScheduleRule
 	timezone string
@@ -333,6 +335,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		p.persistent[id] = true
 	}
 	p.initRules(pc)
+	p.initAutoHold(conf, pc.AutoHold)
 	for _, id := range pc.CPUFallback {
 		p.cpuFallback[id] = true
 	}
@@ -1306,7 +1309,7 @@ func (p *poolSwapper) OnServeStart(id string) {
 func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if !p.protectWaits || p.protect <= 0 {
+	if !p.auto.on && (!p.protectWaits || p.protect <= 0) {
 		return false, 0
 	}
 	t, ok := p.lastUsed[id]
@@ -1317,6 +1320,9 @@ func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 	if p.protectWait > 0 && p.protectWait < window {
 		window = p.protectWait
 	}
+	if p.auto.on {
+		window = p.quiet(id)
+	}
 	left := window - p.now().Sub(t)
 	if left <= 0 {
 		return false, 0
@@ -1326,7 +1332,19 @@ func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 
 // MaxWait implements scheduler.WaitLimit: a request that has waited this long
 // is no longer held by StaysLoaded.
-func (p *poolSwapper) MaxWait() time.Duration { return p.maxWait }
+func (p *poolSwapper) MaxWait() time.Duration {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	limit := p.maxWait
+	if p.auto.on && limit > 0 {
+		// never shorter than a quiet model's own idle time, or it would be cut off
+		limit = max(limit, p.auto.idle)
+		for id := range p.loadTime {
+			limit = max(limit, p.quiet(id))
+		}
+	}
+	return limit
+}
 
 // OnServeDone implements scheduler.UsageObserver.
 func (p *poolSwapper) OnServeDone(id string) {

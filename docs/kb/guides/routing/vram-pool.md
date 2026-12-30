@@ -524,6 +524,25 @@ messages, so it is not held. What goes wrong:
 - **A model unloads after a few minutes:** that is its `ttl`, not the pool.
   See `guides/model-runtime/ttl-and-unloading`.
 
+## Auto hold
+
+`pool.autoHold.enabled: true` (Schedule -> Plan -> **Auto hold**, off by
+default) lets the pool decide from use.
+
+- **Busy:** `hotRequests` (5) requests in the last `hotMinutes` (10). Low
+  priority requests do not count. A busy model is treated like one a rule
+  keeps: other work loads on another GPU with room, else waits.
+- **Quiet:** unloaded when another request needs its room, once it was idle
+  `idleSeconds` (60) or twice its measured load time, whichever is longer (at
+  most 5 minutes). Its chats are saved first when it has `--slot-save-path`.
+  This replaces `protectWaitSeconds`.
+- **Turned away:** a request that has waited `giveUpSeconds` (300) for a busy
+  or kept model, or for a rule's hours, gets a 429 `busy, try later`. Go next
+  and low priority holds are not affected.
+
+A model that is called every couple of minutes stays busy for as long as that
+goes on, so other work for its GPU is turned away until it stops.
+
 ## Schedule rules
 
 A rule picks requests and says how they are scheduled. It matches a request

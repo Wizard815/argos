@@ -1026,6 +1026,32 @@
                                                 }
                                             }
                                         },
+                                        "autoHold": {
+                                            "type": "object",
+                                            "description": "Auto mode: busy models are held on their GPUs, quiet ones are saved and swapped out.",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "enabled": {
+                                                    "type": "boolean"
+                                                },
+                                                "hotRequests": {
+                                                    "type": "integer",
+                                                    "minimum": 0
+                                                },
+                                                "hotMinutes": {
+                                                    "type": "integer",
+                                                    "minimum": 0
+                                                },
+                                                "idleSeconds": {
+                                                    "type": "integer",
+                                                    "minimum": 0
+                                                },
+                                                "giveUpSeconds": {
+                                                    "type": "integer",
+                                                    "minimum": 0
+                                                }
+                                            }
+                                        },
                                         "rules": {
                                             "type": "array",
                                             "description": "Scheduling rules. A rule matches a request when its model is in models and its app is in apps; an empty list matches any.",

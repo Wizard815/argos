@@ -414,3 +414,13 @@ def test_no_rules_writes_nothing():
 def test_bad_rules_are_refused(bad):
     with pytest.raises(PlanError):
         clean_plan(bad)
+
+
+def test_auto_hold_is_off_unless_switched_on():
+    assert "autoHold" not in render_fragment(plan(enabled=True), {})[0]
+    got = clean_plan({"auto_hold": True, "auto_hot_requests": 3, "auto_idle_s": 0})
+    text, _ = render_fragment({**DEFAULT_PLAN, **got, "enabled": True}, {})
+    assert yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]["autoHold"] == {
+        "enabled": True, "hotRequests": 3, "hotMinutes": 10, "idleSeconds": 0, "giveUpSeconds": 300}
+    with pytest.raises(PlanError):
+        clean_plan({"auto_give_up_s": 900})

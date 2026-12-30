@@ -87,9 +87,12 @@ func (p *poolSwapper) matched(model, client string) (keep time.Duration, save bo
 }
 
 // use records a matching request starting (delta 1) or finishing (-1).
-func (p *poolSwapper) use(model, client string, delta int) {
+func (p *poolSwapper) use(model, client string, delta int, count bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.auto.on && count {
+		p.countHit(model)
+	}
 	keep, save := p.matched(model, client)
 	if keep == 0 && !save {
 		return
@@ -108,11 +111,15 @@ func (p *poolSwapper) use(model, client string, delta int) {
 }
 
 // OnClientStart and OnClientDone implement scheduler.ClientObserver.
-func (p *poolSwapper) OnClientStart(model, client string) { p.use(model, client, 1) }
-func (p *poolSwapper) OnClientDone(model, client string)  { p.use(model, client, -1) }
+func (p *poolSwapper) OnClientStart(model, client string, low bool) { p.use(model, client, 1, !low) }
+func (p *poolSwapper) OnClientDone(model, client string)            { p.use(model, client, -1, false) }
 
-// inUse reports whether a rule keeps model now. Called with p.mu held.
+// inUse reports whether a rule keeps model now, or auto mode holds it as busy.
+// Called with p.mu held.
 func (p *poolSwapper) inUse(model string) bool {
+	if p.hot(model) {
+		return true
+	}
 	u, ok := p.uses[model]
 	return ok && u.keep > 0 && (u.busy > 0 || p.now().Before(u.until))
 }
@@ -121,7 +128,7 @@ func (p *poolSwapper) inUse(model string) bool {
 func (p *poolSwapper) savesOnSwap(model string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.uses[model].save
+	return p.uses[model].save || p.auto.canSave[model]
 }
 
 // KeptFrom implements scheduler.Keeper: the models in evict that a request for

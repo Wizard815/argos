@@ -20,7 +20,7 @@ func rulePool(sizes map[string]float64, rules ...config.ScheduleRule) (*poolSwap
 func TestPool_RuleKeepsAModel(t *testing.T) {
 	p, now := rulePool(map[string]float64{"big": 30, "old": 8, "helper": 20},
 		config.ScheduleRule{Models: []string{"big"}, KeepMinutes: 30})
-	p.OnClientStart("big", "ip:1")
+	p.OnClientStart("big", "ip:1", false)
 	p.OnClientDone("big", "ip:1")
 	*now = now.Add(20 * time.Minute)
 	p.lastUsed["old"] = *now // used more recently than big, still goes first
@@ -36,7 +36,7 @@ func TestPool_RuleKeepsAModel(t *testing.T) {
 	*now = now.Add(11 * time.Minute)
 	assert.Empty(t, p.KeptFrom("helper", "ip:2", []string{"big"}))
 
-	p.OnClientStart("big", "ip:1")
+	p.OnClientStart("big", "ip:1", false)
 	*now = now.Add(2 * time.Hour)
 	assert.Equal(t, []string{"big"}, p.KeptFrom("helper", "ip:2", []string{"big"}), "a long answer is in use")
 }
@@ -44,11 +44,11 @@ func TestPool_RuleKeepsAModel(t *testing.T) {
 func TestPool_RuleByApp(t *testing.T) {
 	p, _ := rulePool(map[string]float64{"a": 30, "b": 30},
 		config.ScheduleRule{Apps: []string{"Studio"}, KeepMinutes: 10, SaveContext: true})
-	p.OnClientStart("a", "key:other")
+	p.OnClientStart("a", "key:other", false)
 	p.OnClientDone("a", "key:other")
 	assert.Empty(t, p.KeptFrom("b", "key:other", []string{"a"}), "no matching app used it")
 
-	p.OnClientStart("a", "ip:1|studio")
+	p.OnClientStart("a", "ip:1|studio", false)
 	p.OnClientDone("a", "ip:1|studio")
 	assert.Equal(t, []string{"a"}, p.KeptFrom("b", "key:other", []string{"a"}))
 	assert.Empty(t, p.KeptFrom("b", "key:studio", []string{"a"}), "the app's own requests are not held")
@@ -58,7 +58,7 @@ func TestPool_RuleByApp(t *testing.T) {
 func TestPool_RuleUseSurvivesAReload(t *testing.T) {
 	rule := config.ScheduleRule{Models: []string{"a"}, KeepMinutes: 30}
 	p, now := rulePool(map[string]float64{"a": 30}, rule)
-	p.OnClientStart("a", "")
+	p.OnClientStart("a", "", false)
 	p.OnClientDone("a", "")
 
 	next, nextNow := newTestPool(40, map[string]float64{"a": 30})
@@ -89,7 +89,7 @@ func TestPool_RuleHours(t *testing.T) {
 func TestPool_AReloadDropsWhatNoRuleAsksFor(t *testing.T) {
 	p, now := rulePool(map[string]float64{"reload": 30},
 		config.ScheduleRule{Models: []string{"reload"}, KeepMinutes: 30, SaveContext: true})
-	p.OnClientStart("reload", "")
+	p.OnClientStart("reload", "", false)
 	p.OnClientDone("reload", "")
 
 	shorter, at := newTestPool(40, map[string]float64{"reload": 30})
