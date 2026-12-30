@@ -51,8 +51,26 @@ func (p *poolSwapper) initRules(pc config.PoolConfig) {
 	ruleUses.Lock()
 	defer ruleUses.Unlock()
 	for id, u := range ruleUses.m {
+		// only what a rule still asks for: a rule that was removed or changed
+		// must not keep a model or save its chats until Argos restarts
+		var keep time.Duration
+		save := false
+		for _, r := range p.rules {
+			if len(r.Models) == 0 || slices.Contains(r.Models, id) {
+				keep = max(keep, time.Duration(r.KeepMinutes)*time.Minute)
+				save = save || r.SaveContext
+			}
+		}
 		u.busy = 0
+		u.save = u.save && save
+		if u.keep > keep {
+			if !u.until.IsZero() {
+				u.until = u.until.Add(keep - u.keep)
+			}
+			u.keep = keep
+		}
 		p.uses[id] = u
+		ruleUses.m[id] = u
 	}
 }
 

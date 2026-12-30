@@ -85,3 +85,23 @@ func TestPool_RuleHours(t *testing.T) {
 	p.timezone = "America/Detroit" // 23:30 UTC is 18:30 there
 	assert.NotEmpty(t, p.HoursHold("trainer", "", false))
 }
+
+func TestPool_AReloadDropsWhatNoRuleAsksFor(t *testing.T) {
+	p, now := rulePool(map[string]float64{"reload": 30},
+		config.ScheduleRule{Models: []string{"reload"}, KeepMinutes: 30, SaveContext: true})
+	p.OnClientStart("reload", "")
+	p.OnClientDone("reload", "")
+
+	shorter, at := newTestPool(40, map[string]float64{"reload": 30})
+	shorter.initRules(config.PoolConfig{Rules: []config.ScheduleRule{{Models: []string{"reload"}, KeepMinutes: 5}}})
+	*at = now.Add(time.Minute)
+	assert.NotEmpty(t, shorter.KeptFrom("x", "", []string{"reload"}))
+	assert.False(t, shorter.savesOnSwap("reload"), "saving chats was unticked")
+	*at = now.Add(6 * time.Minute)
+	assert.Empty(t, shorter.KeptFrom("x", "", []string{"reload"}), "the shorter time holds")
+
+	gone, at2 := newTestPool(40, map[string]float64{"reload": 30})
+	gone.initRules(config.PoolConfig{Rules: []config.ScheduleRule{{Models: []string{"other"}, KeepMinutes: 30}}})
+	*at2 = *now
+	assert.Empty(t, gone.KeptFrom("x", "", []string{"reload"}), "its rule was removed")
+}

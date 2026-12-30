@@ -576,4 +576,10 @@ model waits until `from`. A model already loaded answers at any hour. With
 The client may give up long before then and has to retry. Without `timezone`
 the hours are in Argos's clock, which is UTC in most containers.
 
+**What waiting costs.** A waiting request keeps a web server thread busy, so at
+most 8 requests wait for a rule at once. More get a 429 that says why. Through
+Argos's port a request also gets a 503 (`wait_timeout`) after 10 minutes without
+an answer. So a job held for night hours has to be retried: Argos does not keep
+it until the hours open.
+
 The Schedule page's Plan tab edits these under **Schedule rules**.

@@ -2,10 +2,12 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/swaputil"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -82,4 +84,23 @@ func TestFIFO_HoursHoldWaitsEvenWithRoom(t *testing.T) {
 	k.hours = ""
 	s.OnTick()
 	assert.Len(t, eff.starts, 1)
+}
+
+func TestFIFO_OnlySoManyRequestsWaitForARule(t *testing.T) {
+	k := &keepPlanner{inUse: true}
+	s, eff := keepFIFO(k)
+	for i := range maxRuleWaits {
+		s.OnRequest(keepReq("helper", fmt.Sprintf("cap-%d", i)))
+	}
+	assert.Empty(t, eff.grants)
+
+	s.OnRequest(keepReq("helper", "cap-over"))
+	if assert.Len(t, eff.grants, 1) {
+		var full swaputil.ConcurrencyLimitError
+		assert.ErrorAs(t, eff.grants[0].err, &full)
+		assert.Contains(t, full.Message, "schedule rule")
+	}
+
+	s.OnRequest(keepReq("dm", "cap-dm"))
+	assert.Equal(t, 1, eff.served("dm"), "the kept model still answers")
 }

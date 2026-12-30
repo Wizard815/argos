@@ -697,6 +697,12 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
                     except ClientGone:
                         return _json("the app hung up before the answer started", 499)
                     except socket.timeout:
+                        if not (rule and rule.get("wait_s")):  # the connection's own limit, 10 minutes
+                            if not can_fb:
+                                return _api_error("no answer in 10 minutes: the request was still waiting for its model "
+                                                  "(Schedule -> Live says why). Try again later.", 503, "wait_timeout")
+                            why_fb = "no answer in 10 minutes"
+                            break
                         why_fb = f"no answer in {rule['wait_s']:g}s"
                         break
                     except OSError as exc:
