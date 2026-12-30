@@ -181,8 +181,8 @@ func setSlotCacheLog(log *logmon.Monitor) {
 	slotCache.Unlock()
 }
 
-// saveForSwap saves the chats of a model kept in use before it is unloaded for
-// another one; restoreSlots loads them back and removes the files. Errors are
+// saveForSwap saves the chats of a model a schedule rule names before it is
+// unloaded for another one; restoreSlots loads them back and removes the files. Errors are
 // logged, never fatal: the swap goes ahead without the cache.
 func saveForSwap(model, proxy, cmd string) {
 	slotCache.Lock()
@@ -192,7 +192,7 @@ func saveForSwap(model, proxy, cmd string) {
 		return
 	}
 	if !savesSlots(cmd) {
-		log.Warnf("slot cache: %s: keepInUse.saveContext needs --slot-save-path in its command, so its chats are not saved", model)
+		log.Warnf("slot cache: %s: a schedule rule saves its chats, but that needs --slot-save-path in its command, so its chats are not saved", model)
 		return
 	}
 	slots, err := listSlots(proxy)

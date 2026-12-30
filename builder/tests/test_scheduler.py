@@ -361,7 +361,7 @@ def test_estimate_buffer_comes_from_the_plan(tmp_path):
     assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 3.0
     plans.update({"buffer_gib": 0.5, "buffer_percent": 5})
     assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 1.5
-    with pytest.raises(PlanError):
+    with pytest.raises(scheduler.PlanError):
         plans.update({"buffer_percent": 150})
     plans.update({"buffer_gib": 1, "buffer_percent": 10})
 
@@ -388,24 +388,29 @@ def test_reserve_is_off_unless_turned_on():
     assert on.budget == 60 and [c for _, c in on.cards] == [30, 30]
 
 
-def test_keep_in_use_and_night_only_reach_the_engine():
-    got = clean_plan({"keep_in_use": ["dm", "gone"], "keep_in_use_idle_min": "45", "night_apps": "overseer, trainer",
-                                 "night_from": "1:00", "night_timezone": "America/Detroit"})
-    got = {**DEFAULT_PLAN, **got, "enabled": True}
-    text, skipped = render_fragment(got, known={"dm"})
+def test_schedule_rules_reach_the_engine():
+    got = clean_plan({"rules": [{"name": "long sessions", "models": ["a", "gone"], "keep_minutes": "45", "save_context": True},
+                                {"apps": "indexer, trainer", "from": "1:00", "to": "07:00", "low_priority_only": True},
+                                {"models": ["gone"], "keep_minutes": 5}],
+                      "timezone": "America/Detroit"})
+    text, skipped = render_fragment({**DEFAULT_PLAN, **got, "enabled": True}, known={"a"})
     pool = yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]
-    assert pool["keepInUse"] == {"models": ["dm"], "idleMinutes": 45, "saveContext": True}
-    assert pool["nightOnly"] == {"models": [], "apps": ["overseer", "trainer"], "from": "01:00", "to": "07:00",
-                                 "timezone": "America/Detroit"}
+    assert pool["rules"] == [
+        {"name": "long sessions", "models": ["a"], "apps": [], "keepMinutes": 45, "saveContext": True},
+        {"name": "", "models": [], "apps": ["indexer", "trainer"], "from": "01:00", "to": "07:00", "lowPriorityOnly": True},
+    ]  # a rule whose models are all gone is left out, not widened to every model
+    assert pool["timezone"] == "America/Detroit"
     assert skipped == ["gone"]
 
 
-def test_keep_in_use_and_night_only_are_left_out_until_set():
+def test_no_rules_writes_nothing():
     text, _ = render_fragment({**DEFAULT_PLAN, "enabled": True})
-    assert "keepInUse" not in text and "nightOnly" not in text
+    assert "rules" not in text and "timezone" not in text
 
 
-@pytest.mark.parametrize("bad", [{"night_from": "25:00"}, {"night_timezone": "Mars/Base"}, {"keep_in_use_idle_min": 0}])
-def test_bad_night_or_keep_settings_are_refused(bad):
+@pytest.mark.parametrize("bad", [
+    {"rules": [{"keep_minutes": 5}]}, {"rules": [{"models": ["a"]}]}, {"rules": [{"models": ["a"], "from": "23:00"}]},
+    {"rules": [{"models": ["a"], "from": "25:00", "to": "07:00"}]}, {"timezone": "Mars/Base"}])
+def test_bad_rules_are_refused(bad):
     with pytest.raises(PlanError):
         clean_plan(bad)

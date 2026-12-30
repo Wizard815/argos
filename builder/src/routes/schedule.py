@@ -611,15 +611,6 @@ def live_action(model_id, action):
                 + ("a long new prompt waits while another chat on it is answering" if on else "every request goes straight in"))
         apply_plan()
         return ok(answer_first=on)
-    if action in ("keep_in_use", "night_only"):
-        on = bool(body().get("on", True))
-        key = "keep_in_use" if action == "keep_in_use" else "night_models"
-        models = [m for m in c.plans.get()[key] if m != model_id] + ([model_id] if on else [])
-        c.plans.update({key: models})
-        what = "keep on its GPU while in use" if action == "keep_in_use" else "load only at night"
-        c.event("schedule", f"{what} {'on' if on else 'off'} for {model_id}")
-        apply_plan()
-        return ok(on=on)
     if action == "keep":
         on = bool(body().get("on", True))
         persistent = [m for m in c.plans.get()["persistent"] if m != model_id] + ([model_id] if on else [])

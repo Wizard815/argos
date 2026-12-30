@@ -50,10 +50,10 @@ type busyGPU struct {
 	waits map[string]bool
 }
 
-func (b busyGPU) WaitsForInUse(model string) bool { return b.waits[model] }
+func (b busyGPU) WouldWait(model, _ string, _ bool) bool { return b.waits[model] }
 
 func TestServer_FailoverPassesOverAKeptGPU(t *testing.T) {
 	s := &Server{local: busyGPU{waits: map[string]bool{"codebox": true}}}
-	got := s.failoverOrder(newFailoverTracker(), []string{"codebox", "p4"})
+	got := s.failoverOrder(newFailoverTracker(), []string{"codebox", "p4"}, "", false)
 	assert.Equal(t, []string{"p4", "codebox"}, got)
 }

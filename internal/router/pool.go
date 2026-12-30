@@ -59,6 +59,7 @@ func NewPool(conf config.Config, proxylog, upstreamlog *logmon.Monitor) (*Pool, 
 		processes[mid] = p
 	}
 
+	base.savesOnSwap = swapper.savesOnSwap
 	r := &Pool{baseRouter: base, swapper: swapper}
 	go base.run()
 	go r.watchOutside(base.shutdownCtx)
@@ -212,10 +213,10 @@ type poolSwapper struct {
 	holdBack                   bool
 	holdTemp, holdCPU, holdRAM float64
 
-	// keep in use and night only (keepinuse.go)
-	keep     map[string]bool
-	keepIdle time.Duration
-	night    config.NightOnlyConfig
+	// schedule rules (rules.go)
+	rules    []config.ScheduleRule
+	timezone string
+	uses     map[string]ruleUse
 
 	busy     map[string]int
 	lastUsed map[string]time.Time
@@ -331,7 +332,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 	for _, id := range pc.Persistent {
 		p.persistent[id] = true
 	}
-	p.initKeep(pc)
+	p.initRules(pc)
 	for _, id := range pc.CPUFallback {
 		p.cpuFallback[id] = true
 	}
@@ -1134,7 +1135,7 @@ func (p *poolSwapper) rank(ids []string) {
 	tier := func(id string) int {
 		switch {
 		case p.inUse(id):
-			return 3 // keep in use: only when nothing else makes room
+			return 3 // kept by a rule: only when nothing else makes room
 		case p.busy[id] > 0:
 			return 2
 		case now.Sub(p.lastUsed[id]) < p.protect:
@@ -1305,7 +1306,6 @@ func (p *poolSwapper) OnServeDone(id string) {
 		delete(p.busy, id)
 	}
 	p.lastUsed[id] = p.now()
-	p.carryUse(id)
 }
 
 // OnSwapDone implements scheduler.UsageObserver.

@@ -2,8 +2,8 @@
 title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
-tags: [routing, pool, vram, keep in use, night only, game, d&d, dip guard, parallel, tokens per second, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.dipGuard, routing.router.settings.pool.cpuFallback, routing.router.settings.pool.keepInUse, routing.router.settings.pool.nightOnly, savedContextsFile, slotSavePath]
+tags: [routing, pool, vram, schedule rules, keep in use, hours, dip guard, parallel, tokens per second, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.dipGuard, routing.router.settings.pool.cpuFallback, routing.router.settings.pool.rules, routing.router.settings.pool.timezone, savedContextsFile, slotSavePath]
 updated: 2026-12-30
 ---
 
@@ -524,9 +524,11 @@ messages, so it is not held. What goes wrong:
 - **A model unloads after a few minutes:** that is its `ttl`, not the pool.
   See `guides/model-runtime/ttl-and-unloading`.
 
-## Keep a model while it is in use: keepInUse
+## Schedule rules
 
-For a game or a long session that another app's request must not push out.
+A rule picks requests and says how they are scheduled. It matches a request
+when the model is in `models` and the app (API key name or `X-Argos-App`) is
+in `apps`. An empty list matches any; one of the two must be set.
 
 ```yaml
 routing:
@@ -534,51 +536,44 @@ routing:
     use: pool
     settings:
       pool:
-        keepInUse:
-          models: [dnd-dm, dnd-players]
-          idleMinutes: 30      # default: 30
-          saveContext: true    # default: true
+        timezone: America/Detroit   # for from/to
+        rules:
+          - name: long sessions
+            models: [writer-70b]
+            keepMinutes: 30
+            saveContext: true
+          - name: overnight jobs
+            apps: [indexer]
+            from: "23:00"
+            to: "07:00"
+            lowPriorityOnly: true
 ```
 
-- A listed model used in the last `idleMinutes` is not unloaded for a model
-  outside the list. The pool first tries every machine in that model's list;
-  when none has room, the request waits. `maxWaitSeconds` does not apply.
+**keepMinutes: stay on the GPU while in use.**
+
+- A model that served a matching request is not unloaded, until that long after
+  the last one, for a request no `keepMinutes` rule covers. The pool first
+  tries every machine in that request's model's list; when none has room it
+  waits. `maxWaitSeconds` does not apply.
 - Schedule -> Live -> **Go next** overrides it. `X-Argos-Priority: high` does
   not.
-- Listed models can still unload each other.
-- A `failover` selector passes over a target that would have to wait, so
-  `[small-on-card-1, small-on-card-2]` uses card 2 while card 1 is kept.
-- Unload by hand, a `ttl` and the schedule's idle unload after the session
-  still work.
+- Requests a keep rule covers can still unload each other's models.
+- A `failover` selector passes over a target that a rule would make wait.
+- Unload by hand, a `ttl` and the schedule's idle unload after that time still
+  work.
 
-With `saveContext`, a listed model that is swapped out has each used slot saved
-first, and loaded back before its first request next time. It needs
-`--slot-save-path DIR` in the model's command, with a folder that exists where
-llama-server runs. When Argos sees the same folder, it deletes each file after
-loading it; on another PC the file stays and the next save writes over it.
-A failed save or load is logged and the swap goes ahead. Restarting Argos
-forgets a waiting save.
+**saveContext: save chats around a swap.** Before the model is swapped out,
+each used slot is saved; it is loaded back before the model's first request
+next time. It needs `--slot-save-path DIR` in the model's command, with a folder
+that exists where llama-server runs. When Argos sees the same folder, it deletes
+each file after loading it; on another PC the file stays and the next save
+writes over it. A failed save or load is logged and the swap goes ahead.
+Restarting Argos forgets a waiting save.
 
-## Heavy work at night: nightOnly
+**from / to: hours.** Outside them, a matching request that would have to load a
+model waits until `from`. A model already loaded answers at any hour. With
+`lowPriorityOnly`, only requests sent with `X-Argos-Priority: low` are held.
+The client may give up long before then and has to retry. Without `timezone`
+the hours are in Argos's clock, which is UTC in most containers.
 
-```yaml
-routing:
-  router:
-    use: pool
-    settings:
-      pool:
-        nightOnly:
-          apps: [overseer]     # its low-priority requests
-          models: []           # any request for these
-          from: "23:00"
-          to: "07:00"
-          timezone: America/Detroit
-```
-
-- Outside the hours, a matching request that would have to **load** a model
-  waits until `from`. A model that is already loaded answers at any hour.
-- Apps are matched by API key name or `X-Argos-App`. Their normal-priority
-  requests (someone is waiting) are never held.
-- The client may give up long before night. It has to retry.
-- Without `timezone` the hours are in Argos's clock, which is UTC in most
-  containers.
+The Schedule page's Plan tab edits these under **Schedule rules**.

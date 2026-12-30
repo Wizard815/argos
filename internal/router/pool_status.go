@@ -68,7 +68,7 @@ type PoolModelStatus struct {
 	InFlight   int      `json:"in_flight"`
 	Persistent bool     `json:"persistent"`
 	Protected  bool     `json:"protected"` // used within protectSeconds
-	// Kept: listed in keepInUse and used lately, so nothing else unloads it.
+	// Kept: a schedule rule keeps it on its GPUs now.
 	Kept        bool       `json:"kept_in_use,omitempty"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	LoadSeconds float64    `json:"load_seconds,omitempty"` // measured; 0 until loaded once

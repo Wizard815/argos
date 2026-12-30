@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	_ "time/tzdata" // nightOnly.timezone works in a container with no zone files
+	_ "time/tzdata" // pool.timezone works in a container with no zone files
 )
 
 // validatePool checks routing.router.settings.pool, fills in its defaults and
@@ -116,39 +116,32 @@ func validatePool(config *Config) error {
 	}
 	pool.CPUFallback = cpu
 
-	k := &pool.KeepInUse
-	if k.IdleMinutes < 0 {
-		return fmt.Errorf("routing.router.settings.pool.keepInUse.idleMinutes must be >= 0")
-	}
-	if k.IdleMinutes == 0 {
-		k.IdleMinutes = KeepInUseDefaultIdleMinutes
-	}
-	kept, err := realModels(config, "routing.router.settings.pool.keepInUse.models", k.Models)
-	if err != nil {
-		return err
-	}
-	k.Models = kept
-
-	n := &pool.NightOnly
-	night, err := realModels(config, "routing.router.settings.pool.nightOnly.models", n.Models)
-	if err != nil {
-		return err
-	}
-	n.Models = night
-	if n.From == "" {
-		n.From = NightOnlyDefaultFrom
-	}
-	if n.To == "" {
-		n.To = NightOnlyDefaultTo
-	}
-	for _, v := range []string{n.From, n.To} {
-		if _, err := time.Parse("15:04", v); err != nil {
-			return fmt.Errorf("routing.router.settings.pool.nightOnly: %q is not a time as HH:MM", v)
+	for i := range pool.Rules {
+		r := &pool.Rules[i]
+		where := fmt.Sprintf("routing.router.settings.pool.rules[%d]", i)
+		if len(r.Models) == 0 && len(r.Apps) == 0 {
+			return fmt.Errorf("%s: set models, apps or both", where)
+		}
+		models, err := realModels(config, where+".models", r.Models)
+		if err != nil {
+			return err
+		}
+		r.Models = models
+		if r.KeepMinutes < 0 {
+			return fmt.Errorf("%s.keepMinutes must be >= 0", where)
+		}
+		if (r.From == "") != (r.To == "") {
+			return fmt.Errorf("%s: set both from and to, or neither", where)
+		}
+		for _, v := range []string{r.From, r.To} {
+			if _, err := time.Parse("15:04", v); v != "" && err != nil {
+				return fmt.Errorf("%s: %q is not a time as HH:MM", where, v)
+			}
 		}
 	}
-	if n.Timezone != "" {
-		if _, err := time.LoadLocation(n.Timezone); err != nil {
-			return fmt.Errorf("routing.router.settings.pool.nightOnly.timezone: unknown time zone %q", n.Timezone)
+	if pool.Timezone != "" {
+		if _, err := time.LoadLocation(pool.Timezone); err != nil {
+			return fmt.Errorf("routing.router.settings.pool.timezone: unknown time zone %q", pool.Timezone)
 		}
 	}
 

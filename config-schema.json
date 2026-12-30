@@ -1026,28 +1026,25 @@
                                                 }
                                             }
                                         },
-                                        "keepInUse": {
-                                            "type": "object",
-                                            "description": "A listed model used in the last idleMinutes is not unloaded for a model outside the list: that request loads elsewhere when a machine in its list has room, else waits. Go next overrides.",
-                                            "properties": {
-                                                "models": {"type": "array", "items": {"type": "string"}, "description": "Model IDs or aliases to keep while in use."},
-                                                "idleMinutes": {"type": "integer", "minimum": 0, "default": 30, "description": "Minutes after its last request a model is no longer in use. 0 uses the default of 30."},
-                                                "saveContext": {"type": "boolean", "default": true, "description": "Save a listed model's chats when it is swapped out and load them back at its next start. Needs --slot-save-path."}
-                                            },
-                                            "additionalProperties": false
+                                        "rules": {
+                                            "type": "array",
+                                            "description": "Scheduling rules. A rule matches a request when its model is in models and its app is in apps; an empty list matches any.",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "name": {"type": "string", "description": "Shown when a request waits for the rule."},
+                                                    "models": {"type": "array", "items": {"type": "string"}, "description": "Model IDs or aliases."},
+                                                    "apps": {"type": "array", "items": {"type": "string"}, "description": "API key names or X-Argos-App values."},
+                                                    "keepMinutes": {"type": "integer", "minimum": 0, "description": "Keep a model that served a matching request on its GPUs this long after the last one."},
+                                                    "saveContext": {"type": "boolean", "description": "Save the model's chats when it is swapped out and load them back at its next start. Needs --slot-save-path."},
+                                                    "from": {"type": "string", "description": "HH:MM. Matching requests load a model only from here to to."},
+                                                    "to": {"type": "string", "description": "HH:MM, may be past midnight."},
+                                                    "lowPriorityOnly": {"type": "boolean", "description": "Hold only low priority requests to the hours."}
+                                                },
+                                                "additionalProperties": false
+                                            }
                                         },
-                                        "nightOnly": {
-                                            "type": "object",
-                                            "description": "Outside from-to, a request that would have to load a model waits, when it is for a listed model or a listed app sends it with low priority.",
-                                            "properties": {
-                                                "models": {"type": "array", "items": {"type": "string"}, "description": "Model IDs or aliases that only load at night."},
-                                                "apps": {"type": "array", "items": {"type": "string"}, "description": "API key names or X-Argos-App values whose low-priority requests only load models at night."},
-                                                "from": {"type": "string", "default": "23:00", "description": "Start of the night hours, HH:MM."},
-                                                "to": {"type": "string", "default": "07:00", "description": "End of the night hours, HH:MM."},
-                                                "timezone": {"type": "string", "description": "IANA time zone name. Empty is Argos's own clock."}
-                                            },
-                                            "additionalProperties": false
-                                        },
+                                        "timezone": {"type": "string", "description": "IANA time zone for the rules' hours. Empty is Argos's own clock."},
                                         "busyGuard": {
                                             "type": "object",
                                             "description": "Pick a card whose compute another app keeps busy last for a new model, even when it has VRAM free. Read live from rocm-smi, nvidia-smi or sysfs, only while no Argos model on the card is working.",

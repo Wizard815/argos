@@ -13,16 +13,16 @@ import (
 type keepPlanner struct {
 	stubPlanner
 	inUse bool
-	night string
+	hours string
 }
 
-func (k *keepPlanner) KeptFrom(target string, evict []string) []string {
+func (k *keepPlanner) KeptFrom(target, _ string, evict []string) []string {
 	if k.inUse && target != "dm" {
 		return evict
 	}
 	return nil
 }
-func (k *keepPlanner) NightHold(string, string, bool) string { return k.night }
+func (k *keepPlanner) HoursHold(string, string, bool) string { return k.hours }
 func (k *keepPlanner) MaxWait() time.Duration                { return time.Second }
 func (k *keepPlanner) StaysLoaded(string) (bool, float64)    { return false, 0 }
 
@@ -72,14 +72,14 @@ func TestFIFO_KeptModelGoesOnlyOnAPersonsGoNext(t *testing.T) {
 	assert.Len(t, eff.starts, 1)
 }
 
-func TestFIFO_NightHoldWaitsEvenWithRoom(t *testing.T) {
-	k := &keepPlanner{night: "waits for the night"}
+func TestFIFO_HoursHoldWaitsEvenWithRoom(t *testing.T) {
+	k := &keepPlanner{hours: "waits for its hours"}
 	s, eff := keepFIFO(k)
 	k.evict = nil
 
 	s.OnRequest(keepReq("helper", "keep-4"))
 	assert.Empty(t, eff.starts)
-	k.night = ""
+	k.hours = ""
 	s.OnTick()
 	assert.Len(t, eff.starts, 1)
 }

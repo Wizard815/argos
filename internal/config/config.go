@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -424,12 +426,13 @@ type PoolConfig struct {
 	// should.
 	DipGuard DipGuardConfig `yaml:"dipGuard"`
 
-	// KeepInUse keeps a model on its GPUs while it is being used (a game, a
-	// long working session), and saves its chats around a swap.
-	KeepInUse KeepInUseConfig `yaml:"keepInUse"`
+	// Rules are scheduling rules for chosen models and apps (ScheduleRule).
+	Rules []ScheduleRule `yaml:"rules"`
 
-	// NightOnly keeps heavy work to set hours.
-	NightOnly NightOnlyConfig `yaml:"nightOnly"`
+	// Timezone is the IANA name the rules' hours are in, such as
+	// America/Detroit. Empty is Argos's own clock, which is UTC in most
+	// containers.
+	Timezone string `yaml:"timezone"`
 
 	// CPUFallback lists models that run on the CPU when they do not fit on
 	// the GPUs beside what is loaded, instead of unloading it: small helpers
@@ -444,84 +447,79 @@ type PoolConfig struct {
 	Nodes PoolNodesConfig `yaml:"nodes"`
 }
 
-// KeepInUseConfig is the pool's keep-in-use list.
-type KeepInUseConfig struct {
-	// Models (by ID or alias) are not unloaded for another model's request
-	// while in use: that request goes to another GPU with room, else waits.
-	// A model in this list may still unload another one in it.
-	Models []string `yaml:"models"`
+// ScheduleRule says how the pool treats some requests. A request matches when
+// its model is in Models and its app is in Apps; an empty list matches any,
+// and at least one of the two is set.
+type ScheduleRule struct {
+	Name string `yaml:"name"`
 
-	// IdleMinutes after its last request a model is no longer in use.
-	// Default 30.
-	IdleMinutes int `yaml:"idleMinutes"`
-
-	// SaveContext saves a listed model's chats (its llama-server slots) when
-	// it is unloaded for another model, loads them back at its next start and
-	// removes the files. Needs --slot-save-path. Default true.
-	SaveContext *bool `yaml:"saveContext"`
-}
-
-// Saves reports whether SaveContext is on (the default).
-func (k KeepInUseConfig) Saves() bool { return k.SaveContext == nil || *k.SaveContext }
-
-// Idle is IdleMinutes with its default.
-func (k KeepInUseConfig) Idle() time.Duration {
-	if k.IdleMinutes > 0 {
-		return time.Duration(k.IdleMinutes) * time.Minute
-	}
-	return KeepInUseDefaultIdleMinutes * time.Minute
-}
-
-const KeepInUseDefaultIdleMinutes = 30
-
-// NightOnlyConfig holds work back outside the night hours: a request that
-// would have to load a model waits for From, when it is for a listed model, or
-// when a listed app sends it with low priority. A model already loaded serves
-// it at any hour.
-type NightOnlyConfig struct {
 	// Models by ID or alias.
 	Models []string `yaml:"models"`
 
 	// Apps by API key name or X-Argos-App.
 	Apps []string `yaml:"apps"`
 
-	// From and To are the hours as HH:MM, and may cross midnight.
-	// Default 23:00 to 07:00.
+	// KeepMinutes keeps a model that served a matching request on its GPUs
+	// for this long after the last one: a request that matches no keep rule
+	// does not unload it. It loads elsewhere when a GPU has room, else waits.
+	// 0 keeps nothing.
+	KeepMinutes int `yaml:"keepMinutes"`
+
+	// SaveContext saves the model's chats (llama-server slots) when it is
+	// unloaded for another model, and loads them back at its next start.
+	// Needs --slot-save-path.
+	SaveContext bool `yaml:"saveContext"`
+
+	// From and To, as HH:MM, are the only hours a matching request may load a
+	// model; they may cross midnight. Empty is any hour. A model already
+	// loaded serves it at any hour.
 	From string `yaml:"from"`
 	To   string `yaml:"to"`
 
-	// Timezone is an IANA name such as America/Detroit. Empty is Argos's own
-	// clock, which is UTC in most containers.
-	Timezone string `yaml:"timezone"`
+	// LowPriorityOnly holds only low priority requests to From and To.
+	LowPriorityOnly bool `yaml:"lowPriorityOnly"`
 }
 
-const (
-	NightOnlyDefaultFrom = "23:00"
-	NightOnlyDefaultTo   = "07:00"
-)
+// Matches reports whether a request for model from client ("key:NAME|APP" or
+// "ip:ADDR|APP", see router.ClientOf) falls under the rule.
+func (r ScheduleRule) Matches(model, client string) bool {
+	if len(r.Models) == 0 && len(r.Apps) == 0 {
+		return false
+	}
+	if len(r.Models) > 0 && !slices.Contains(r.Models, model) {
+		return false
+	}
+	if len(r.Apps) == 0 {
+		return true
+	}
+	head, app, _ := strings.Cut(client, "|")
+	key, isKey := strings.CutPrefix(head, "key:")
+	for _, a := range r.Apps {
+		if a = strings.TrimSpace(a); a != "" && (strings.EqualFold(a, app) || (isKey && strings.EqualFold(a, key))) {
+			return true
+		}
+	}
+	return false
+}
 
-// Open reports whether t is inside the night hours.
-func (n NightOnlyConfig) Open(t time.Time) bool {
-	if n.Timezone != "" {
-		if loc, err := time.LoadLocation(n.Timezone); err == nil {
+// Open reports whether the rule lets a model load at t.
+func (r ScheduleRule) Open(t time.Time, timezone string) bool {
+	from, err1 := time.Parse("15:04", r.From)
+	to, err2 := time.Parse("15:04", r.To)
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	if timezone != "" {
+		if loc, err := time.LoadLocation(timezone); err == nil {
 			t = t.In(loc)
 		}
 	}
-	from, to := clockMinutes(n.From, NightOnlyDefaultFrom), clockMinutes(n.To, NightOnlyDefaultTo)
 	now := t.Hour()*60 + t.Minute()
-	if from <= to {
-		return now >= from && now < to
+	a, b := from.Hour()*60+from.Minute(), to.Hour()*60+to.Minute()
+	if a <= b {
+		return now >= a && now < b
 	}
-	return now >= from || now < to
-}
-
-// clockMinutes is HH:MM as minutes after midnight; def when s is not one.
-func clockMinutes(s, def string) int {
-	t, err := time.Parse("15:04", s)
-	if err != nil {
-		t, _ = time.Parse("15:04", def)
-	}
-	return t.Hour()*60 + t.Minute()
+	return now >= a || now < b
 }
 
 // PoolNodesConfig is the pool's machine lists.

@@ -99,7 +99,7 @@ func (m *marks) Urged(id string) bool {
 	return m.urged[id]
 }
 
-// HoldLow is an app's low priority: a hold that also counts for night only.
+// HoldLow is an app's low priority: a hold that a rule with hours can tell apart.
 func (m *marks) HoldLow(id string) {
 	m.Hold(id)
 	m.mu.Lock()
@@ -138,13 +138,20 @@ func (m *marks) Forget(id string) {
 // Keeper is what a planner reports when some models may not be unloaded for a
 // request: it waits, with no limit, until they fall idle or a person sends it.
 type Keeper interface {
-	KeptFrom(target string, evict []string) []string
+	KeptFrom(target, client string, evict []string) []string
 }
 
-// NightGate is what a planner reports when a request may not load its model at
+// HoursGate is what a planner reports when a request may not load its model at
 // this hour.
-type NightGate interface {
-	NightHold(model, client string, low bool) string
+type HoursGate interface {
+	HoursHold(model, client string, low bool) string
+}
+
+// ClientObserver is a planner that wants to know which app each served request
+// came from, beside UsageObserver.
+type ClientObserver interface {
+	OnClientStart(model, client string)
+	OnClientDone(model, client string)
 }
 
 // StaysLoaded is what a planner reports when a model it would unload was used

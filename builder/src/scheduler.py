@@ -47,19 +47,13 @@ DEFAULT_PLAN: dict[str, Any] = {
     "max_wait_s": 60,
     "placement": "auto",     # auto | off
     "persistent": [],        # model ids that are never evicted to make room
-    # keep in use (a game, a long session): these models are not unloaded for another model while used in the last
-    # keep_in_use_idle_min minutes; that request goes to another GPU with room, else waits. With keep_in_use_save
-    # their chats are saved when they are swapped out and loaded back at their next start (needs --slot-save-path)
-    "keep_in_use": [],
-    "keep_in_use_idle_min": 30,
-    "keep_in_use_save": True,
-    # night only: these models, and low-priority requests from these apps, load a model only between night_from and
-    # night_to (night_timezone: an IANA name, blank = the engine's clock)
-    "night_models": [],
-    "night_apps": [],
-    "night_from": "23:00",
-    "night_to": "07:00",
-    "night_timezone": "",
+    # schedule rules: each picks models, apps or both (empty = any) and what happens to their requests:
+    # keep_minutes: the model is not unloaded for a request no keep rule covers until that long after the last one
+    #   (that request goes to another GPU with room, else waits);
+    # save_context: its chats are saved when it is swapped out and loaded back at its next start (--slot-save-path);
+    # from / to: the only hours those requests may load a model (low_priority_only: just the low priority ones)
+    "rules": [],
+    "timezone": "",          # IANA name the rules' hours are in; blank = the engine's clock
     # model ids where a long new prompt waits while another chat on the model is answering, so the answer keeps
     # its speed; prompts under answer_first_min_tokens go straight in, and none waits past answer_first_max_wait_s
     # model ids that get one request at a time: the rest wait in Argos, in order (each runs at its own full speed)
@@ -208,10 +202,34 @@ def reserve_gib(plan: dict) -> float:
 
 
 def _clock(v: Any, what: str) -> str:
-    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(v or "").strip())
+    text = str(v or "").strip()
+    if not text:
+        return ""
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", text)
     if not m:
         raise PlanError(f"{what} must be a time as HH:MM, like 23:00")
     return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def _rule(r: Any, n: int) -> dict:
+    """One schedule rule, checked. It has to pick something and do something."""
+    if not isinstance(r, dict):
+        raise PlanError(f"rule {n} must be an object")
+    name = " ".join(str(r.get("name") or "").split())
+    what = f"rule {name or n}"
+    out = {"name": name, "models": _ids(r.get("models") or [], f"{what}: models"),
+           "apps": _ids(r.get("apps") or [], f"{what}: apps"),
+           "keep_minutes": int(_num(r.get("keep_minutes") or 0, f"{what}: keep_minutes")),
+           "save_context": bool(r.get("save_context")),
+           "from": _clock(r.get("from"), f"{what}: from"), "to": _clock(r.get("to"), f"{what}: to"),
+           "low_priority_only": bool(r.get("low_priority_only"))}
+    if not out["models"] and not out["apps"]:
+        raise PlanError(f"{what}: pick at least one model or app")
+    if bool(out["from"]) != bool(out["to"]):
+        raise PlanError(f"{what}: set both hours, or neither")
+    if not (out["keep_minutes"] or out["save_context"] or out["from"]):
+        raise PlanError(f"{what}: choose what it does")
+    return out
 
 
 def clean_plan(values: dict) -> dict:
@@ -220,8 +238,7 @@ def clean_plan(values: dict) -> dict:
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back",
-                   "keep_in_use_save"):
+        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -241,13 +258,13 @@ def clean_plan(values: dict) -> dict:
             if v not in ("auto", "off"):
                 raise PlanError("placement must be auto or off")
             out[key] = v
-        elif key in ("persistent", "answer_first", "one_at_a_time", "keep_in_use", "night_models", "night_apps"):
+        elif key in ("persistent", "answer_first", "one_at_a_time"):
             out[key] = _ids(v, key)
-        elif key == "keep_in_use_idle_min":
-            out[key] = int(_num(v, key, 1))
-        elif key in ("night_from", "night_to"):
-            out[key] = _clock(v, key)
-        elif key == "night_timezone":
+        elif key == "rules":
+            if not isinstance(v, (list, tuple)):
+                raise PlanError("rules must be a list")
+            out[key] = [_rule(r, i + 1) for i, r in enumerate(v)]
+        elif key == "timezone":
             out[key] = str(v or "").strip()
             if out[key]:
                 try:
@@ -474,17 +491,23 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
     if plan.get("share_guard"):
         pool["shareGuard"] = {"enabled": True, "maxSlowdownPercent": plan.get("share_guard_slowdown") or 50,
                               "maxWaitSeconds": plan.get("share_guard_max_wait_s") or 120}
-    in_use = [m for m in plan.get("keep_in_use") or [] if keep(m)]
-    if in_use:
-        pool["keepInUse"] = {"models": in_use, "idleMinutes": int(plan.get("keep_in_use_idle_min") or 30),
-                             "saveContext": bool(plan.get("keep_in_use_save", True))}
-    night = [m for m in plan.get("night_models") or [] if keep(m)]
-    apps = list(plan.get("night_apps") or [])
-    if night or apps:
-        pool["nightOnly"] = {"models": night, "apps": apps, "from": plan.get("night_from") or "23:00",
-                             "to": plan.get("night_to") or "07:00"}
-        if plan.get("night_timezone"):
-            pool["nightOnly"]["timezone"] = plan["night_timezone"]
+    rules = []
+    for r in plan.get("rules") or []:
+        models = [m for m in r.get("models") or [] if keep(m)]
+        if r.get("models") and not models:
+            continue  # none of its models exist: without them it would cover every model
+        rule: dict[str, Any] = {"name": r.get("name") or "", "models": models, "apps": list(r.get("apps") or [])}
+        if r.get("keep_minutes"):
+            rule["keepMinutes"] = int(r["keep_minutes"])
+        if r.get("save_context"):
+            rule["saveContext"] = True
+        if r.get("from"):
+            rule.update({"from": r["from"], "to": r["to"], "lowPriorityOnly": bool(r.get("low_priority_only"))})
+        rules.append(rule)
+    if rules:
+        pool["rules"] = rules
+        if plan.get("timezone"):
+            pool["timezone"] = plan["timezone"]
     pool["busyGuard"] = {"enabled": bool(plan.get("busy_guard", True)),
                          "minBusyPercent": int(plan.get("busy_guard_percent") or 50)}
     pool["dipGuard"] = {"enabled": bool(plan.get("dip_guard", True)),
