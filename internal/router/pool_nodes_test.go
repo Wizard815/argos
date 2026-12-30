@@ -240,3 +240,13 @@ func TestPool_NodeSizeCountsEverySplitShard(t *testing.T) {
 
 	assert.InDelta(t, 10*1.2+1, p.sizeOn("split", "pc2"), 0.01, "both 5 GiB shards, not only the first")
 }
+
+func TestPool_ModelTooBigDoesNotClearOtherMachines(t *testing.T) {
+	p, _ := newNodePool(t, map[string]float64{"huge": 80, "small": 6, "a": 30},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2"}})
+	start(p, "small")
+	start(p, "a", "small")
+
+	assert.Equal(t, []string{"a"}, p.EvictionFor("huge", []string{"a", "small"}), "pc2 cannot help it")
+}

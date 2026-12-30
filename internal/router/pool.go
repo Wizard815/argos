@@ -506,8 +506,9 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	}
 	if ok, _ := p.fits(target, remaining); !ok {
 		// Even evicting every candidate is not enough. Free all we can and
-		// let the load try.
-		return candidates
+		// let the load try, but only where target can run: unloading a model
+		// on another machine frees nothing for it.
+		return slices.DeleteFunc(candidates, func(id string) bool { return !p.sharesMachine(target, id) })
 	}
 
 	// Put back anything taken early that the later, larger picks made
@@ -523,6 +524,35 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	}
 	sort.Strings(kept)
 	return kept
+}
+
+// sharesMachine reports whether model id holds memory on a machine target can
+// run on.
+func (p *poolSwapper) sharesMachine(target, id string) bool {
+	if p.nodes == nil || len(p.cards) == 0 {
+		return true
+	}
+	can := map[string]bool{}
+	for _, entry := range p.machinesFor(target) {
+		m, _ := nodes.SplitMachine(entry)
+		if m == nodes.Local {
+			m = ""
+		}
+		can[m] = true
+	}
+	for _, c := range p.splitCards(target, p.allCards()) {
+		can[c.node] = true
+	}
+	placed := p.placed[id]
+	if len(placed) == 0 {
+		return can[""] // no recorded placement: it runs here
+	}
+	for _, c := range placed {
+		if node, _ := nodes.SplitCard(c); can[node] {
+			return true
+		}
+	}
+	return false
 }
 
 // fits reports whether target can run next to the others, and on which cards.
