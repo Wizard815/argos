@@ -12,7 +12,8 @@ import (
 )
 
 // An app's X-Argos-Priority reaches the scheduler's marks for that request:
-// low is held (never makes a model unload), high is sent on, and a request
+// low is held (never makes a model unload), high is urged (sent past a model
+// that is only staying loaded, not past one kept in use), and a request
 // that asks for nothing is neither. The marks go when the request ends.
 func TestProxy_PriorityHeaderMarksTheRequest(t *testing.T) {
 	cases := []struct {
@@ -34,7 +35,10 @@ func TestProxy_PriorityHeaderMarksTheRequest(t *testing.T) {
 			var note string
 			h := CreateInflightMiddleware(tr, config.Config{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				id = scheduler.RequestID(r.Context())
-				held, forced = scheduler.Marks.Held(id), scheduler.Marks.Forced(id)
+				held, forced = scheduler.Marks.Held(id), scheduler.Marks.Urged(id)
+				if scheduler.Marks.Forced(id) {
+					note = "forced"
+				}
 				for _, e := range tr.Current().Requests {
 					if e.ID == id {
 						note = e.Metadata["held"]
@@ -53,10 +57,13 @@ func TestProxy_PriorityHeaderMarksTheRequest(t *testing.T) {
 			if held != c.held || forced != c.forced {
 				t.Fatalf("held=%v forced=%v, want held=%v forced=%v", held, forced, c.held, c.forced)
 			}
+			if note == "forced" {
+				t.Fatal("only a person forces a request on")
+			}
 			if c.held && note == "" {
 				t.Fatal("a low priority request says why it waits in the in-flight list")
 			}
-			if scheduler.Marks.Held(id) || scheduler.Marks.Forced(id) {
+			if scheduler.Marks.Held(id) || scheduler.Marks.Urged(id) {
 				t.Fatal("the marks outlive the request")
 			}
 		})

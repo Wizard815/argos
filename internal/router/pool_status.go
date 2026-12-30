@@ -60,14 +60,16 @@ type PoolCardStatus struct {
 
 // PoolModelStatus is one configured model.
 type PoolModelStatus struct {
-	ID          string     `json:"id"`
-	State       string     `json:"state"`
-	SizeGiB     float64    `json:"size_gib"`
-	SizeKnown   bool       `json:"size_known"`
-	Cards       []string   `json:"cards"`
-	InFlight    int        `json:"in_flight"`
-	Persistent  bool       `json:"persistent"`
-	Protected   bool       `json:"protected"` // used within protectSeconds
+	ID         string   `json:"id"`
+	State      string   `json:"state"`
+	SizeGiB    float64  `json:"size_gib"`
+	SizeKnown  bool     `json:"size_known"`
+	Cards      []string `json:"cards"`
+	InFlight   int      `json:"in_flight"`
+	Persistent bool     `json:"persistent"`
+	Protected  bool     `json:"protected"` // used within protectSeconds
+	// Kept: listed in keepInUse and used lately, so nothing else unloads it.
+	Kept        bool       `json:"kept_in_use,omitempty"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	LoadSeconds float64    `json:"load_seconds,omitempty"` // measured; 0 until loaded once
 	// Prefill is the prompt the model is processing, read from its log; nil
@@ -175,6 +177,7 @@ func (p *poolSwapper) status(running map[string]process.ProcessState, sched sche
 		}
 		if st, ok := running[id]; ok {
 			m.State = string(st)
+			m.Kept = p.inUse(id)
 			m.OnCPU = p.onCPU[id] || p.cpuOnly[id]
 			m.Cards = append(m.Cards, p.placed[id]...)
 			if pf, ok := Prefills.Get(id); ok {

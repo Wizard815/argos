@@ -8698,7 +8698,7 @@ function renderInvHost() {
 // The plan is made here and applied to the engine's pool router; Live shows what the router is doing.
 const SC = {
   pane: "live", data: null, live: null,
-  plan: null, sizes: {}, persistent: new Set(), answerFirst: new Set(), oneAtATime: new Set(), dirty: false,   // the Plan form, kept until Save
+  plan: null, sizes: {}, persistent: new Set(), answerFirst: new Set(), oneAtATime: new Set(), keepInUse: new Set(), nightModels: new Set(), dirty: false,   // the Plan form, kept until Save
   filter: "", onlyProfiles: false, sort: { key: null, asc: true },
   steps: [{ op: "request", model: "" }], sim: null, simAt: 0,
 };
@@ -8920,13 +8920,18 @@ function syncPlanForm() {
     dip_guard: p.dip_guard !== false, dip_guard_percent: p.dip_guard_percent ?? 50, dip_guard_min_chats: p.dip_guard_min_chats ?? 1,
     dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60,
     hold_back: p.hold_back !== false, hold_back_temp_c: p.hold_back_temp_c ?? 80, hold_back_cpu_percent: p.hold_back_cpu_percent ?? 90,
-    hold_back_ram_percent: p.hold_back_ram_percent ?? 92 };
+    hold_back_ram_percent: p.hold_back_ram_percent ?? 92,
+    keep_in_use_idle_min: p.keep_in_use_idle_min ?? 30, keep_in_use_save: p.keep_in_use_save !== false,
+    night_apps: (p.night_apps || []).join(", "), night_from: p.night_from || "23:00", night_to: p.night_to || "07:00",
+    night_timezone: p.night_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "" };
   SC.sizes = { ...p.sizes };
   SC.persistent = new Set(p.persistent);
   SC.answerFirst = new Set(p.answer_first || []);
   SC.oneAtATime = new Set(p.one_at_a_time || []);
+  SC.keepInUse = new Set(p.keep_in_use || []);
+  SC.nightModels = new Set(p.night_models || []);
 }
-const planBody = () => ({ ...SC.plan, persistent: [...SC.persistent], answer_first: [...SC.answerFirst], one_at_a_time: [...SC.oneAtATime], sizes: SC.sizes });
+const planBody = () => ({ ...SC.plan, persistent: [...SC.persistent], answer_first: [...SC.answerFirst], one_at_a_time: [...SC.oneAtATime], keep_in_use: [...SC.keepInUse], night_models: [...SC.nightModels], sizes: SC.sizes });
 
 let liveBusy = null;  // the refresh in flight: a slow one is not joined by another every tick
 async function loadLive(force = false) {
@@ -9486,6 +9491,22 @@ function renderPlan() {
     more(toggle("protect_waits", "A request for another model waits instead of unloading a model used a moment ago",
       "Off: a just-used model is only the last one unloaded, and goes as soon as it is idle", true)));
 
+  // 4b. games and night work
+  const text = (label, key, hint, attrs = {}) => {
+    const input = h("input", { type: "text", value: P[key], spellcheck: "false", ...attrs });
+    input.addEventListener("input", () => { P[key] = input.value; touch(); });
+    return h("label", { class: "field" }, h("span", {}, label), input, h("span", { class: "muted mono-sm" }, hint));
+  };
+  const picked = (set) => set.size ? [...set].map(mname).join(", ") : "none yet";
+  const games = section("Games and night work", "Right-click a model to pick it. A model kept while in use is never swapped out by another model's request: that request uses another GPU with room, or waits. Night-only work loads a model only during the night hours. Go next on Live overrides both.",
+    h("p", { class: "hint", style: "margin:0 0 8px" }, `Kept while in use: ${picked(SC.keepInUse)}. Night only: ${picked(SC.nightModels)}.`),
+    h("div", { class: "fields" },
+      field("In use until idle for", "keep_in_use_idle_min", "min", "after its last request", { step: "5", min: "1" }),
+      toggle("keep_in_use_save", "Save its chats when it is swapped out, load them back after", "Needs --slot-save-path on the model. The file is removed after loading when Argos can see that folder."),
+      text("Night apps", "night_apps", "low-priority requests from these API keys or apps, comma separated", { placeholder: "overseer" }),
+      text("Night starts", "night_from", "HH:MM"), text("Night ends", "night_to", "HH:MM"),
+      text("Time zone", "night_timezone", "blank: the engine's clock, usually UTC")));
+
   // 5. sharing a GPU: the guards, one switch and one number each
   const guard = (key, label, title, mainField, rest) => h("div", { class: "guard" }, toggle(key, label, title, true),
     P[key] ? h("div", { class: "fields" }, mainField) : null, P[key] && rest.length ? more(...rest) : null);
@@ -9519,7 +9540,7 @@ function renderPlan() {
   const where = (r) => { const m = pool.find((x) => x.id === r.id);
     if (!m || m.state === "stopped" || !LIVEPC) return h("span", { class: "muted" }, DASH);
     return placeCell(LIVEPC.modelPlace(r.id), LIVEPC, { none: DASH }); };
-  const flags = (r) => [SC.persistent.has(r.id) && "kept loaded", SC.oneAtATime.has(r.id) && "one at a time", SC.answerFirst.has(r.id) && "answer first"].filter(Boolean);
+  const flags = (r) => [SC.persistent.has(r.id) && "kept loaded", SC.keepInUse.has(r.id) && "kept while in use", SC.nightModels.has(r.id) && "night only", SC.oneAtATime.has(r.id) && "one at a time", SC.answerFirst.has(r.id) && "answer first"].filter(Boolean);
   renderTable(table, [
     { key: "name", label: "Model", sort: (r) => r.id, cell: (r) => h("td", { class: "cell-model", "data-model": r.id, title: `${r.id}\nRight-click: keep loaded, one at a time, answer first and the rest` },
       h("span", { class: "swatch", style: `--c:${segColor(r.id)}` }), mname(r.id),
@@ -9552,7 +9573,7 @@ function renderPlan() {
   bindLiveContextMenu(el);
   fill(el,
     h("div", { class: "plan-bar" }, h("h2", { style: "margin:0" }, "Plan"), h("span", { class: "muted" }, "how models share your GPUs"), h("span", { class: "spacer" }), headBox),
-    off, pick, room, heat, keep, share, sizes,
+    off, pick, room, heat, keep, games, share, sizes,
     h("details", { class: "card" }, h("summary", { class: "strong" }, "Advanced: the engine's settings file"),
       P.enabled ? toggle("enabled", "Use the pool router (off: the engine keeps its own router)") : null,
       h("div", { class: "row", style: "margin:8px 0" }, h("span", { class: "hint", style: "flex:1;margin:0" }, D.known_from
@@ -9782,7 +9803,7 @@ function liveMenu(anchor, m, after = null) {  // after: what else to refresh onc
     } catch (e) { fail(e); }
     setTimeout(loadLive, action === "load" ? 1500 : 300);
     if (after) setTimeout(after, action === "load" ? 1500 : 300);
-    if (["keep", "answer_first", "one_at_a_time"].includes(action)) loadSchedule();
+    if (["keep", "keep_in_use", "night_only", "answer_first", "one_at_a_time"].includes(action)) loadSchedule();
   };
   // what each llama-server slot is doing right now (two chats on one model are two slots)
   const slotRows = (m.slots || []).map((sl) => ({ label: `Slot ${sl.id}: ${sl.phase === "prefill"
@@ -9793,6 +9814,12 @@ function liveMenu(anchor, m, after = null) {  // after: what else to refresh onc
       : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${mname(m.id)}…`) },
     m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${mname(m.id)} can be unloaded again.`) }
       : { label: "Keep loaded: on (never unload it for others)", icon: "check", run: () => act("keep", { on: true }, `${mname(m.id)} stays loaded.`) },
+    ...(!SC.data ? [] : [
+      SC.keepInUse.has(m.id) ? { label: "Keep while in use: off", icon: "x", run: () => act("keep_in_use", { on: false }, `${mname(m.id)} can be swapped out again.`) }
+        : { label: "Keep while in use: on (others wait while it is being used)", icon: "check", run: () => act("keep_in_use", { on: true }, `${mname(m.id)} keeps its GPU while in use.`) },
+      SC.nightModels.has(m.id) ? { label: "Night only: off (load at any hour)", icon: "x", run: () => act("night_only", { on: false }, `${mname(m.id)} loads at any hour again.`) }
+        : { label: "Night only: on (load it only at night)", icon: "check", run: () => act("night_only", { on: true }, `${mname(m.id)} now loads only at night.`) },
+    ]),
     m.one_at_a_time ? { label: "One at a time: off (requests go in together)", icon: "x", run: () => act("one_at_a_time", { on: false }, `${mname(m.id)}: requests go in together again.`) }
       : { label: "One at a time: on (the rest wait, in order)", icon: "check", run: () => act("one_at_a_time", { on: true }, `${mname(m.id)}: one request at a time now.`) },
     m.answer_first ? { label: "Answer first: off (every request goes straight in)", icon: "x", run: () => act("answer_first", { on: false }, `${mname(m.id)}: every request goes straight in.`) }

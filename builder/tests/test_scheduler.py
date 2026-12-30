@@ -361,7 +361,7 @@ def test_estimate_buffer_comes_from_the_plan(tmp_path):
     assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 3.0
     plans.update({"buffer_gib": 0.5, "buffer_percent": 5})
     assert scheduler.estimate_gib(weights, None, 0)["overhead_gib"] == 1.5
-    with pytest.raises(scheduler.PlanError):
+    with pytest.raises(PlanError):
         plans.update({"buffer_percent": 150})
     plans.update({"buffer_gib": 1, "buffer_percent": 10})
 
@@ -386,3 +386,26 @@ def test_reserve_is_off_unless_turned_on():
     assert off.budget == 64 and [c for _, c in off.cards] == [32, 32]
     on = Engine(plan(cards=[32, 32], reserve=True, reserve_gib=4), {})
     assert on.budget == 60 and [c for _, c in on.cards] == [30, 30]
+
+
+def test_keep_in_use_and_night_only_reach_the_engine():
+    got = clean_plan({"keep_in_use": ["dm", "gone"], "keep_in_use_idle_min": "45", "night_apps": "overseer, trainer",
+                                 "night_from": "1:00", "night_timezone": "America/Detroit"})
+    got = {**DEFAULT_PLAN, **got, "enabled": True}
+    text, skipped = render_fragment(got, known={"dm"})
+    pool = yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]
+    assert pool["keepInUse"] == {"models": ["dm"], "idleMinutes": 45, "saveContext": True}
+    assert pool["nightOnly"] == {"models": [], "apps": ["overseer", "trainer"], "from": "01:00", "to": "07:00",
+                                 "timezone": "America/Detroit"}
+    assert skipped == ["gone"]
+
+
+def test_keep_in_use_and_night_only_are_left_out_until_set():
+    text, _ = render_fragment({**DEFAULT_PLAN, "enabled": True})
+    assert "keepInUse" not in text and "nightOnly" not in text
+
+
+@pytest.mark.parametrize("bad", [{"night_from": "25:00"}, {"night_timezone": "Mars/Base"}, {"keep_in_use_idle_min": 0}])
+def test_bad_night_or_keep_settings_are_refused(bad):
+    with pytest.raises(PlanError):
+        clean_plan(bad)

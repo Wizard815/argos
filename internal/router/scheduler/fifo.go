@@ -181,9 +181,10 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		return
 	}
 
-	// (3b) Held from Schedule -> Live, or would unload a model used a moment ago:
-	// wait, rechecked every second (OnTick).
-	if why := s.waitReason(req, evict); why != "" {
+	// (3b) Held from Schedule -> Live, waiting for the night, or would unload a
+	// model kept in use or used a moment ago: wait, rechecked every second
+	// (OnTick).
+	if why := s.waitReason(req, state, evict); why != "" {
 		s.logger.Debugf("%s: queuing request for model %s (%s)", s.name, req.Model, why)
 		s.enqueue(req)
 		Marks.say(RequestID(req.Ctx), why)
@@ -649,7 +650,7 @@ func (s *FIFO) drainQueue() {
 			s.grantHandler(req, req.Model)
 			continue
 		}
-		if why := s.waitReason(req, evict); why != "" {
+		if why := s.waitReason(req, state, evict); why != "" {
 			Marks.say(RequestID(req.Ctx), why)
 			remaining = append(remaining, req)
 			continue
@@ -672,16 +673,27 @@ func (s *FIFO) drainQueue() {
 // waitReason says why req must wait rather than unload evict, or "": a person
 // held it, or a model it would unload was used a moment ago and stays loaded
 // for the next prompt of its chat (unless the request was sent on).
-func (s *FIFO) waitReason(req HandlerReq, evict []string) string {
+func (s *FIFO) waitReason(req HandlerReq, state process.ProcessState, evict []string) string {
+	id := RequestID(req.Ctx)
+	forced := id != "" && Marks.Forced(id)
+	if ng, ok := s.planner.(NightGate); ok && !forced && state != process.StateReady {
+		if why := ng.NightHold(req.Model, req.Client, id != "" && Marks.Low(id)); why != "" {
+			return why
+		}
+	}
 	if len(evict) == 0 {
 		return ""
 	}
-	id := RequestID(req.Ctx)
 	if id != "" && Marks.Held(id) {
 		return fmt.Sprintf("held: it would unload %s; Release or Go next lets it", strings.Join(evict, ", "))
 	}
+	if k, ok := s.planner.(Keeper); ok && !forced {
+		if kept := k.KeptFrom(req.Model, evict); len(kept) > 0 {
+			return fmt.Sprintf("waits for %s: it is in use and is kept on its GPU until it falls idle (Go next unloads it now)", strings.Join(kept, ", "))
+		}
+	}
 	sl, ok := s.planner.(StaysLoaded)
-	if !ok || (id != "" && Marks.Forced(id)) || s.overdue(req) {
+	if !ok || forced || (id != "" && Marks.Urged(id)) || s.overdue(req) {
 		return ""
 	}
 	for _, m := range evict {
@@ -732,7 +744,16 @@ func (s *FIFO) overdueFor(model string, self HandlerReq) (HandlerReq, bool) {
 		if id := RequestID(q.Ctx); id != "" && Marks.Held(id) {
 			continue // held by a person: it does not push anything out
 		}
-		if containsString(s.planner.EvictionFor(q.Model, s.runningSet(q.Model)), model) {
+		if ng, ok := s.planner.(NightGate); ok && !Marks.Forced(RequestID(q.Ctx)) {
+			if st, _ := s.effects.ModelState(q.Model); st != process.StateReady && ng.NightHold(q.Model, q.Client, false) != "" {
+				continue // it waits for the night: nothing is held up for it
+			}
+		}
+		evict := s.planner.EvictionFor(q.Model, s.runningSet(q.Model))
+		if k, ok := s.planner.(Keeper); ok && (q.Ctx == nil || !Marks.Forced(RequestID(q.Ctx))) && len(k.KeptFrom(q.Model, evict)) > 0 {
+			continue // it waits for a model kept in use: that one is not held up for it
+		}
+		if containsString(evict, model) {
 			return q, true
 		}
 	}

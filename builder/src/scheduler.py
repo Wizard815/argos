@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import copy
 import os
-import tempfile
 import re
+import tempfile
 import time
+import zoneinfo
 from typing import Any, Optional
 
 import yaml
@@ -46,6 +47,19 @@ DEFAULT_PLAN: dict[str, Any] = {
     "max_wait_s": 60,
     "placement": "auto",     # auto | off
     "persistent": [],        # model ids that are never evicted to make room
+    # keep in use (a game, a long session): these models are not unloaded for another model while used in the last
+    # keep_in_use_idle_min minutes; that request goes to another GPU with room, else waits. With keep_in_use_save
+    # their chats are saved when they are swapped out and loaded back at their next start (needs --slot-save-path)
+    "keep_in_use": [],
+    "keep_in_use_idle_min": 30,
+    "keep_in_use_save": True,
+    # night only: these models, and low-priority requests from these apps, load a model only between night_from and
+    # night_to (night_timezone: an IANA name, blank = the engine's clock)
+    "night_models": [],
+    "night_apps": [],
+    "night_from": "23:00",
+    "night_to": "07:00",
+    "night_timezone": "",
     # model ids where a long new prompt waits while another chat on the model is answering, so the answer keeps
     # its speed; prompts under answer_first_min_tokens go straight in, and none waits past answer_first_max_wait_s
     # model ids that get one request at a time: the rest wait in Argos, in order (each runs at its own full speed)
@@ -193,13 +207,21 @@ def reserve_gib(plan: dict) -> float:
     return float(plan.get("reserve_gib", 0)) if plan.get("reserve") else 0.0
 
 
+def _clock(v: Any, what: str) -> str:
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(v or "").strip())
+    if not m:
+        raise PlanError(f"{what} must be a time as HH:MM, like 23:00")
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
 def clean_plan(values: dict) -> dict:
     """Validate and normalise a (possibly partial) plan; unknown keys are an error."""
     out: dict[str, Any] = {}
     for key, v in values.items():
         if key not in DEFAULT_PLAN:
             raise PlanError(f"unknown schedule setting {key!r}")
-        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back"):
+        if key in ("enabled", "reserve", "share_guard", "protect_waits", "busy_guard", "dip_guard", "hold_back",
+                   "keep_in_use_save"):
             out[key] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
         elif key == "cards":
             if isinstance(v, str):
@@ -219,8 +241,19 @@ def clean_plan(values: dict) -> dict:
             if v not in ("auto", "off"):
                 raise PlanError("placement must be auto or off")
             out[key] = v
-        elif key in ("persistent", "answer_first", "one_at_a_time"):
+        elif key in ("persistent", "answer_first", "one_at_a_time", "keep_in_use", "night_models", "night_apps"):
             out[key] = _ids(v, key)
+        elif key == "keep_in_use_idle_min":
+            out[key] = int(_num(v, key, 1))
+        elif key in ("night_from", "night_to"):
+            out[key] = _clock(v, key)
+        elif key == "night_timezone":
+            out[key] = str(v or "").strip()
+            if out[key]:
+                try:
+                    zoneinfo.ZoneInfo(out[key])
+                except (ValueError, KeyError, OSError):
+                    raise PlanError(f"unknown time zone {out[key]!r}: use a name like America/Detroit") from None
         elif key in ("answer_first_min_tokens", "answer_first_max_wait_s", "share_guard_max_wait_s",
                      "dip_guard_min_chats", "dip_guard_max_wait_s"):
             out[key] = int(_num(v, key, 1))
@@ -325,7 +358,8 @@ def idle_unload(plans, store, engine_url, event, now=None, loaded_at: Optional[d
     done = []
     for model in pool.get("models") or []:
         model_id = str(model.get("id") or "")
-        if not model_id or model.get("persistent") or model.get("protected") or model_id in keep:
+        if (not model_id or model.get("persistent") or model.get("protected") or model.get("kept_in_use")
+                or model_id in keep):
             continue
         # only a model that is up: one still starting is being loaded because something just asked for it
         if str(model.get("state") or "") != "ready":
@@ -440,6 +474,17 @@ def render_fragment(plan: dict, sizes: Optional[dict[str, float]] = None,
     if plan.get("share_guard"):
         pool["shareGuard"] = {"enabled": True, "maxSlowdownPercent": plan.get("share_guard_slowdown") or 50,
                               "maxWaitSeconds": plan.get("share_guard_max_wait_s") or 120}
+    in_use = [m for m in plan.get("keep_in_use") or [] if keep(m)]
+    if in_use:
+        pool["keepInUse"] = {"models": in_use, "idleMinutes": int(plan.get("keep_in_use_idle_min") or 30),
+                             "saveContext": bool(plan.get("keep_in_use_save", True))}
+    night = [m for m in plan.get("night_models") or [] if keep(m)]
+    apps = list(plan.get("night_apps") or [])
+    if night or apps:
+        pool["nightOnly"] = {"models": night, "apps": apps, "from": plan.get("night_from") or "23:00",
+                             "to": plan.get("night_to") or "07:00"}
+        if plan.get("night_timezone"):
+            pool["nightOnly"]["timezone"] = plan["night_timezone"]
     pool["busyGuard"] = {"enabled": bool(plan.get("busy_guard", True)),
                          "minBusyPercent": int(plan.get("busy_guard_percent") or 50)}
     pool["dipGuard"] = {"enabled": bool(plan.get("dip_guard", True)),

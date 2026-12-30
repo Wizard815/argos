@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+	_ "time/tzdata" // nightOnly.timezone works in a container with no zone files
 )
 
 // validatePool checks routing.router.settings.pool, fills in its defaults and
@@ -114,6 +116,42 @@ func validatePool(config *Config) error {
 	}
 	pool.CPUFallback = cpu
 
+	k := &pool.KeepInUse
+	if k.IdleMinutes < 0 {
+		return fmt.Errorf("routing.router.settings.pool.keepInUse.idleMinutes must be >= 0")
+	}
+	if k.IdleMinutes == 0 {
+		k.IdleMinutes = KeepInUseDefaultIdleMinutes
+	}
+	kept, err := realModels(config, "routing.router.settings.pool.keepInUse.models", k.Models)
+	if err != nil {
+		return err
+	}
+	k.Models = kept
+
+	n := &pool.NightOnly
+	night, err := realModels(config, "routing.router.settings.pool.nightOnly.models", n.Models)
+	if err != nil {
+		return err
+	}
+	n.Models = night
+	if n.From == "" {
+		n.From = NightOnlyDefaultFrom
+	}
+	if n.To == "" {
+		n.To = NightOnlyDefaultTo
+	}
+	for _, v := range []string{n.From, n.To} {
+		if _, err := time.Parse("15:04", v); err != nil {
+			return fmt.Errorf("routing.router.settings.pool.nightOnly: %q is not a time as HH:MM", v)
+		}
+	}
+	if n.Timezone != "" {
+		if _, err := time.LoadLocation(n.Timezone); err != nil {
+			return fmt.Errorf("routing.router.settings.pool.nightOnly.timezone: unknown time zone %q", n.Timezone)
+		}
+	}
+
 	if err := validatePoolNodes(&pool.Nodes, config); err != nil {
 		return err
 	}
@@ -151,6 +189,19 @@ func validatePool(config *Config) error {
 		bg.MinBusyPercent = BusyGuardDefaultMinBusyPercent
 	}
 	return nil
+}
+
+// realModels resolves aliases to model IDs, refusing unknown ones.
+func realModels(config *Config, where string, ids []string) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		real, found := config.RealModelName(id)
+		if !found {
+			return nil, fmt.Errorf("%s references unknown model %q", where, id)
+		}
+		out = append(out, real)
+	}
+	return out, nil
 }
 
 // machineName matches a node name as argos-node accepts it.

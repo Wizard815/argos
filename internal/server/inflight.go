@@ -523,10 +523,10 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 func applyPriority(t *inflightTracker, id string, r *http.Request) {
 	switch swaputil.PriorityOf(r) {
 	case swaputil.PriorityLow:
-		scheduler.Marks.Hold(id)
+		scheduler.Marks.HoldLow(id)
 		t.SetHeld(id, "low priority (asked by the app): it never makes a model unload; Go next lets it")
 	case swaputil.PriorityHigh:
-		scheduler.Marks.Force(id)
+		scheduler.Marks.Urge(id)
 	}
 }
 

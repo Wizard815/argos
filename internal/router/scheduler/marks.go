@@ -34,13 +34,15 @@ func RequestID(ctx context.Context) string {
 type marks struct {
 	mu     sync.Mutex
 	held   map[string]bool
-	forced map[string]bool
+	forced map[string]bool // a person pressed Go next
+	urged  map[string]bool // the app asked for high priority
+	low    map[string]bool // the app asked for low priority
 	note   func(id, why string)
 }
 
 // Marks is the engine's: one per process, shared by every router so a hold
 // survives a config reload.
-var Marks = &marks{held: map[string]bool{}, forced: map[string]bool{}}
+var Marks = &marks{held: map[string]bool{}, forced: map[string]bool{}, urged: map[string]bool{}, low: map[string]bool{}}
 
 // SetNote gives the queue a way to say why a request waits (the in-flight
 // list's "held" text); "" clears it.
@@ -83,6 +85,34 @@ func (m *marks) Force(id string) {
 	m.mu.Unlock()
 }
 
+// Urge is an app's high priority: it does not wait for a model that is only
+// staying loaded, but never unloads one kept in use, as Force does.
+func (m *marks) Urge(id string) {
+	m.mu.Lock()
+	m.urged[id] = true
+	m.mu.Unlock()
+}
+
+func (m *marks) Urged(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.urged[id]
+}
+
+// HoldLow is an app's low priority: a hold that also counts for night only.
+func (m *marks) HoldLow(id string) {
+	m.Hold(id)
+	m.mu.Lock()
+	m.low[id] = true
+	m.mu.Unlock()
+}
+
+func (m *marks) Low(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.low[id]
+}
+
 func (m *marks) Held(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -100,7 +130,21 @@ func (m *marks) Forget(id string) {
 	m.mu.Lock()
 	delete(m.held, id)
 	delete(m.forced, id)
+	delete(m.urged, id)
+	delete(m.low, id)
 	m.mu.Unlock()
+}
+
+// Keeper is what a planner reports when some models may not be unloaded for a
+// request: it waits, with no limit, until they fall idle or a person sends it.
+type Keeper interface {
+	KeptFrom(target string, evict []string) []string
+}
+
+// NightGate is what a planner reports when a request may not load its model at
+// this hour.
+type NightGate interface {
+	NightHold(model, client string, low bool) string
 }
 
 // StaysLoaded is what a planner reports when a model it would unload was used

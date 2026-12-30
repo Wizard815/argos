@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/Wizard815/Argos/internal/logmon"
 	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router"
 )
 
 // The prompt cache across a restart. A model restarted for new settings (a
@@ -35,6 +38,8 @@ type savedSlot struct {
 	key   uint64
 	first string
 	name  string
+	// temp: saved because the model was pushed out; removed once loaded back
+	temp bool
 }
 
 var slotCache = struct {
@@ -154,6 +159,9 @@ func restoreSlots(model, proxy, cmd string) {
 			log.Warnf("slot cache: %s slot %d: restore failed: %v", model, s.slot, err)
 			continue
 		}
+		if s.temp {
+			removeSlotFile(cmd, s.file)
+		}
 		log.Infof("slot cache: %s slot %d restored from %s in %s", model, s.slot, s.file, time.Since(t0).Round(time.Millisecond))
 		if s.name != "" {
 			sharedAffinity.pointAt(model, s.slot, s.key)
@@ -162,7 +170,77 @@ func restoreSlots(model, proxy, cmd string) {
 	}
 }
 
-func init() { process.SetReadyHook(restoreSlots) }
+func init() {
+	process.SetReadyHook(restoreSlots)
+	router.SetEvictHook(saveForSwap)
+}
+
+func setSlotCacheLog(log *logmon.Monitor) {
+	slotCache.Lock()
+	slotCache.log = log
+	slotCache.Unlock()
+}
+
+// saveForSwap saves the chats of a model kept in use before it is unloaded for
+// another one; restoreSlots loads them back and removes the files. Errors are
+// logged, never fatal: the swap goes ahead without the cache.
+func saveForSwap(model, proxy, cmd string) {
+	slotCache.Lock()
+	log := slotCache.log
+	slotCache.Unlock()
+	if log == nil {
+		return
+	}
+	if !savesSlots(cmd) {
+		log.Warnf("slot cache: %s: keepInUse.saveContext needs --slot-save-path in its command, so its chats are not saved", model)
+		return
+	}
+	slots, err := listSlots(proxy)
+	if err != nil {
+		log.Warnf("slot cache: %s: could not list its slots: %v", model, err)
+		return
+	}
+	sig := cacheSignature(cmd)
+	var saved []savedSlot
+	for _, id := range slots {
+		if slotTokens(proxy, id) == 0 {
+			continue // nothing in it
+		}
+		file := slotFile(model, id)
+		t0 := time.Now()
+		if err := slotAction(proxy, id, "save", file); err != nil {
+			log.Warnf("slot cache: %s slot %d: save failed: %v", model, id, err)
+			continue
+		}
+		saved = append(saved, savedSlot{slot: id, file: file, sig: sig, at: time.Now(), temp: true})
+		log.Infof("slot cache: %s slot %d saved before the swap in %s", model, id, time.Since(t0).Round(time.Millisecond))
+	}
+	if len(saved) > 0 {
+		slotCache.Lock()
+		slotCache.pending[model] = saved
+		slotCache.Unlock()
+	}
+}
+
+// removeSlotFile deletes a used swap save. Argos can only do that when it sees
+// the --slot-save-path folder; otherwise (another PC) the next save of the same
+// slot writes over it.
+func removeSlotFile(cmd, file string) {
+	words := strings.Fields(strings.ReplaceAll(cmd, "\\\n", " "))
+	for i, w := range words {
+		name, dir, eq := strings.Cut(strings.Trim(w, `"'`), "=")
+		if name != "--slot-save-path" {
+			continue
+		}
+		if !eq && i+1 < len(words) {
+			dir = words[i+1]
+		}
+		if dir = strings.Trim(dir, `"'`); dir != "" {
+			_ = os.Remove(filepath.Join(dir, file))
+		}
+		return
+	}
+}
 
 // listSlots asks llama-server for its slot ids (GET /slots).
 func listSlots(proxy string) ([]int, error) {

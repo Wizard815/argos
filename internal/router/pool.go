@@ -212,6 +212,11 @@ type poolSwapper struct {
 	holdBack                   bool
 	holdTemp, holdCPU, holdRAM float64
 
+	// keep in use and night only (keepinuse.go)
+	keep     map[string]bool
+	keepIdle time.Duration
+	night    config.NightOnlyConfig
+
 	busy     map[string]int
 	lastUsed map[string]time.Time
 	// protectWaits: a model used within protect is not unloaded for another
@@ -326,6 +331,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 	for _, id := range pc.Persistent {
 		p.persistent[id] = true
 	}
+	p.initKeep(pc)
 	for _, id := range pc.CPUFallback {
 		p.cpuFallback[id] = true
 	}
@@ -1127,6 +1133,8 @@ func (p *poolSwapper) rank(ids []string) {
 	now := p.now()
 	tier := func(id string) int {
 		switch {
+		case p.inUse(id):
+			return 3 // keep in use: only when nothing else makes room
 		case p.busy[id] > 0:
 			return 2
 		case now.Sub(p.lastUsed[id]) < p.protect:
@@ -1297,6 +1305,7 @@ func (p *poolSwapper) OnServeDone(id string) {
 		delete(p.busy, id)
 	}
 	p.lastUsed[id] = p.now()
+	p.carryUse(id)
 }
 
 // OnSwapDone implements scheduler.UsageObserver.
@@ -1420,7 +1429,7 @@ func (p *poolSwapper) homeward(node string, running []string) []string {
 	defer p.mu.RUnlock()
 	var out []string
 	for _, id := range running {
-		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] || p.isAuto(id) {
+		if p.persistent[id] || p.busy[id] > 0 || p.inUse(id) || p.cpuOnly[id] || p.isAuto(id) {
 			continue // an "auto" model has no home: Argos chose where it runs
 		}
 		cards := p.placed[id]

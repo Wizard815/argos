@@ -424,6 +424,13 @@ type PoolConfig struct {
 	// should.
 	DipGuard DipGuardConfig `yaml:"dipGuard"`
 
+	// KeepInUse keeps a model on its GPUs while it is being used (a game, a
+	// long working session), and saves its chats around a swap.
+	KeepInUse KeepInUseConfig `yaml:"keepInUse"`
+
+	// NightOnly keeps heavy work to set hours.
+	NightOnly NightOnlyConfig `yaml:"nightOnly"`
+
 	// CPUFallback lists models that run on the CPU when they do not fit on
 	// the GPUs beside what is loaded, instead of unloading it: small helpers
 	// such as the assistant's chat and embedding models. They are started
@@ -435,6 +442,86 @@ type PoolConfig struct {
 	// runs on the first machine in its list where it fits, never split
 	// across machines. Default: every model on this machine only.
 	Nodes PoolNodesConfig `yaml:"nodes"`
+}
+
+// KeepInUseConfig is the pool's keep-in-use list.
+type KeepInUseConfig struct {
+	// Models (by ID or alias) are not unloaded for another model's request
+	// while in use: that request goes to another GPU with room, else waits.
+	// A model in this list may still unload another one in it.
+	Models []string `yaml:"models"`
+
+	// IdleMinutes after its last request a model is no longer in use.
+	// Default 30.
+	IdleMinutes int `yaml:"idleMinutes"`
+
+	// SaveContext saves a listed model's chats (its llama-server slots) when
+	// it is unloaded for another model, loads them back at its next start and
+	// removes the files. Needs --slot-save-path. Default true.
+	SaveContext *bool `yaml:"saveContext"`
+}
+
+// Saves reports whether SaveContext is on (the default).
+func (k KeepInUseConfig) Saves() bool { return k.SaveContext == nil || *k.SaveContext }
+
+// Idle is IdleMinutes with its default.
+func (k KeepInUseConfig) Idle() time.Duration {
+	if k.IdleMinutes > 0 {
+		return time.Duration(k.IdleMinutes) * time.Minute
+	}
+	return KeepInUseDefaultIdleMinutes * time.Minute
+}
+
+const KeepInUseDefaultIdleMinutes = 30
+
+// NightOnlyConfig holds work back outside the night hours: a request that
+// would have to load a model waits for From, when it is for a listed model, or
+// when a listed app sends it with low priority. A model already loaded serves
+// it at any hour.
+type NightOnlyConfig struct {
+	// Models by ID or alias.
+	Models []string `yaml:"models"`
+
+	// Apps by API key name or X-Argos-App.
+	Apps []string `yaml:"apps"`
+
+	// From and To are the hours as HH:MM, and may cross midnight.
+	// Default 23:00 to 07:00.
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
+
+	// Timezone is an IANA name such as America/Detroit. Empty is Argos's own
+	// clock, which is UTC in most containers.
+	Timezone string `yaml:"timezone"`
+}
+
+const (
+	NightOnlyDefaultFrom = "23:00"
+	NightOnlyDefaultTo   = "07:00"
+)
+
+// Open reports whether t is inside the night hours.
+func (n NightOnlyConfig) Open(t time.Time) bool {
+	if n.Timezone != "" {
+		if loc, err := time.LoadLocation(n.Timezone); err == nil {
+			t = t.In(loc)
+		}
+	}
+	from, to := clockMinutes(n.From, NightOnlyDefaultFrom), clockMinutes(n.To, NightOnlyDefaultTo)
+	now := t.Hour()*60 + t.Minute()
+	if from <= to {
+		return now >= from && now < to
+	}
+	return now >= from || now < to
+}
+
+// clockMinutes is HH:MM as minutes after midnight; def when s is not one.
+func clockMinutes(s, def string) int {
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		t, _ = time.Parse("15:04", def)
+	}
+	return t.Hour()*60 + t.Minute()
 }
 
 // PoolNodesConfig is the pool's machine lists.

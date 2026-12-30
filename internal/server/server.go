@@ -322,6 +322,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	}
 
 	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
+	setSlotCacheLog(proxylog)
 	s := &Server{
 		cfg:           cfg,
 		muxlog:        muxlog,

@@ -60,8 +60,9 @@ func (s *Server) modelID(target string) string {
 // configured order.
 func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
 	reach, _ := s.local.(router.ReachGuard)
+	busy, _ := s.local.(router.InUseGuard)
 	usable := make([]string, 0, len(targets))
-	var rest []string
+	var waits, rest []string
 	for _, t := range targets {
 		id := s.modelID(t)
 		switch {
@@ -70,11 +71,13 @@ func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
 			rest = append(rest, t)
 		case f.cooling(id):
 			rest = append(rest, t)
+		case busy != nil && busy.WaitsForInUse(id):
+			waits = append(waits, t) // its GPU is kept for a model in use
 		default:
 			usable = append(usable, t)
 		}
 	}
-	return append(usable, rest...)
+	return append(append(usable, waits...), rest...)
 }
 
 // serveFailover sends r (which names targets[0]) down the chain, and on to the
