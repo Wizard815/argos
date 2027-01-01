@@ -9392,6 +9392,7 @@ function renderLive() {
   const table = h("table");
   renderTable(table, [
     { label: "Model", cell: (m) => h("td", { class: "cell-model", "data-model": m.id, title: `${m.id}\nRight-click: the model's menu` }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
+    { label: "Block", cell: (m) => h("td", { class: "actions" }, btn(m.blocked ? "Unblock" : "Block", () => blockModel(m), m.blocked ? "sm primary" : "sm")) },
     { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m),
       m.blocked ? h("span", { class: "pill bad", title: "Nothing may load it until you press Unblock" }, "blocked") : null) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
@@ -9407,7 +9408,6 @@ function renderLive() {
     { label: "", cell: (m) => h("div", { class: "chips" }, m.persistent && h("span", { class: "chip" }, "kept loaded"),
       m.one_at_a_time && h("span", { class: "chip", title: "one request at a time; the rest wait in Argos, in order" }, "one at a time"),
       m.answer_first && h("span", { class: "chip", title: "a long new prompt waits while another chat on this model is answering" }, "answer first"), m.protected && h("span", { class: "chip", title: `Used in the last ${span(P.protect_seconds)}: ${P.protect_waits === false ? "it is evicted last when another model needs room" : "it stays loaded, and a request for another model that needs its room waits (Go next sends it anyway)"}. Ends on its own once the model sits idle that long.` }, "recently used")) },
-    { label: "Block", cell: (m) => h("td", { class: "actions" }, btn(m.blocked ? "Unblock" : "Block", () => blockModel(m), m.blocked ? "sm primary" : "sm")) },
     { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${mname(m.id)}` }, "⋯");
       b.addEventListener("click", () => liveMenu(b, m)); return h("td", { class: "actions" }, b); } },
   ], rows, { key: null }, "No models.");
