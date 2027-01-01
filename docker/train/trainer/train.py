@@ -206,6 +206,24 @@ def text_targets(model) -> list[str]:
     return out
 
 
+def prepare(a, dtype, device: str) -> tuple:
+    """(the base model with an empty LoRA on its text layers, those layers' names). train_unsloth.py replaces this."""
+    from peft import LoraConfig, get_peft_model
+
+    model, _cfg = load_model(a.base, dtype, device)
+    targets = text_targets(model)
+    if not targets:
+        return model, []
+    model.config.use_cache = False
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
+    lcfg = LoraConfig(r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
+                      task_type="CAUSAL_LM")
+    return get_peft_model(model, lcfg), targets
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True, help="Hugging Face folder of the base model (safetensors)")
@@ -231,7 +249,6 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     import torch
-    from peft import LoraConfig, get_peft_model
     from transformers import AutoTokenizer
 
     random.seed(a.seed)
@@ -259,19 +276,10 @@ def main(argv=None) -> int:
         return 2
 
     say("stage", stage="load", message=f"loading the base model on {device} ({a.dtype})")
-    model, _cfg = load_model(a.base, dtype, device)
-    targets = text_targets(model)
+    model, targets = prepare(a, dtype, device)
     if not targets:
         say("error", message="found no text layers to put a LoRA on")
         return 2
-    model.config.use_cache = False
-    if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        if hasattr(model, "enable_input_require_grads"):
-            model.enable_input_require_grads()
-    lcfg = LoraConfig(r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
-                      task_type="CAUSAL_LM")
-    model = get_peft_model(model, lcfg)
     # the adapter learns in fp32 whatever the base is in; only the base runs in fp16
     for p in model.parameters():
         if p.requires_grad:

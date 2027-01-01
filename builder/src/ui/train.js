@@ -47,8 +47,12 @@ function renderTrainTab() {
   const save = async (patch, msg) => {
     try { TR.state.settings = (await api("PUT", "/api/train/settings", patch)).settings; if (msg) toast(msg, "ok"); renderTrainTab(); } catch (e) { fail(e); }
   };
-  const status = !t.up ? h("span", { class: "pill bad" }, "argos-train not answering")
-    : t.busy ? h("span", { class: "pill warn" }, "training now") : h("span", { class: "pill ok" }, "argos-train ready");
+  const node = s.engine === "unsloth" ? "argos-train-unsloth" : "argos-train";
+  const status = !t.up ? h("span", { class: "pill bad" }, `${node} not answering`)
+    : t.busy ? h("span", { class: "pill warn" }, "training now") : h("span", { class: "pill ok" }, `${node} ready`);
+  const engine = h("select", { "aria-label": "Train with" }, (st.trainers || []).map((n) =>
+    h("option", { value: n.engine, selected: s.engine === n.engine }, `${n.label}${n.up ? "" : " (off)"}`)));
+  engine.addEventListener("change", async () => { await save({ engine: engine.value }); loadTrainTab(); });
   const allowed = h("div", { class: "row nowrap", style: "gap:10px" },
     trainSwitch(s.enabled, "Training allowed", (on) => save({ enabled: on }, on ? "Training allowed." : "Training switched off.")),
     h("div", {}, h("b", {}, s.enabled ? "Training allowed" : "Training is off"),
@@ -93,8 +97,8 @@ function renderTrainTab() {
     } catch (err) { fail(err); e.target.disabled = false; }
   }, "primary", "play");
   go.disabled = !s.enabled || !t.up || !!t.busy;
-  const why = !s.enabled ? "Turn on Training allowed first." : !t.up ? (t.error || "argos-train isn't answering.")
-    : t.busy ? "argos-train is busy with another run." : !st.key_set ? `Set ${s.key_env} in the Argos container to argos-train's TRAIN_KEY.` : "";
+  const why = !s.enabled ? "Turn on Training allowed first." : !t.up ? (t.error || `${node} isn't answering.`)
+    : t.busy ? `${node} is busy with another run.` : !st.key_set ? `Set ${s.key_env} in the Argos container to the trainer's TRAIN_KEY.` : "";
 
   fill($("#trMain"),
     h("div", { class: "grid2" },
@@ -103,6 +107,7 @@ function renderTrainTab() {
         h("div", { class: "stack" },
           allowed,
           h("div", { class: "fields" },
+            h("label", { class: "field wide" }, h("span", {}, "Train with"), engine),
             h("div", { class: "field wide" }, h("span", {}, "Conversations"), h("div", { class: "row", style: "gap:8px" }, src,
               (TR.src || "overseer") === "upload" ? file : btn("Count them", preview, "sm", "search"),
               (TR.src === "upload" && TR.data) ? h("span", { class: "pill ok" }, `using ${TR.filename}`) : null), count),
@@ -143,6 +148,7 @@ function trainSettingsCard(s, save) {
       h("label", { class: "field" }, h("span", {}, "Number format"), dtype, h("span", { class: "hint", style: "margin:0" }, "fp16 on the MI50: it has no bf16 hardware.")),
       h("label", { class: "field row nowrap", style: "flex-direction:row;align-items:center;gap:8px" }, freeIn, h("span", {}, "Unload the models on that card first")),
       txtIn("trainer_url", "argos-train address", "", "http://argos-train:8196"),
+      txtIn("unsloth_url", "Unsloth trainer address", "", "http://argos-train-unsloth:8196"),
       txtIn("key_env", "Trainer key (env name)", "The name of an environment variable in Argos, never the key."),
       txtIn("overseer_url", "Overseer address", "", "http://overseer:8099"),
       txtIn("overseer_token_env", "Overseer token (env name)", "A read token: docker exec overseer /overseer token add argos read"),

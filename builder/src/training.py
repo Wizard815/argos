@@ -28,7 +28,9 @@ MAX_DATA_BYTES = 256 * 2 ** 20
 # FAITH's main model (2026-12-13). Training it in fp16 needs most of a 32 GB MI50; E4B is the fallback.
 DEFAULTS: dict[str, Any] = {
     "enabled": False,          # Training allowed: off until the cards have the cooling for hours at full load
+    "engine": "argos",         # which trainer runs: Argos's own (argos-train) or the Unsloth node
     "trainer_url": "http://argos-train:8196",
+    "unsloth_url": "http://argos-train-unsloth:8196",
     "key_env": "ARGOS_TRAIN_KEY",
     "base_repo": "google/gemma-4-12B-it",
     "card": "0",               # the GPU number (rocm-smi / HIP numbering) training uses
@@ -58,6 +60,20 @@ URL_RE = re.compile(r"^https?://[^\s/]+(/[^\s]*)?$")
 ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 NUMS = {"max_temp": (0, 110), "rank": (1, 256), "epochs": (0.05, 20), "lr": (1e-7, 1e-2), "ctx": (128, 32768),
         "accum": (1, 256)}
+
+
+# The trainers Argos can call. Both speak the same HTTP API (docker/train/trainer/server.py).
+ENGINES = {
+    "argos": {"label": "Argos trainer", "url": "trainer_url", "name": "argos-train",
+              "start": "docker compose -f docker/train/docker-compose.yml up -d"},
+    "unsloth": {"label": "Unsloth", "url": "unsloth_url", "name": "argos-train-unsloth",
+                "start": "docker compose -f docker/train/docker-compose.yml --profile unsloth up -d"},
+}
+
+
+def for_engine(s: dict, engine: str) -> dict:
+    """The settings pointed at one trainer (a job is followed on the trainer that started it)."""
+    return {**s, "engine": engine if engine in ENGINES else "argos"}
 
 
 class TrainError(ValueError):
@@ -95,7 +111,11 @@ def clean_settings(d: dict, old: Optional[dict] = None) -> dict:
             if not REPO_RE.match(v) or ".." in v:
                 raise TrainError("base model: a Hugging Face repo id like google/gemma-4-12B-it")
             out[k] = v
-        elif k in ("trainer_url", "overseer_url"):
+        elif k == "engine":
+            if v not in ENGINES:
+                raise TrainError("trainer: argos or unsloth")
+            out[k] = v
+        elif k in ("trainer_url", "unsloth_url", "overseer_url"):
             v = str(v).strip().rstrip("/")
             if v and not URL_RE.match(v):
                 raise TrainError(f"{k}: an http:// or https:// address")
@@ -166,8 +186,12 @@ class Trainer:
         self.http = http
 
     @property
+    def engine(self) -> dict:
+        return ENGINES.get(self.s.get("engine") or "argos", ENGINES["argos"])
+
+    @property
     def url(self) -> str:
-        return self.s["trainer_url"].rstrip("/")
+        return self.s[self.engine["url"]].rstrip("/")
 
     def key(self) -> str:
         return self.env.get(self.s.get("key_env") or "", "")
@@ -177,8 +201,8 @@ class Trainer:
             h = self.http("GET", self.url + "/health", timeout=3.0)
             return {"up": True, **(h if isinstance(h, dict) else {})}
         except (TrainError, OSError, ValueError) as e:
-            return {"up": False, "error": f"argos-train isn't answering at {self.url} ({e}). Start it: "
-                                          "docker compose -f docker/train/docker-compose.yml up -d"}
+            return {"up": False, "error": f"{self.engine['name']} isn't answering at {self.url} ({e}). Start it: "
+                                          f"{self.engine['start']}"}
 
     def job(self, jid: str) -> dict:
         return self.http("GET", f"{self.url}/jobs/{urllib.parse.quote(jid)}", token=self.key(), timeout=5.0)
@@ -251,7 +275,7 @@ def record(store, job: dict, **extra) -> dict:
     jobs = store.get_settings().get(JOBS_KEY)
     jobs = jobs if isinstance(jobs, list) else []
     row = next((j for j in jobs if j.get("id") == job.get("id")), None)
-    keep = {k: job.get(k) for k in ("id", "name", "base_repo", "card", "state", "message", "started", "ended")}
+    keep = {k: job.get(k) for k in ("id", "name", "base_repo", "card", "state", "message", "started", "ended", "engine")}
     keep["info"] = {k: v for k, v in (job.get("info") or {}).items()
                     if k in ("conversations", "learned_tokens", "steps", "val_loss", "out", "bytes", "seconds")}
     if job.get("last"):

@@ -31,6 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.environ.get("MODELS_DIR", "/models")
 WORK = os.environ.get("WORK_DIR", "/work")
 KEY = os.environ.get("TRAIN_KEY", "")
+ENGINE = os.environ.get("TRAIN_ENGINE", "argos")  # what this trainer trains with, as /health says it
+SCRIPT = os.environ.get("TRAIN_SCRIPT", "train.py")
 OUT_SUBDIR = os.environ.get("TRAIN_OUT_SUBDIR", "loras/house")
 MAX_BODY = int(os.environ.get("TRAIN_MAX_BODY_MB", "512")) * 2 ** 20
 KEEP_JOBS = 30
@@ -203,7 +205,7 @@ class Trainer:
 
     def _run_train(self, job: Job, folder: str) -> int:
         s = job.spec["settings"]
-        argv = [sys.executable, os.path.join(HERE, "train.py"), "--base", folder, "--base-repo", job.spec["base_repo"],
+        argv = [sys.executable, os.path.join(HERE, SCRIPT), "--base", folder, "--base-repo", job.spec["base_repo"],
                 "--data", os.path.join(job.work, "sft.jsonl"), "--out", out_path(job.spec["name"]),
                 "--work", job.work, "--stop-file", job.stop_file, "--dtype", s.get("dtype", "fp16")]
         for k in SETTINGS:
@@ -289,7 +291,7 @@ def make_handler(trainer: Trainer):
             if p == "/health":
                 cur = trainer.current
                 busy = bool(cur and cur.state in ("queued", "downloading", "running"))
-                return self._send(200, {"ok": True, "busy": busy, "job": cur.view() if busy else None})
+                return self._send(200, {"ok": True, "engine": ENGINE, "busy": busy, "job": cur.view() if busy else None})
             if not self._authed():
                 return self._send(401, {"error": "send the trainer key (TRAIN_KEY)"})
             if p == "/jobs":

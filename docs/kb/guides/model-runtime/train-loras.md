@@ -39,6 +39,18 @@ while **Training allowed** is on.
 4. Turn on **Training allowed** once the card's cooling can take hours at
    full load.
 
+## The Unsloth node
+
+A second trainer, `argos-train-unsloth`, runs the same jobs with Unsloth loading the model. **Train with** picks
+which one a run goes to; only one run at a time across both. Argos's own trainer is the default.
+
+```sh
+ARGOS_TRAIN_KEY=... MODELS_DIR=/mnt/user/models RENDER_GID=$(stat -c %g /dev/dri/renderD128) \
+  docker compose -f docker/train/docker-compose.yml --profile unsloth up -d --build
+```
+
+Build argos-train first: this image sits on top of it. Not yet tried on an MI50.
+
 ## A run
 
 - **Conversations:** **From Overseer** fetches its SFT set (personal data
@@ -80,5 +92,5 @@ MI50 has no bf16 hardware.
 - **The LoRA changes nothing**: too few conversations, or too few passes.
   Overseer's **Ready to train?** graph says how many it has. A few hundred
   good conversations is the least that shows.
-- **Unsloth and Axolotl** are not used: they don't support the MI50 (gfx906).
-  argos-train uses Hugging Face PEFT on mixa3607's gfx906 PyTorch build.
+- **Which trainer:** argos-train uses Hugging Face PEFT on mixa3607's gfx906 PyTorch build. Unsloth's docs list
+  the MI50 for 16-bit LoRA; the Unsloth node uses it. Axolotl is not used.

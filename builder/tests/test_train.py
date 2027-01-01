@@ -245,3 +245,21 @@ def test_Train_shows_the_tools_in_the_prompt_and_trains_liquid_layers():
         assert rx.match(name), name
     assert not any(k in "model.vision_tower.layers.0.self_attn.out_proj" for k in []) and any(
         k in "model.vision_tower.layers.0.self_attn.out_proj" for k in tr.NOT_TEXT), "vision stays untouched"
+
+
+def test_Train_unsloth_node_is_picked_by_engine(client, env, trainer):
+    s = T.clean_settings({"engine": "unsloth", "unsloth_url": trainer["url"] + "/"})
+    assert T.Trainer(s, env=env).url == trainer["url"]
+    assert T.Trainer(T.for_engine(s, "argos"), env=env).url == s["trainer_url"]
+    with pytest.raises(T.TrainError):
+        T.clean_settings({"engine": "axolotl"})
+    r = client.put("/api/train/settings", json={"enabled": True, "engine": "unsloth", "unsloth_url": trainer["url"],
+                                                "trainer_url": "http://127.0.0.1:9", "free_card": False})
+    assert r.status_code == 200
+    nodes = {n["engine"]: n["up"] for n in client.get("/api/train").get_json()["trainers"]}
+    assert nodes == {"argos": False, "unsloth": True}
+    job = client.post("/api/train/start", json={"name": "u1", "source": "upload", "data": ROWS}).get_json()["job"]
+    # the job is still followed on the node that started it after the choice changes
+    client.put("/api/train/settings", json={"engine": "argos"})
+    trainer["gate"].set()
+    assert _wait(client, job["id"])["state"] == "done"

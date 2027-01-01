@@ -23,6 +23,11 @@ def _trainer(s=None) -> T.Trainer:
     return T.Trainer(s or _settings(), env=ENV)
 
 
+def _trainer_for(jid: str) -> T.Trainer:
+    row = next((j for j in T.recorded(ctx().store) if j.get("id") == jid), None) or {}
+    return _trainer(T.for_engine(_settings(), row.get("engine") or "argos"))
+
+
 def _engine() -> str:
     return (ctx().settings.get("integrations") or {}).get("engine_url") or ""
 
@@ -32,7 +37,8 @@ def train_state():
     """Settings, the trainer's state (up, busy, its current job) and the jobs run so far."""
     s = _settings()
     t = _trainer(s)
-    return ok(settings=s, suggested=T.SUGGESTED_BASES, trainer=t.health(), key_set=bool(t.key()),
+    nodes = [{**_trainer(T.for_engine(s, k)).health(), "engine": k, "label": v["label"]} for k, v in T.ENGINES.items()]
+    return ok(settings=s, suggested=T.SUGGESTED_BASES, trainer=t.health(), trainers=nodes, key_set=bool(t.key()),
               overseer_token_set=bool(ENV.get(s.get("overseer_token_env") or "", "")),
               jobs=T.recorded(ctx().store))
 
@@ -95,9 +101,11 @@ def train_start():
     t = _trainer(s)
     h = t.health()
     if not h.get("up"):
-        return err(h.get("error") or "argos-train isn't answering", 502)
-    if h.get("busy"):
-        return err("argos-train is already training; stop that job or wait for it", 409)
+        return err(h.get("error") or f"{t.engine['name']} isn't answering", 502)
+    # one run at a time across both trainers: they share the cards
+    for k, v in T.ENGINES.items():
+        if _trainer(T.for_engine(s, k)).health().get("busy"):
+            return err(f"{v['name']} is already training; stop that job or wait for it", 409)
     if not t.key():
         return err(f"No trainer key: set {s['key_env']} in the Argos container to the TRAIN_KEY argos-train uses", 400)
     try:
@@ -121,7 +129,7 @@ def train_start():
         job = t.start(spec)
     except T.TrainError as e:
         return err(str(e), 409 if "already" in str(e) else 400)
-    T.record(c.store, job, source=where)
+    T.record(c.store, job, source=where, engine=s["engine"])
     c.event("train", f"training LoRA “{name}” on card {s['card']} from {good} conversations ({where})",
             data={"job": job.get("id"), "freed": freed})
     return ok(job=job, conversations=good, bad_lines=bad, freed=freed, note=note)
@@ -132,7 +140,7 @@ def train_job(jid: str):
     """One job, live from the trainer (steps and log). When it has just finished, its LoRA gets a note."""
     c = ctx()
     try:
-        job = _trainer().job(jid)
+        job = _trainer_for(jid).job(jid)
     except T.TrainError as e:
         row = next((j for j in T.recorded(c.store) if j.get("id") == jid), None)
         if row:
@@ -175,7 +183,7 @@ def _note_lora(job: dict, source: str) -> None:
 @bp.post("/api/train/jobs/<jid>/stop")
 def train_stop(jid: str):
     try:
-        r = _trainer().stop(jid)
+        r = _trainer_for(jid).stop(jid)
     except (T.TrainError, OSError) as e:
         return err(str(e), 502)
     return ok(stopping=bool((r or {}).get("ok")))
