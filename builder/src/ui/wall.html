@@ -32,6 +32,7 @@ h2 { margin:0 0 4px; font-size:15px; color:var(--red); flex:none; }
 table { width:100%; border-collapse:collapse; font-size:14px; }
 td, th { text-align:left; padding:3px 8px 3px 0; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
 td:last-child, th:last-child { padding-right:0; text-align:right; }
+table:not(.words) td:last-child { white-space:nowrap; }
 .words td:last-child, .words th:last-child { text-align:left; }
 .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 th { color:var(--muted); font-weight:400; font-size:12px; border-top:0; padding-top:0; }
@@ -137,18 +138,43 @@ function render() {
     document.getElementById(t === "overview" ? "tabOverview" : "tabSchedule").setAttribute("aria-pressed", String(t === tab));
   });
   if (data) document.getElementById("main").replaceChildren.apply(document.getElementById("main"), tab === "overview" ? overview(data) : schedule(data));
+  trim();
+}
+// no half rows at the foot of a card: drop the ones that do not fit
+function trim() {
+  // hold each card at its height first, or a card shrinks as its rows go
+  var cards = Array.from(document.querySelectorAll(".card"));
+  var heights = cards.map(function (c) { return c.getBoundingClientRect().height; });
+  cards.forEach(function (c, i) { c.style.flex = "0 0 " + heights[i] + "px"; });
+  document.querySelectorAll(".card .body").forEach(function (b) {
+    var rows = b.querySelectorAll("table tr");
+    for (var i = rows.length - 1; i > 1 && b.scrollHeight > b.clientHeight; i--) rows[i].remove();
+  });
 }
 function load() {
   var when = document.getElementById("when");
+  fit();
   fetch(location.pathname.replace(/\/$/, "") + "/data", { cache: "no-store" })
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (d) { data = d; render(); when.textContent = "updated " + new Date().toLocaleTimeString(); when.className = ""; })
     .catch(function () { when.textContent = "Argos is not answering" + (data ? ", showing the last reading" : ""); when.className = "bad"; })
     .finally(function () { setTimeout(load, 5000); });
 }
+// Inside Home Assistant's iframe card the frame is as tall as it is wide, taller than the screen.
+// Same origin, so cut the card to the room below HA's tab bar; opened on its own this does nothing.
+function fit() {
+  try {
+    var f = window.frameElement;
+    if (!f) return;
+    var box = f.parentElement, up = window.parent;
+    var h = Math.floor(up.innerHeight - box.getBoundingClientRect().top - up.scrollY) - 2;
+    if (h > 200 && Math.abs(box.getBoundingClientRect().height - h) > 1) box.style.paddingTop = h + "px";
+  } catch (e) {}
+}
+try { window.parent.addEventListener("resize", fit); } catch (e) {}
 document.getElementById("tabOverview").onclick = function () { tab = "overview"; render(); };
 document.getElementById("tabSchedule").onclick = function () { tab = "schedule"; render(); };
-render(); load();
+fit(); render(); load();
 </script>
 </body>
 </html>
