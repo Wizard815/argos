@@ -21,7 +21,7 @@ def client(tmp_path, monkeypatch):
 OUTSIDE = {"environ_base": {"REMOTE_ADDR": "192.168.1.50"}}
 
 
-def test_wall_opens_without_login_and_only_reads(client, monkeypatch):
+def test_wall_opens_without_login_and_reads(client, monkeypatch):
     monkeypatch.setenv("ARGOS_WALL_TOKEN", TOKEN)
     assert client.get(f"/wall/{TOKEN}", **OUTSIDE).status_code == 200
     d = client.get(f"/wall/{TOKEN}/data", **OUTSIDE).get_json()
@@ -39,3 +39,13 @@ def test_wall_is_off_or_refused(client, monkeypatch, env, sent):
         monkeypatch.setenv("ARGOS_WALL_TOKEN", env)
     assert client.get(f"/wall/{sent}", **OUTSIDE).status_code == 404
     assert client.get(f"/wall/{sent}/data", **OUTSIDE).status_code == 404
+
+
+def test_wall_model_menu(client, monkeypatch):
+    monkeypatch.setenv("ARGOS_WALL_TOKEN", TOKEN)
+    base = f"/wall/{TOKEN}/do/qwen"
+    assert client.post(f"{base}/keep", json={"on": False}, **OUTSIDE).get_json()["persistent"] is False
+    assert client.post(f"{base}/one_at_a_time", json={"on": True}, **OUTSIDE).get_json()["one_at_a_time"] is True
+    assert client.post(f"{base}/dismiss", **OUTSIDE).status_code == 404  # only the menu's actions
+    assert client.post(f"/wall/{'x' * 32}/do/qwen/unload", **OUTSIDE).status_code == 404
+    assert "old" in [m["id"] for m in client.get(f"/wall/{TOKEN}/data", **OUTSIDE).get_json()["stopped"]]

@@ -1,10 +1,11 @@
-"""The wall page: Overview and Schedule, look-only, for a wall tablet or a dashboard iframe.
+"""The wall page: Overview and Schedule for a wall tablet or a dashboard iframe.
 
     GET /wall/<token>        the page
     GET /wall/<token>/data   what it shows
+    POST /wall/<token>/do/<model>/<action>   the Schedule menu: load, unload, keep, one_at_a_time, answer_first
 
-Off unless ARGOS_WALL_TOKEN (24 characters or more) is set. The token opens these two reads and nothing else, so
-it can sit in a dashboard's address: it is not an API key, and there is no route here that changes anything. It
+Off unless ARGOS_WALL_TOKEN (24 characters or more) is set. It is not an API key: it opens
+these reads and that model menu, nothing else. Whoever has the address can load and unload models. It
 needs no login cookie, which a browser does not send to a frame on another address.
 """
 from __future__ import annotations
@@ -20,8 +21,11 @@ from ..integrations import engine_api
 from ..telemetry import recent_requests
 from ..web import ctx, ok
 from .overview import PROBLEM_LEVELS, _engine, _pcs, _requests
+from .schedule import live_action
 
 bp = Blueprint("wall", __name__)
+
+ACTIONS = ("load", "unload", "keep", "one_at_a_time", "answer_first")
 
 UI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui")
 
@@ -66,8 +70,16 @@ def data(token: str):
             "gpus": [{k: g.get(k) for k in ("name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w")}
                      for g in p["gpus"]]} for p in _pcs(c, engine["nodes"])]
     return ok(at=time.time(), serving=callers.serving(c.store)["on"], connected=engine["connected"],
-              models=engine["models"], queue=engine["queue"], loading=engine["loading"], pcs=pcs,
+              models=engine["models"], stopped=engine["stopped"], queue=engine["queue"], loading=engine["loading"], pcs=pcs,
               running=running, recent=recent, last_hour=_requests(c, 1), day=_requests(c, 24),
               schedule=[{"ts": e["ts"], "level": e["level"], "message": e["message"]}
                         for e in c.store.list_events(kind="schedule", limit=8)],
               problems=[{"ts": e["ts"], "message": e["message"]} for e in problems[:5]])
+
+
+@bp.post("/wall/<token>/do/<path:model_id>/<action>")
+def do(token: str, model_id: str, action: str):
+    _check(token)
+    if action not in ACTIONS:
+        abort(404)
+    return live_action(model_id, action)  # the same code the Schedule page's menu runs
