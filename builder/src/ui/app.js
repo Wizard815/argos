@@ -9382,6 +9382,7 @@ function renderLive() {
     return fill(el, h("div", { class: "card" }, h("div", { class: "empty" }, h("b", {}, `The engine is using the “${P.router || "group"}” router.`), h("br"),
       "Turn scheduling on in the Plan tab. The engine switches to the pool router when it reloads.")), chatsNowCard(), requestsCard(L.requests, {}, { running: L.running }));
   }
+  for (const m of P.models) m.blocked = (L.blocked || []).includes(m.id);
   const byId = Object.fromEntries(P.models.map((m) => [m.id, m]));
   const running = P.models.filter((m) => m.state !== "stopped");
   // a model with no card of its own spreads over every card (llama.cpp's default split), as the engine counts it
@@ -9391,7 +9392,8 @@ function renderLive() {
   const table = h("table");
   renderTable(table, [
     { label: "Model", cell: (m) => h("td", { class: "cell-model", "data-model": m.id, title: `${m.id}\nRight-click: the model's menu` }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${segColor(m.id)}` }), mname(m.id))) },
-    { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m)) },
+    { label: "State", cell: (m) => h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, statePill(m.state), workPill(m),
+      m.blocked ? h("span", { class: "pill bad", title: "Nothing may load it until you press Unblock" }, "blocked") : null) },
     { label: "Runner", cell: (m) => { const r = (L.runners || {})[m.id];
       return r ? h("span", { class: "chip", title: `${r.task || ""} · ${(r.device || "").toUpperCase()} · Engines → Others` }, `${r.runner}${r.device ? ` · ${r.device}` : ""}`)
         : h("span", { class: "chip", title: "llama-server, on the default server" }, "llama.cpp"); } },
@@ -9405,6 +9407,7 @@ function renderLive() {
     { label: "", cell: (m) => h("div", { class: "chips" }, m.persistent && h("span", { class: "chip" }, "kept loaded"),
       m.one_at_a_time && h("span", { class: "chip", title: "one request at a time; the rest wait in Argos, in order" }, "one at a time"),
       m.answer_first && h("span", { class: "chip", title: "a long new prompt waits while another chat on this model is answering" }, "answer first"), m.protected && h("span", { class: "chip", title: `Used in the last ${span(P.protect_seconds)}: ${P.protect_waits === false ? "it is evicted last when another model needs room" : "it stays loaded, and a request for another model that needs its room waits (Go next sends it anyway)"}. Ends on its own once the model sits idle that long.` }, "recently used")) },
+    { label: "Block", cell: (m) => h("td", { class: "actions" }, btn(m.blocked ? "Unblock" : "Block", () => blockModel(m), m.blocked ? "sm primary" : "sm")) },
     { label: "", cell: (m) => { const b = h("button", { class: "icon-btn ghost", title: "Load, unload, keep loaded, logs, edit", "aria-label": `Actions for ${mname(m.id)}` }, "⋯");
       b.addEventListener("click", () => liveMenu(b, m)); return h("td", { class: "actions" }, b); } },
   ], rows, { key: null }, "No models.");
@@ -9819,6 +9822,18 @@ function bindLiveContextMenu(el) {
     liveMenu(t, m);
   });
 }
+/** Block a model (nothing may load it: requests, schedules and Load are refused) or unblock it. */
+async function blockModel(m, after = null) {
+  const on = !m.blocked;
+  if (on && m.state && m.state !== "stopped"
+    && !(await confirmBox(`Block ${mname(m.id)}? It unloads now${m.in_flight || m.busy ? " and the request it is answering is cut off" : ""}, and nothing can load it until you unblock it.`, "Block"))) return;
+  try {
+    await api("POST", `/api/schedule/live/${encodeURIComponent(m.id)}/block`, { on });
+    toast(on ? `${mname(m.id)} is blocked.` : `${mname(m.id)} can load again.`, "ok");
+  } catch (e) { fail(e); }
+  loadLive(true);
+  if (after) after();
+}
 function liveMenu(anchor, m, after = null) {  // after: what else to refresh once an action is done (Overview)
   const loaded = m.state === "ready" || m.state === "starting";
   const act = async (action, body, msg) => {
@@ -9836,6 +9851,8 @@ function liveMenu(anchor, m, after = null) {  // after: what else to refresh onc
     ? `reading a prompt${sl.total ? ` ${pct(sl.progress)} of ${num(sl.total, 0)}` : ""}` : `generating${sl.generated ? `, ${num(sl.generated, 0)} out at ${num(sl.gen_tokens_per_second || 0, 1)} t/s` : ""}`}`, icon: "activity", run: () => {} }));
   popMenu(anchor, [
     ...slotRows,
+    m.blocked ? { label: "Unblock (let it load again)", icon: "check", run: () => blockModel(m, after) }
+      : { label: "Block (nothing may load it)", icon: "x", run: () => blockModel(m, after) },
     loaded ? { label: "Unload model", icon: "square", run: () => act("unload", undefined, `Unloaded ${mname(m.id)}.`) }
       : { label: "Load now", icon: "play", run: () => act("load", undefined, `Loading ${mname(m.id)}…`) },
     m.persistent ? { label: "Keep loaded: off (may be unloaded for others)", icon: "x", run: () => act("keep", { on: false }, `${mname(m.id)} can be unloaded again.`) }

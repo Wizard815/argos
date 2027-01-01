@@ -400,7 +400,8 @@ def schedule_live():
         took["total"] = round(time.monotonic() - t0, 3)
         return ok(connected=True, error="", pool=pool, at=time.time(), real_gib=real, activity=activity, machines=pcs,
                   cpu=ctx().store.cpu_latest(), procs=procs, proc_errors=proc_errors, embedder=_embedder_now(),
-                  runners=runners, requests=requests, running=running_now, gone=gone, took=took, cpu_pcs=cpu_pcs)
+                  runners=runners, requests=requests, running=running_now, gone=gone, took=took, cpu_pcs=cpu_pcs,
+                  blocked=engine_api.blocked_models(url))
     except Exception as exc:  # noqa: BLE001
         return ok(connected=False, error=str(exc), pool=None, took={"total": round(time.monotonic() - t0, 3)})
 
@@ -622,6 +623,14 @@ def live_action(model_id, action):
         url = _engine_url()
     except ValueError as exc:
         return err(str(exc), 409)
+    if action == "block":
+        on = bool(body().get("on", True))
+        try:
+            engine_api.set_blocked(url, model_id, on)
+        except Exception as exc:  # noqa: BLE001
+            return err(f"the engine could not {'block' if on else 'unblock'} {model_id}: {exc}", 502)
+        c.event("schedule", f"{model_id} {'blocked: nothing may load it' if on else 'unblocked'}", data={"model": model_id})
+        return ok(blocked=on)
     if action == "dismiss":  # the crash note goes; the model is not started
         try:
             engine_api.clear_crashes(url, model_id)
@@ -638,6 +647,8 @@ def live_action(model_id, action):
     if action == "unload" and model_id not in states:
         return ok(already=True, message=f"{model_id} is not loaded")
     if action == "load":
+        if model_id in engine_api.blocked_models(url):
+            return err(f"{model_id} is blocked: unblock it first", 409)
         if model_id not in known:
             return err(f"the engine has no model called {model_id}", 404)
         if states.get(model_id) in ("ready", "starting"):

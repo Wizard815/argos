@@ -20,6 +20,10 @@ import (
 // offlineWhy says why model cannot start while something is offline, "" when
 // it can.
 func (s *Server) offlineWhy(model string) string {
+	// a blocked model is refused the same way, and selectors pass over it
+	if why := s.blockedWhy(model); why != "" {
+		return why
+	}
 	if g, ok := s.local.(router.OfflineGuard); ok {
 		return g.OfflineWhy(model)
 	}
@@ -30,6 +34,9 @@ func (s *Server) offlineWhy(model string) string {
 // request, preload, a page's Load button), it does not start on something
 // offline.
 func (s *Server) launchGuard(modelID string, argv, _ []string) error {
+	if why := s.blockedWhy(modelID); why != "" {
+		return errors.New(why)
+	}
 	if g, ok := s.local.(router.OfflineGuard); ok {
 		if why := g.OfflineLaunch(modelID, argv); why != "" {
 			return errors.New(why)

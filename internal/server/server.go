@@ -100,6 +100,10 @@ type Server struct {
 	modelModesMu sync.RWMutex
 	modelModes   map[string]string
 
+	// blocked are the models nothing may load (modelblock.go).
+	blockedMu sync.RWMutex
+	blocked   map[string]bool
+
 	// listed are the base models shown to outside clients anyway (see
 	// publiclist.go), kept in cfg.ModelTogglesFile. Guarded by listedMu.
 	listedMu   sync.RWMutex
@@ -403,6 +407,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 
 	s.restoreModelToggles(modes)
 	s.restoreListed()
+	s.restoreBlocked()
 	// Install the launch-time policy that applies each model's GPU mode. It is
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
@@ -596,6 +601,8 @@ func (s *Server) routes() {
 	mux.Handle("PUT /api/odysseus/model/{model}/profile", apiChain.ThenFunc(s.handleAPIOdysseusModelProfile))
 	mux.Handle("PUT /api/models/{model}/mode", apiChain.ThenFunc(s.handleAPIModelMode))
 	mux.Handle("GET /api/models/modes", apiChain.ThenFunc(s.handleAPIModelModes))
+	mux.Handle("GET /api/blocked", apiChain.ThenFunc(s.handleAPIModelBlocked))
+	mux.Handle("PUT /api/blocked/{model...}", apiChain.ThenFunc(s.handleAPIModelBlocked))
 	mux.Handle("PUT /api/models/{model}/listed", apiChain.ThenFunc(s.handleAPIModelListed))
 	mux.Handle("GET /api/models/listed", apiChain.ThenFunc(s.handleAPIModelListed))
 	mux.Handle("GET /api/models/public-list", apiChain.ThenFunc(s.handleAPIPublicList))

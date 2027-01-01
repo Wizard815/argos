@@ -53,6 +53,8 @@ type modelTogglesFile struct {
 	// Listed are the scanned base models shown in the model list anyway
 	// (see publiclist.go). Written by saveListedModels, kept by saveModelToggles.
 	Listed []string `json:"listed,omitempty"`
+	// Blocked are the models nothing may load (modelblock.go). Kept by saveModelToggles.
+	Blocked []string `json:"blocked,omitempty"`
 	// PublicList is how outside clients see the model list (publiclist.go):
 	// profile names and which base models show. Kept by saveModelToggles.
 	PublicList *publicListSettings `json:"public_list,omitempty"`
@@ -113,7 +115,7 @@ func saveModelToggles(path string, modes map[string]string) error {
 	togglesFileMu.Lock()
 	defer togglesFileMu.Unlock()
 	old := readTogglesFile(path)
-	return writeTogglesFile(path, modelTogglesFile{Modes: modes, Listed: old.Listed, PublicList: old.PublicList})
+	return writeTogglesFile(path, modelTogglesFile{Modes: modes, Listed: old.Listed, PublicList: old.PublicList, Blocked: old.Blocked})
 }
 
 // readTogglesFile is the file as it is, empty when missing or unreadable.

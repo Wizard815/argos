@@ -49,3 +49,17 @@ def test_wall_model_menu(client, monkeypatch):
     assert client.post(f"{base}/dismiss", **OUTSIDE).status_code == 404  # only the menu's actions
     assert client.post(f"/wall/{'x' * 32}/do/qwen/unload", **OUTSIDE).status_code == 404
     assert "old" in [m["id"] for m in client.get(f"/wall/{TOKEN}/data", **OUTSIDE).get_json()["stopped"]]
+
+
+def test_block_from_the_schedule_page_and_load_is_refused(client, monkeypatch):
+    from src.integrations import engine_api
+    blocked = []
+    monkeypatch.setattr(engine_api, "set_blocked", lambda url, m, on, timeout=60.0: blocked.append(m) if on else blocked.remove(m))
+    monkeypatch.setattr(engine_api, "blocked_models", lambda url, timeout=2.0: list(blocked))
+    monkeypatch.setattr(engine_api, "model_ids", lambda url, timeout=3.0: ["old"])
+    monkeypatch.setenv("ARGOS_WALL_TOKEN", TOKEN)
+    assert client.post("/api/schedule/live/old/block", json={"on": True}).get_json()["blocked"] is True
+    r = client.post(f"/wall/{TOKEN}/do/old/load", **OUTSIDE)
+    assert r.status_code == 409 and "blocked" in r.get_json()["error"]
+    assert client.post(f"/wall/{TOKEN}/do/old/block", **OUTSIDE).status_code == 404  # not on the wall
+    assert client.post("/api/schedule/live/old/block", json={"on": False}).get_json()["blocked"] is False

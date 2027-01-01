@@ -147,6 +147,9 @@ def _engine(c) -> dict:
     except Exception:  # noqa: BLE001 - no nodes, or an engine without them
         pass
     out["models"].sort(key=lambda m: (-m["busy"], m["id"] or ""))
+    blocked = set(engine_api.blocked_models(url))
+    for m in [*out["models"], *out["stopped"]]:
+        m["blocked"] = m["id"] in blocked
     from .. import places
     names = places.now(c.store, url)
     for m in out["models"]:

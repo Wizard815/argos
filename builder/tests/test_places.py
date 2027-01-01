@@ -36,3 +36,11 @@ def test_engine_messages():
     names = {"0": "RaidLab MI50 #1", "codebox-t400:0": "codebox T400"}
     assert places.rewrite("a loaded on GPU codebox-t400:0", names) == "a loaded on codebox T400"
     assert places.rewrite("b loaded on GPU 0,1", names) == "b loaded on RaidLab MI50 #1 + GPU 1"
+
+
+def test_blocked_models_from_an_engine(monkeypatch):
+    from src.integrations import engine_api
+    monkeypatch.setattr(engine_api, "_get", lambda url, timeout: {"ok": True, "blocked": ["big"]})
+    assert engine_api.blocked_models("http://e") == ["big"]
+    monkeypatch.setattr(engine_api, "_get", lambda url, timeout: (_ for _ in ()).throw(OSError("404")))
+    assert engine_api.blocked_models("http://e") == []
