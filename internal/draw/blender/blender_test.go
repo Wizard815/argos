@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,11 +22,10 @@ func TestBlender_ParseProgress(t *testing.T) {
 	}
 }
 
-// A stand-in "blender" shell script checks the arguments and progress path.
+// A stand-in "blender" checks the arguments and progress path.
 func TestBlender_ExecWithStandIn(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "blender")
-	os.WriteFile(fake, []byte("#!/bin/sh\nfor a; do last=$a; done\ngrep -q '\"v1\"' \"$last\" || exit 3\necho DTA-PROGRESS 1/1\n"), 0o755)
+	fake := useFakeBlender(t, "ok")
 	e := &Exec{Binary: fake, WorkDir: filepath.Join(dir, "work"), Timeout: 10 * time.Second}
 	var got []int
 	err := e.Run(context.Background(), Job{Drawing: "d.png", Out: dir, Variants: []Variant{{ID: "v1"}}},
@@ -43,11 +43,10 @@ func TestBlender_ExecWithStandIn(t *testing.T) {
 
 func TestBlender_ExecReportsFailure(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "blender")
-	os.WriteFile(fake, []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755)
+	fake := useFakeBlender(t, "fail")
 	e := &Exec{Binary: fake, WorkDir: dir}
-	if err := e.Run(context.Background(), Job{}, nil); err == nil {
-		t.Fatal("expected error")
+	if err := e.Run(context.Background(), Job{}, nil); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected Blender's own error, got %v", err)
 	}
 }
 

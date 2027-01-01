@@ -2,6 +2,8 @@ package blender
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -9,23 +11,59 @@ import (
 	"testing"
 )
 
-// fakeBlender writes front.png and model.glb for every variant in the job file.
-const fakeBlender = `#!/bin/sh
-for a in "$@"; do job="$a"; done
-python3 - "$job" <<'PY'
-import json, os, sys
-j = json.load(open(sys.argv[1]))
-for v in j["variants"]:
-    d = os.path.join(j["out"], v["id"]); os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, "front.png"), "wb").write(b"png " + v["id"].encode())
-    open(os.path.join(d, "model.glb"), "wb").write(b"glb")
-PY
-`
+// useFakeBlender makes this test binary stand in for Blender: run with the
+// variable set, it does what mode says instead of the tests. A shell script
+// would not start on Windows.
+func useFakeBlender(t *testing.T, mode string) string {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARGOS_FAKE_BLENDER", mode)
+	return bin
+}
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("ARGOS_FAKE_BLENDER"); mode != "" {
+		os.Exit(fakeBlender(mode))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeBlender writes front.png and model.glb for every variant in the job
+// file, its last argument, or fails.
+func fakeBlender(mode string) int {
+	if mode == "fail" {
+		fmt.Fprintln(os.Stderr, "boom")
+		return 1
+	}
+	raw, err := os.ReadFile(os.Args[len(os.Args)-1])
+	if err != nil {
+		return 3
+	}
+	var job struct {
+		Out      string    `json:"out"`
+		Variants []Variant `json:"variants"`
+	}
+	if json.Unmarshal(raw, &job) != nil || len(job.Variants) == 0 {
+		return 3
+	}
+	for i, v := range job.Variants {
+		dir := filepath.Join(job.Out, v.ID)
+		if os.MkdirAll(dir, 0o755) != nil ||
+			os.WriteFile(filepath.Join(dir, "front.png"), []byte("png "+v.ID), 0o644) != nil ||
+			os.WriteFile(filepath.Join(dir, "model.glb"), []byte("glb"), 0o644) != nil {
+			return 4
+		}
+		fmt.Printf("DTA-PROGRESS %d/%d\n", i+1, len(job.Variants))
+	}
+	return 0
+}
 
 func TestBlender_RemoteWorkerRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "blender")
-	os.WriteFile(bin, []byte(fakeBlender), 0o755)
+	bin := useFakeBlender(t, "ok")
 	wk := &Worker{Exec: &Exec{Binary: bin, WorkDir: filepath.Join(dir, "w")}, Token: "t0k", Dir: dir}
 	ts := httptest.NewServer(wk.Handler())
 	defer ts.Close()
