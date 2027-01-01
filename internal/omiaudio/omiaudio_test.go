@@ -242,3 +242,20 @@ func TestOmiAudio_StreamSendsReadyThenSegments(t *testing.T) {
 		t.Fatalf("second segment start %v", got[1]["start"])
 	}
 }
+
+func TestOmiAudio_FfmpegReadsOnlyAudioFiles(t *testing.T) {
+	args := strings.Join(ffmpegArgs("/tmp/x"), " ")
+	for _, want := range []string{"-format_whitelist " + ffmpegInputFormats, "-protocol_whitelist file", "-i /tmp/x"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("ffmpeg args %q lack %q", args, want)
+		}
+	}
+	if strings.Index(args, "-protocol_whitelist") > strings.Index(args, "-i ") {
+		t.Fatal("the whitelists must come before the input")
+	}
+	for _, bad := range []string{"hls", "concat", "pipe:0"} {
+		if strings.Contains(strings.Split(args, " pipe:1")[0], bad) {
+			t.Fatalf("ffmpeg args %q allow %q", args, bad)
+		}
+	}
+}

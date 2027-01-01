@@ -64,13 +64,17 @@ Needs scheduler access `control`:
 Settings -> Security -> a key -> **Scheduler access**:
 
 - `read` (default): GET only outside the model API: status, `/running`,
-  callers, the pool.
-- `control`: also POST/PUT/DELETE there: load, unload, keep, holds, the
-  serving switch, and `X-Argos-Priority: high`.
+  callers, the pool. Not `GET /unload`, which changes things.
+- `control`: also the actions above: load, unload, keep, holds, the loop
+  guard's stop and allow, the serving switch, `PUT /api/profiles/active`
+  (pick a saved profile), Images, and `X-Argos-Priority: high`.
 - `none`: the model API only.
 
-No key ever opens Settings -> Security, Providers or MCP servers; those need
-a logged-in browser.
+No key changes anything else. Profiles, settings, checklists, downloads,
+training, launches, runners, servers, Settings -> Security, Providers and MCP
+servers can run a command in Argos or send a stored token to another host, so
+they need a logged-in browser. A key that tries gets `403` with "log in to
+Argos".
 
 ## What goes wrong
 

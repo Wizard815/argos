@@ -190,6 +190,45 @@ def test_Security_a_control_key_never_runs_commands(app, client, outside):
     assert outside.get("/api/settings", headers=h).status_code == 200, "reading still works"
 
 
+def test_Security_a_control_key_changes_serving_and_nothing_else(app, client, outside):
+    """Scheduler access "control" is load, unload, keep, holds and the serving switch. The rest of /api can run a
+    command in Argos (a checklist, a profile's command line, rocm_smi, LD_PRELOAD) or send a stored token to another
+    host (hf_endpoint), so a key never changes it."""
+    h = _control_key(client)
+    client.put("/api/security/password", json={"new": "hunter22!"})
+    for method, path in (("POST", "/api/checklists"), ("POST", "/api/checklists/run"), ("POST", "/api/profiles"),
+                         ("PUT", "/api/settings/gpu"), ("PUT", "/api/settings/always"),
+                         ("PUT", "/api/settings/downloads"), ("POST", "/api/env-presets"), ("POST", "/api/train"),
+                         ("POST", "/api/convert"), ("POST", "/api/downloads"), ("POST", "/api/autotune"),
+                         ("PUT", "/api/power/profile"), ("DELETE", "/api/profiles/x")):
+        r = outside.open(path, method=method, json={}, headers=h)
+        assert r.status_code == 403 and "log in" in r.get_json()["error"], (method, path)
+    for method, path in (("POST", "/api/schedule/live/m/unload"), ("PUT", "/api/serving"),
+                         ("POST", "/api/requests/abc/next"), ("POST", "/api/guard/forget"),
+                         ("PUT", "/api/profiles/active"), ("POST", "/api/mcp"), ("POST", "/api/images/generate")):
+        assert outside.open(path, method=method, json={}, headers=h).status_code != 403, (method, path)
+
+
+def test_Security_a_read_key_does_not_unload(app, client, outside):
+    k = client.post("/api/security/keys", json={"name": "dash"}).get_json()["key"]
+    client.put("/api/security/password", json={"new": "hunter22!"})
+    h = {"Authorization": f"Bearer {k['key']}"}
+    assert outside.get("/unload", headers=h).status_code == 403, "llama-swap's GET /unload changes things"
+    assert outside.get("/running", headers=h).status_code != 403
+
+
+def test_Security_cross_site_requests_to_passed_through_apps_are_refused(app, client, outside):
+    """ComfyUI and a model server's own pages sit under the model API's prefixes, and the engine strips Origin."""
+    evil = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Origin": "https://evil.example"}
+    for path in ("/comfyui/prompt", "/upstream/m/slots/0?action=erase"):
+        assert outside.post(path, json={}, headers=evil).status_code == 403, path
+        assert outside.post(path, json={}, headers={"Sec-Fetch-Site": "same-origin"}).status_code != 403, path
+        assert outside.post(path, json={}).status_code != 403, "not a browser: " + path
+        assert outside.post(path, json={}, headers={**evil, "Authorization": "Bearer k"}).status_code != 403, path
+    assert outside.post("/v1/chat/completions", json={"model": "m"}, headers=evil).status_code != 403, \
+        "the model API itself is left to its key rules"
+
+
 def test_Security_cross_site_requests_are_refused(app, client, outside):
     # no password: every request is open, so a page on another site is the only thing in the way
     evil = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Origin": "https://evil.example"}
