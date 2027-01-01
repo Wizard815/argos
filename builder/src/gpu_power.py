@@ -39,6 +39,7 @@ from typing import Any, Callable, Optional
 
 KEY = "_power_profiles"        # {profile_id: {"on", "cap_w", "sclk_mhz"}}
 ENABLED_KEY = "_power_enabled"  # the main switch
+TOUCHED_KEY = "_power_touched"  # Argos changed a card, kept over a restart
 IDLE_KEY = "_power_idle"        # {"on", "cap_w", "sclk_mhz"}: the cards with no profile running
 
 CAP_RANGE = (50, 400)    # W; each card's own power1_cap_min/max narrow it further when applied
@@ -447,7 +448,9 @@ class Governor:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.touched = False     # Argos changed a card: stock is written back when nothing asks for anything
+        # Argos changed a card: stock is written back when nothing asks for anything. None: read from the store first
+        # (a restart must not leave a card capped for good)
+        self.touched: Optional[bool] = None
         self.hold: Optional[dict] = None
         self.last: dict[str, Any] = {}
         self._backend_key = None
@@ -485,6 +488,9 @@ class Governor:
             except Exception as exc:  # noqa: BLE001 - shown on the page
                 self.last = {"ts": time.time(), "backend": b.name, "error": f"could not read the GPUs: {exc}"}
                 return self.last
+            if self.touched is None:
+                self.touched = bool(store.get_settings().get(TOUCHED_KEY))
+            before = self.touched
             want, why = self.want(store, running_ids, cards)
             todo, held = decide(want or {}, cards, float(cfg.get("guard_c") or 95))
             errors = []
@@ -493,10 +499,15 @@ class Governor:
                     errors = b.apply(todo)
                 except Exception as exc:  # noqa: BLE001
                     errors = [str(exc)]
-                if len(errors) < len(todo):  # at least one card took it
-                    self.touched = any(w.get("cap_w") is not None or w.get("sclk_mhz") is not None for w in (want or {}).values())
-                    if log:
-                        log(f"GPU power: {why}" + (f" ({len(errors)} error(s))" if errors else ""))
+                if len(errors) < len(todo) and log:  # at least one card took it
+                    log(f"GPU power: {why}" + (f" ({len(errors)} error(s))" if errors else ""))
+            asks = any(w.get("cap_w") is not None or w.get("sclk_mhz") is not None for w in (want or {}).values())
+            if asks and (not todo or len(errors) < len(todo)):
+                self.touched = True
+            elif want and not asks and not held and not errors:
+                self.touched = False  # every card is back at stock; one held back or refused is tried again
+            if self.touched != before:
+                store.set_setting(TOUCHED_KEY, self.touched)
             self.last = {"ts": time.time(), "backend": b.name, "why": why, "applied": todo, "held": held, "errors": errors}
             return self.last
 

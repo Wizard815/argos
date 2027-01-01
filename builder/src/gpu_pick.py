@@ -85,12 +85,41 @@ def vars_for(cmd: LaunchCommand, cards: Optional[list[str]] = None) -> list[str]
     return [VARS_FOR[b] for b in backends_for(cmd, cards)]
 
 
+def _cuda_base() -> int:
+    """How many cards come before the first NVIDIA one. The telemetry numbers every card of the machine, AMD ones
+    first; CUDA counts only its own from 0, so GPU 2 next to two MI50s is CUDA's 0."""
+    ids = [int(c) for c, n in _cards.items() if c.isdigit() and _vendor(n) == "cuda"]
+    return min(ids) if ids and any(_vendor(n) == "rocm" for n in _cards.values()) else 0
+
+
+def _value(var: str, cards: list[str]) -> str:
+    """The picked cards as ``var`` counts them. Cards of the other maker are left out when both are picked."""
+    maker = {"HIP_VISIBLE_DEVICES": "rocm", "CUDA_VISIBLE_DEVICES": "cuda"}.get(var)
+    if maker:
+        makers = {c: _vendor(_cards.get(c, "")) for c in cards}
+        if maker in makers.values():
+            cards = [c for c in cards if makers[c] in (maker, None)]
+        if maker == "cuda":
+            base = _cuda_base()
+            cards = [str(int(c) - base) if makers[c] == "cuda" else c for c in cards]
+    return ",".join(cards)
+
+
+def cards_in(env: dict) -> list[str]:
+    """The cards these variables pin a model to, numbered as the telemetry (and the Builder's chips) numbers them."""
+    out: list[str] = []
+    for var in (PICK_VAR, *SELECTORS):
+        for c in str(env.get(var) or "").replace(" ", "").split(","):
+            if var == "CUDA_VISIBLE_DEVICES" and c.isdigit() and _vendor(_cards.get(str(int(c) + _cuda_base()), "")) == "cuda":
+                c = str(int(c) + _cuda_base())
+            if c and c not in out:
+                out.append(c)
+    return [c for c in out if c != "-1"] or out
+
+
 def picked(cmd: LaunchCommand) -> list[str]:
     """The cards this command is pinned to, however it says so."""
-    for var in (PICK_VAR, *SELECTORS):
-        if var in cmd.env:
-            return [c for c in cmd.env[var].replace(" ", "").split(",") if c]
-    return []
+    return cards_in(cmd.env)
 
 
 def apply_pick(cmd: LaunchCommand, cards: Optional[list]) -> LaunchCommand:
@@ -99,7 +128,7 @@ def apply_pick(cmd: LaunchCommand, cards: Optional[list]) -> LaunchCommand:
     for var in (PICK_VAR, *SELECTORS):
         cmd.env.pop(var, None)
     for var in vars_for(cmd, ids) if ids else ():
-        cmd.env[var] = ",".join(ids)
+        cmd.env[var] = _value(var, ids)
     return cmd
 
 
@@ -108,7 +137,7 @@ def resolve(cmd: LaunchCommand) -> LaunchCommand:
     pick = (cmd.env.pop(PICK_VAR, None) or "").replace(" ", "").strip(",")
     if pick and not any(v in cmd.env for v in SELECTORS):
         for var in vars_for(cmd, pick.split(",")):
-            cmd.env[var] = pick
+            cmd.env[var] = _value(var, pick.split(","))
     return cmd
 
 
@@ -122,5 +151,5 @@ def resolve_command(command: str) -> str:
         return command
 
 
-__all__ = ["PICK_VAR", "SELECTORS", "VARS_FOR", "apply_pick", "backends_for", "local_backends", "note_cards", "picked",
+__all__ = ["PICK_VAR", "SELECTORS", "VARS_FOR", "apply_pick", "backends_for", "cards_in", "local_backends", "note_cards", "picked",
            "resolve", "resolve_command", "vars_for"]

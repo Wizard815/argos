@@ -85,7 +85,7 @@ def command_parse():
         cmd = resolve_gpus(parse_command(d.get("command") or ""))  # an old ARGOS_GPUS shows as what it runs as
     except ValueError as exc:
         return err(str(exc))
-    return ok(**_with_always(_render(cmd, _format(d)), cmd, _format(d)), gpu_vars=gpu_vars_for(cmd, picked(cmd)))
+    return ok(**_with_always(_render(cmd, _format(d)), cmd, _format(d)), gpu_vars=gpu_vars_for(cmd, picked(cmd)), gpu_cards=picked(cmd))
 
 
 @bp.post("/api/command/build")
@@ -105,7 +105,8 @@ def command_build():
     if isinstance(d.get("gpus"), list):
         apply_pick(cmd, d["gpus"])
     out = _with_always(_render(cmd, _format(d)), cmd, _format(d))
-    out["gpu_vars"] = gpu_vars_for(cmd, picked(cmd))
+    out["gpu_cards"] = picked(cmd)
+    out["gpu_vars"] = gpu_vars_for(cmd, out["gpu_cards"])
     return ok(**out)
 
 

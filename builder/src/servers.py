@@ -381,6 +381,12 @@ class Servers:
         """What a prefab with no program of its own starts: the default server's."""
         for server in self.store.list_servers():
             if server.get("is_default"):
+                if server.get("kind") != LOCAL:
+                    # "remote-llama rocm" reads ROCM_SSH_HOST: only right when the container has it, for this very
+                    # server. Otherwise a plain llama-server, which each launch points at the server (on_server)
+                    name = str(server.get("gpu") or "").upper()
+                    if os.environ.get(f"{name}_SSH_HOST") != str(server.get("host") or "").rpartition("@")[2]:
+                        return ""
                 return launcher_for(server)
         return ""
 

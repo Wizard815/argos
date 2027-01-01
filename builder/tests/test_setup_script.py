@@ -187,3 +187,13 @@ def test_SetupScript_asks_for_the_web_page_password(tmp_path, reply, want):
     out = run_setup(work, answers("2", "rocm") + [reply])
     assert dotenv(work)["ARGOS_UI_PASSWORD"] == want
     assert ("The web page has no login" in out) == (want == "") and ('"admin"' in out) == (want == "admin")
+
+
+def test_SetupScript_a_rerun_keeps_both_backends_and_the_port_of_the_running_argos(tmp_path):
+    run_setup(tmp_path, answers("2", "both"))
+    env = dotenv(tmp_path)
+    assert env["HOST_MODELS_DIR"] == str(tmp_path / "models"), "Docker on the host needs the whole path"
+    out = run_setup(tmp_path, ["y"])
+    assert "backend   both" in out and "Keeping your files" in out
+    assert f"http://localhost:{env['ARGOS_PORT']}/" in out
+    assert dotenv(tmp_path) == env

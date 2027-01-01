@@ -31,7 +31,7 @@ func TestPool_RunsOnNamesThePC(t *testing.T) {
 	assert.Equal(t, AnyPC, p.runsOn("other"), "the default for profiles")
 	assert.Equal(t, "pc2", p.runsOn("small"), "its own list wins")
 
-	p.launcher["other"] = "pc2"
+	p.launcher = map[string]string{"other": "pc2"}
 	assert.Equal(t, "pc2", p.runsOn("other"), "started there over SSH")
 	p.launcher["other"] = "elsewhere"
 	assert.Equal(t, "", p.runsOn("other"))

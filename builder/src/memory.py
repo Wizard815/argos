@@ -613,9 +613,11 @@ class Memory:
         if not rows:
             return []
         if _np is not None:
-            stamp = (model, len(rows), max(r["id"] for r in rows))
+            # by the records themselves: two searches of different sources can have as many rows and the same last one
+            order = [r["id"] for r in rows]
+            stamp = (model, tuple(order))
             if not self._matrix or self._matrix[0] != stamp:
-                self._matrix = (stamp, [r["id"] for r in rows], _np.vstack([_np.frombuffer(r["vector"], dtype=_np.float32) for r in rows]))
+                self._matrix = (stamp, order, _np.vstack([_np.frombuffer(r["vector"], dtype=_np.float32) for r in rows]))
             _, ids, mat = self._matrix
             sims = mat @ _np.frombuffer(qv.tobytes(), dtype=_np.float32)
             pairs = list(zip(ids, (float(x) for x in sims)))

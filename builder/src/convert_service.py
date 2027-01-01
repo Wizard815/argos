@@ -275,6 +275,4 @@ class Worker:
             job["outputs"] = [os.path.relpath(p, self.models) for p in made]
         if s["delete_source"]:
             job["step"] = "removing the downloaded safetensors"
-            shutil.rmtree(s["source"], ignore_errors=True)
-            if s["base"] and (os.path.relpath(s["base"], self.models) + os.sep).startswith(DOWNLOAD_ROOT + os.sep):
-                shutil.rmtree(s["base"], ignore_errors=True)
+            shutil.rmtree(s["source"], ignore_errors=True)  # its base model's files stay: another LoRA may wait for them

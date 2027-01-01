@@ -15,8 +15,8 @@ A run counts only when the model loads, answers within the time limit and does n
 killed, written down with the reason, and the next config is tried. **The watcher** does that: it kills a launch
 that exits, stops writing to its log, or prints an out-of-memory or GPU error; an answer that takes too long to
 start, never writes anything, or repeats itself; and a benchmark or checklist that runs past its time or whose
-numbers make no sense. A setting that fails twice is not tried again, and six failures in a row stop the tune:
-the starting setup itself is broken then.
+numbers make no sense. A setting that fails twice is not tried again. Six failures in a row end the search, and the
+tune itself when nothing has worked yet: the starting setup is broken then.
 
 The assistant (Settings -> Assistant) plans the tune from what you wrote, suggests a few configs of its own after
 the search, and names the profiles. Everything it says is checked in code, and without it the tune runs on the
@@ -268,6 +268,13 @@ def change_label(cfg: dict, base: Optional[dict], models: dict, extras: Optional
     return ", ".join(out)
 
 
+def has_extra(cmd: LaunchCommand, e: dict) -> bool:
+    """Whether a command already runs with this extra setting, at this value."""
+    if e["kind"] == "env":
+        return cmd.env.get(e["name"]) == e["value"]
+    return cmd.get(e["name"]) == (e["value"] or "")
+
+
 def apply(base: LaunchCommand, cfg: dict, model: dict, extras: Optional[list] = None) -> LaunchCommand:
     """The launch command for a config: the model's starting command with the config's settings on it."""
     cmd = base.copy()
@@ -275,7 +282,7 @@ def apply(base: LaunchCommand, cfg: dict, model: dict, extras: Optional[list] = 
         cmd.set("model", model["path"])
     if cfg.get("ctx"):
         cmd.set("ctx-size", cfg["ctx"])
-    if cfg.get("ctk"):
+    if cfg.get("ctk") and cfg["ctk"] != cmd.get("cache-type-k"):  # else its own -ctv stays (turbo3 beside q8_0)
         cmd.set("cache-type-k", cfg["ctk"])
         cmd.set("cache-type-v", cfg["ctk"])
     if cfg.get("fa"):
@@ -312,6 +319,11 @@ def apply(base: LaunchCommand, cfg: dict, model: dict, extras: Optional[list] = 
         cmd.remove("cpu-moe")
     for i, e in enumerate(extras or []):
         if not cfg.get(f"x{i}"):
+            if cfg.get(f"x{i}") is False and has_extra(base, e):  # off: taken out of a command that came with it
+                if e["kind"] == "env":
+                    cmd.env.pop(e["name"], None)
+                else:
+                    cmd.remove(e["name"])
             continue
         if e["kind"] == "env":
             cmd.env[e["name"]] = e["value"]
@@ -605,7 +617,11 @@ class Tuner:
                 return self._current.to_dict()
         try:
             with open(self._path(tune_id), encoding="utf-8") as f:
-                return json.load(f)
+                t = json.load(f)
+            if t.get("state") == "running":  # no longer: Argos stopped in the middle of it
+                t.update(state="stopped", running=False, stage="done", step="", error="Argos restarted while this ran",
+                         ended_at=t.get("ended_at") or os.path.getmtime(self._path(tune_id)))
+            return t
         except (OSError, ValueError):
             return None
 
@@ -793,7 +809,7 @@ class Session:
                "b": s.get("batch_size") or 2048, "ub": s.get("ubatch_size") or 512, "np": s.get("parallel") or 1,
                "draft": (s.get("spec_draft_n_max") or 3) if self.req["mtp"] != "off" and self.has_mtp(mid) else 0,
                "cpu_moe": 0 if (self.models.get(mid) or {}).get("_moe") else None}
-        cfg.update({f"x{i}": False for i in range(len(self.extras))})
+        cfg.update({f"x{i}": has_extra(self.bases[mid], e) for i, e in enumerate(self.extras)})
         options = self.ctx_options(mid, cfg)
         if options:
             cfg["ctx"] = options[0]
@@ -981,7 +997,11 @@ class Session:
                 if self.best and cfg.get(k) != self.best["config"].get(k):
                     bk = (k, json.dumps(cfg.get(k)))
                     self.bad[bk] = self.bad.get(bk, 0) + 1
-        if self.fail_streak >= 6:
+        if self.fail_streak >= 6 and self.best is not None and stage == "search":
+            self.t.note("six changes in a row failed: the search ends here, with the best found so far", "warn")
+            self.fail_streak = 0
+            raise TimeoutError
+        if self.fail_streak >= 6 and self.best is None:
             raise TuneError("six runs in a row failed: the starting setup itself does not work. Open the failed "
                             "runs for their logs, fix the profile or Settings -> Prefab, and try again")
         return r
@@ -990,7 +1010,7 @@ class Session:
         """Wait for the server to answer /health; kill it if it exits, stalls or logs a GPU error."""
         size_gib = float((self.models.get(r["config"]["model"]) or {}).get("size") or 0) / 2 ** 30
         limit = self.req["load_s"] or int(120 + size_gib * 12)
-        t0, last_size, last_change = time.time(), -1, time.time()
+        t0, last_log, last_change = time.time(), None, time.time()
         while True:
             self.checkpoint_quiet()
             if self.rig.health(run):
@@ -1004,9 +1024,8 @@ class Session:
                 tail = [ln for ln in log.strip().splitlines() if ln.strip()]
                 raise RunFailed(f"the server exited while loading (code {getattr(run, 'exit_code', '?')})"
                                 + (f": {tail[-1][:200]}" if tail else ""))
-            size = len(log)
-            if size != last_size:
-                last_size, last_change = size, time.time()
+            if log != last_log:  # the text, not its length: the tail of a long log is always as long
+                last_log, last_change = log, time.time()
             elif time.time() - last_change > self.req["stall_s"]:
                 raise RunFailed(f"the load stalled: no new log lines for {self.req['stall_s']} s")
             if time.time() - t0 > limit:

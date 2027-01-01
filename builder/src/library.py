@@ -254,11 +254,14 @@ SCAN_TTL_S = 60.0
 _scan_lock = threading.RLock()
 _scans: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _rebuilding: set[tuple[str, str]] = set()
+_scan_gen = 0  # goes up with every forget_scans(): a walk that began before it is out of date when it ends
 
 
 def forget_scans() -> None:
     """The models folder changed: the next scan reads it again."""
+    global _scan_gen
     with _scan_lock:
+        _scan_gen += 1
         _scans.clear()
 
 
@@ -295,6 +298,7 @@ def _cached(kind: str, fn: Callable[[str], list[dict]], models_dir: str) -> list
 
 
 def _rebuild(key: tuple[str, str], fn: Callable[[str], list[dict]], models_dir: str) -> None:
+    gen = _scan_gen
     try:
         value = fn(models_dir)
     except Exception:  # noqa: BLE001 - a failed walk keeps the last good list
@@ -305,7 +309,8 @@ def _rebuild(key: tuple[str, str], fn: Callable[[str], list[dict]], models_dir: 
             _rebuilding.discard(key)
     if value is not None:
         with _scan_lock:
-            _scans[key] = (time.time(), value)
+            if gen == _scan_gen:  # else the folder changed during the walk: a deleted model would come back
+                _scans[key] = (time.time(), value)
 
 
 def scan_models(models_dir: str) -> list[dict]:
