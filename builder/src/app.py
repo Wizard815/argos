@@ -329,6 +329,7 @@ def create_app(config: dict | None = None) -> Flask:
     collector = Collector(store, settings.all, event,
                           hooks=[watch_exits, refresh_plan, watch_pool, watch_inventory, watch_memory, watch_assistant, watch_loops,
                                  watch_schedule])
+    models.split_group_settings(store)
     plans = Plans(store)
     servers = Servers(store, cfg["SSH_DIR"] or os.path.join(os.path.dirname(os.path.abspath(cfg["DB"])), "ssh"), run=cfg.get("SSH_RUN"),
                       local_models=lambda: gguf_index([settings.get("paths")["models_dir"]]))

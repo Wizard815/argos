@@ -215,6 +215,7 @@ class StdioClient:
         self.ready = False
 
     def _start(self) -> None:
+        self.ready = False
         env = {**os.environ, **{k: _expand(v) for k, v in (self.cfg.get("env") or {}).items()}}
         try:
             self.proc = subprocess.Popen([self.cfg["command"], *self.cfg.get("args", [])], stdin=subprocess.PIPE,  # noqa: S603
@@ -223,13 +224,16 @@ class StdioClient:
             raise MCPError(f"could not start {self.cfg['command']}: {exc}") from exc
         threading.Thread(target=self._read, args=(self.proc,), daemon=True, name=f"mcp-{self.cfg['name']}").start()
         threading.Thread(target=self._errs, args=(self.proc,), daemon=True).start()
-        self.ready = False
-        got = self._send("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                        "clientInfo": {"name": "argos", "version": "1"}}, 60)
-        if "error" in got:
-            raise MCPError(f"initialize failed: {got['error']}")
-        with self.wlock:
-            self._write({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            got = self._send("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                            "clientInfo": {"name": "argos", "version": "1"}}, 60)
+            if "error" in got:
+                raise MCPError(f"initialize failed: {got['error']}")
+            with self.wlock:
+                self._write({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except MCPError:
+            self.close()  # left running, it would be asked for tools without ever having been initialized
+            raise
         self.ready = True
 
     def _errs(self, proc) -> None:
@@ -284,7 +288,7 @@ class StdioClient:
         # the lock covers starting the server only: requests then run side by side, each answer matched to its
         # request by id, so a slow tool does not hold up a quick one
         with self.lock:
-            if self.proc is None or self.proc.poll() is not None:
+            if not self.ready or self.proc is None or self.proc.poll() is not None:
                 self._start()
         got = self._send(method, params or {}, timeout)
         if "error" in got:
@@ -293,12 +297,14 @@ class StdioClient:
         return got.get("result") or {}
 
     def close(self) -> None:
+        self.ready = False
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait(5)
 
 
 # ----- the gateway ------------------------------------------------------------------------------------------------
@@ -321,8 +327,19 @@ class Gateway:
 
     def save(self, servers: list[dict]) -> None:
         self.store.set_setting(SERVERS_KEY, servers)
+        on = {s["name"] for s in self.servers() if s["enabled"]}
         with self.lock:
             self.tool_cache.clear()
+            gone = [self.clients.pop(n)[1] for n in list(self.clients) if n not in on]
+        for c in gone:  # a server removed or switched off does not keep running
+            c.close()
+
+    def drop(self, name: str) -> None:
+        """Stop a server's client (it starts again when it is needed)."""
+        with self.lock:
+            have = self.clients.pop(name, None)
+        if have:
+            have[1].close()
 
     def server(self, name: str) -> Optional[dict]:
         return next((s for s in self.servers() if s["name"] == name), None)

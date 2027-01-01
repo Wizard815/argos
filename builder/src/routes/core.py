@@ -317,10 +317,8 @@ def profiles_save():
     if old and old["launch_command"].strip() != d["launch_command"].strip():
         # the measured size was for the old command: drop it, so the estimate shows until the new one loads
         vid = _profile_variants().get(old["profile_id"])
-        plan = c.plans.get()
-        if vid and vid in plan["measured"]:
-            plan["measured"].pop(vid)
-            c.plans.update({"measured": plan["measured"]})
+        if vid:
+            c.plans.forget_measured(vid)
     profile = c.store.save_profile(d)
     c.inventory.observe_command(d["launch_command"], profile["name"])
     c.event("profile", f"{'updated' if existed else 'saved'} profile “{profile['name']}”",

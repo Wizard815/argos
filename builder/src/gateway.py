@@ -330,6 +330,70 @@ def usage_from(body: bytes, streamed: bool) -> tuple[int, int]:
     return best or (0, 0)
 
 
+def _said(parsed: Any) -> int:
+    """About how many tokens a request's text is (4 characters each); pictures and audio do not count."""
+    if isinstance(parsed, str):
+        return 0 if parsed.startswith("data:") else len(parsed)
+    if isinstance(parsed, list):
+        return sum(_said(x) for x in parsed)
+    if isinstance(parsed, dict):
+        return sum(_said(parsed[k]) for k in ("messages", "prompt", "input", "system", "content", "text", "instructions")
+                   if k in parsed)
+    return 0
+
+
+class UsageReader:
+    """The tokens of an answer, read as it passes by.
+
+    A stream names them in more than one place (Anthropic: the prompt in the first event, the answer in the last),
+    so every event that has them counts, and the highest of each wins. A stream that never names them (a provider
+    that was not asked to, an app that hung up halfway) is estimated, so it is not free under a key's limits."""
+
+    KEEP = 32 * 2 ** 20  # of an answer that is not a stream: its usage can be anywhere in it
+
+    def __init__(self, streamed: bool, asked: Any = None, guess: bool = True):
+        self.streamed, self.asked, self.guess = streamed, asked, guess  # guess: a model request, so estimate
+        self.buf = bytearray()
+        self.tokens_in = self.tokens_out = self.events = 0
+        self.found = False
+
+    def feed(self, chunk: bytes) -> None:
+        if not self.streamed:
+            if len(self.buf) < self.KEEP:
+                self.buf += chunk
+            return
+        self.buf += chunk
+        end = self.buf.rfind(b"\n")
+        if end < 0:
+            return
+        lines, self.buf = bytes(self.buf[:end]), self.buf[end + 1:]
+        for line in lines.split(b"\n"):
+            self._line(line)
+
+    def _line(self, line: bytes) -> None:
+        if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
+            return
+        self.events += 1
+        if b'"usage"' not in line and b'"timings"' not in line:
+            return
+        i, o = usage_from(line, True)
+        if i or o:
+            self.found = True
+            self.tokens_in, self.tokens_out = max(self.tokens_in, i), max(self.tokens_out, o)
+
+    def tokens(self, finished: bool = True) -> tuple[int, int]:
+        """(input, output). ``finished``: the whole answer went by."""
+        if not self.streamed:
+            return usage_from(bytes(self.buf), False) if finished or not self.guess else (_said(self.asked) // 4, 0)
+        if self.buf:
+            self._line(bytes(self.buf))
+            self.buf.clear()
+        i, o = self.tokens_in, self.tokens_out
+        if self.guess and (not self.found or not finished):  # about one token per event
+            i, o = i or _said(self.asked) // 4, max(o, self.events)
+        return i, o
+
+
 def record_usage(store, key_id: int, model: str, tokens_in: int, tokens_out: int, now: Optional[float] = None,
                  cost_usd: float = 0.0) -> None:
     day = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
@@ -395,7 +459,7 @@ class AnswerCache:
             return ""
         if path != "/v1/embeddings":
             t = body.get("temperature")
-            if t is None or float(t) != 0.0:
+            if isinstance(t, bool) or not isinstance(t, (int, float)) or t != 0:
                 return ""
         pats = settings.get("models") or []
         if pats and not any(fnmatch.fnmatchcase(str(body.get("model") or ""), p) for p in pats):

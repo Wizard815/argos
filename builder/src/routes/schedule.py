@@ -216,10 +216,14 @@ def replay_steps(rows: list[dict], since: float, gap_s: float = 60.0, max_steps:
     starts and a finish when it ends, with waits for the time between. Returns the steps and what went in."""
     spans: dict[str, list[list[float]]] = {}
     n = 0
-    for r in sorted((r for r in rows if r.get("model") and r.get("ts") and r["ts"] >= since), key=lambda r: r["ts"]):
-        start, end = float(r["ts"]), float(r["ts"]) + max(float(r.get("duration_ms") or 0) / 1000, 0.5)
+    def span(r: dict) -> tuple[float, float]:
+        end = float(r["ts"])  # the engine files a request when it has been answered
+        return max(since, end - max(float(r.get("duration_ms") or 0) / 1000, 0.5)), end
+
+    wanted = [(r["model"], *span(r)) for r in rows if r.get("model") and r.get("ts") and r["ts"] >= since]
+    for model, start, end in sorted(wanted, key=lambda x: x[1]):
         n += 1
-        mine = spans.setdefault(r["model"], [])
+        mine = spans.setdefault(model, [])
         if mine and start - mine[-1][1] < gap_s:
             mine[-1][1] = max(mine[-1][1], end)
         else:
@@ -333,7 +337,7 @@ def measure_use(model_id):
     m = plan["measured"].get(model_id)
     if not m:
         return err("nothing measured for this model", 404)
-    c.plans.update({"sizes": {**plan["sizes"], model_id: m["gib"]}})
+    c.plans.set_size(model_id, m["gib"])
     data = compute()
     apply_plan(data=data)
     return ok(**_payload(data))

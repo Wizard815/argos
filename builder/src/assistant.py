@@ -1117,6 +1117,18 @@ class Assistant:
                       + (f" ({reason})" if reason else ""))
         return self.models()[which]
 
+    def _others_use(self, model: str, since: float) -> bool:
+        """Is this engine model answering, kept loaded, or used by any app after ``since``? The assistant shares
+        its models with every other app, and its own clock knows nothing of them."""
+        from .scheduler import _iso_ts
+        try:
+            pool = engine_api.pool_state(self._engine())
+        except Exception:  # noqa: BLE001 - an engine without a pool: the assistant's own clock decides
+            return False
+        m = next((m for m in pool.get("models") or [] if m.get("id") == model), None)
+        return bool(m) and bool(m.get("in_flight") or m.get("slots") or m.get("persistent")
+                                or _iso_ts(m.get("last_used")) > since)
+
     def unload_idle(self, now: Optional[float] = None) -> list[str]:
         """Called every telemetry tick. Unloads a model only after the assistant itself used it and then left it
         alone for ``idle_unload_min`` minutes, so a model some other app loaded is never touched."""
@@ -1153,6 +1165,8 @@ class Assistant:
                     self.last_used = 0.0
                 elif self.memory is not None:
                     self.memory.last_used = 0.0
+                continue
+            if info["where"] == "engine" and self._others_use(info["model"], now - minutes * 60):
                 continue
             try:
                 self.unload(which, reason=f"unused for {minutes} min")

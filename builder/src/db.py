@@ -363,6 +363,8 @@ class Store:
         self._lock = threading.RLock()  # the one-time setup only; never held across a query
         self._open: list = []  # every connection made, so close() can reach them all
         self._settings_cache: Optional[dict[str, Any]] = None
+        self._settings_gen = 0  # counts writes: a read that began before one is not kept
+        self._settings_lock = threading.Lock()
         self._local = threading.local()
         with self._lock:
             self._migrate_legacy()
@@ -560,10 +562,10 @@ class Store:
 
         Postgres refuses every later statement on a connection until the failed
         one is rolled back - one bad write would otherwise poison the thread's
-        connection for good. SQLite has no such state and does not mind.
+        connection for good. SQLite goes on answering, but the write began a
+        transaction that nothing would end: it keeps the database locked for
+        every other thread, and the next commit would save half a batch.
         """
-        if not self.pg:
-            return
         conn = getattr(self._local, "conn", None)
         if conn is None:
             return
@@ -579,13 +581,7 @@ class Store:
 
     def rollback(self) -> None:
         """Drop a run of writes started with ``commit=False`` that could not finish."""
-        if self.pg:
-            self._abort()
-            return
-        try:
-            self._conn.rollback()
-        except Exception:
-            pass
+        self._abort()
 
     def _q(self, sql: str, args: Iterable = ()) -> list[dict]:
         # No lock, and this thread's own connection: a slow call holds up its own request
@@ -595,7 +591,8 @@ class Store:
         try:
             rows = [dict(r) for r in self._conn.execute(sql, tuple(args)).fetchall()]
         except Exception:
-            self._abort()
+            if self.pg:  # a failed read costs a SQLite batch nothing
+                self._abort()
             raise
         done = time.monotonic()
         if done - asked > SLOW_DB_S:
@@ -620,11 +617,11 @@ class Store:
         # No lock, same reason as _q: SQLite serializes writers itself, with the busy timeout.
         try:
             cur = self._conn.execute(sql, tuple(args))
+            if commit:
+                self._conn.commit()
         except Exception:
             self._abort()
             raise
-        if commit:
-            self._conn.commit()
         return cur
 
     def close(self) -> None:
@@ -819,17 +816,25 @@ class Store:
         lock behind everything else. Only set_setting writes the table, so the parsed rows are kept until then."""
         cached = self._settings_cache
         if cached is None:
+            gen = self._settings_gen
             cached = {r["key"]: _json(r["value"], None) for r in self._q("SELECT key, value FROM settings")}
-            self._settings_cache = cached
+            with self._settings_lock:
+                if gen == self._settings_gen:
+                    self._settings_cache = cached
         return copy.deepcopy(cached)
 
     def set_setting(self, key: str, value: Any) -> None:
-        self._settings_cache = None
-        if value is None:
-            self._x("DELETE FROM settings WHERE key=?", (key,))
-        else:
-            self._x("INSERT INTO settings (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+        try:
+            if value is None:
+                self._x("DELETE FROM settings WHERE key=?", (key,))
+            else:
+                self._x("INSERT INTO settings (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+        finally:
+            # after the commit: cleared before it, another request could read the old row back into the cache
+            with self._settings_lock:
+                self._settings_gen += 1
+                self._settings_cache = None
 
     # ----- inventory: models, traits, sessions, host -----------------------------------
     def upsert_model_seen(self, rec: dict[str, Any], now: Optional[float] = None) -> bool:
@@ -1114,8 +1119,8 @@ class Store:
             where.append("ts>=?")
             args.append(since)
         if q:
-            where.append("message LIKE ?")
-            args.append(f"%{q}%")
+            where.append("LOWER(message) LIKE ?")  # Postgres's LIKE minds the case, SQLite's does not
+            args.append(f"%{q.lower()}%")
         sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "")
         rows = self._q(sql + " ORDER BY ts DESC, id DESC LIMIT ?", args + [limit])
         for r in rows:

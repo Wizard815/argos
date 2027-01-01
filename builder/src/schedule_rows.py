@@ -207,7 +207,7 @@ def _row(row_id: str, name: str, kind: str, command: str, plan: dict, known: Opt
     arch = arch_of(path) if weights else None
     ctx = s.get("ctx_size") or (arch or {}).get("train_ctx") or 4096
     est = estimate_gib(weights, arch, ctx, s.get("cache_type_k") or "", s.get("cache_type_v") or "",
-                       extra_bytes, moe_cpu_bytes(parsed, path) if parsed else 0) if weights else None
+                       extra_bytes, moe_cpu_bytes(parsed, path) + override_cpu_bytes(parsed, path) if parsed else 0) if weights else None
     size, source = effective_size(plan, row_id, est["gib"] if est else 0.0)
     row = {
         "id": row_id, "name": name, "kind": kind, "path": path, "ctx": ctx,

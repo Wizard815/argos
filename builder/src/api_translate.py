@@ -113,6 +113,15 @@ def _responses_part(p: Any) -> Optional[dict]:
     return None
 
 
+def _tool_images(text: str, images: list[dict]) -> tuple[str, list[dict]]:
+    """A tool result that holds pictures (a screenshot). A chat tool message is text only, so the pictures go in
+    the user turn after it. Returns the tool message's text and the parts for that turn."""
+    if not images:
+        return text, []
+    note = f"[{len(images)} image{'s' if len(images) > 1 else ''}: see the next user message]"
+    return f"{text}\n{note}" if text else note, [{"type": "text", "text": "Images from the tool result:"}, *images]
+
+
 def _chat_content(parts: list[dict]) -> Any:
     """Plain text stays a string: many local servers only accept strings for system and assistant turns."""
     if all(p["type"] == "text" for p in parts):
@@ -139,9 +148,13 @@ def responses_to_chat(body: dict) -> dict:
     items = body.get("input")
     if isinstance(items, str):
         items = [{"type": "message", "role": "user", "content": items}]
+    shown: list[dict] = []  # pictures from tool results, for a user turn after the run of results
     for item in _list(items):
         item = _dict(item)
         kind = item.get("type") or ("message" if "role" in item else None)
+        if shown and kind in ("message", "function_call", "custom_tool_call"):
+            messages.append({"role": "user", "content": shown})
+            shown = []
         if kind == "message":
             role = item.get("role") or "user"
             if role == "developer":
@@ -166,9 +179,15 @@ def responses_to_chat(body: dict) -> dict:
             else:
                 messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
         elif kind in ("function_call_output", "custom_tool_call_output"):
-            messages.append({"role": "tool", "tool_call_id": _str(item.get("call_id")),
-                             "content": _output_text(item.get("output"))})
+            output = item.get("output")
+            images = [q for q in map(_responses_part, output) if q and q["type"] == "image_url"] \
+                if isinstance(output, list) else []
+            text, parts = _tool_images(_output_text(output), images)
+            messages.append({"role": "tool", "tool_call_id": _str(item.get("call_id")), "content": text})
+            shown.extend(parts)
         # reasoning and other item types have no chat form: dropped.
+    if shown:
+        messages.append({"role": "user", "content": shown})
 
     out: dict[str, Any] = {"model": body.get("model"), "messages": messages}
 
@@ -340,8 +359,11 @@ def messages_to_chat(body: dict) -> dict:
                                            "arguments": json.dumps(block.get("input") if block.get("input") is not None else {})}})
             elif kind == "tool_result" and role == "user":
                 # A chat backend wants tool answers right after the assistant's calls, so they go first.
-                messages.append({"role": "tool", "tool_call_id": _str(block.get("tool_use_id")),
-                                 "content": _parts_text(block.get("content"))})
+                images = [q for q in (_anthropic_image(_dict(b)) for b in _list(block.get("content"))
+                                      if _dict(b).get("type") == "image") if q]
+                text, shown = _tool_images(_parts_text(block.get("content")), images)
+                messages.append({"role": "tool", "tool_call_id": _str(block.get("tool_use_id")), "content": text})
+                parts.extend(shown)
             # thinking, redacted_thinking and server tool blocks have no chat form: dropped.
         if role == "assistant":
             if parts or calls:

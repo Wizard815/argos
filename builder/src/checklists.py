@@ -560,7 +560,7 @@ def run_file(name: str, code: str, command, stdin: str = "", extra_files: Option
         t0 = time.time()
         try:
             p = subprocess.run(argv, cwd=folder, env=env, input=stdin, capture_output=True, text=True,
-                               timeout=RUN_TIMEOUT, preexec_fn=_limits)  # noqa: PLW1509 - limits, before exec
+                               errors="replace", timeout=RUN_TIMEOUT, preexec_fn=_limits)  # noqa: PLW1509 - limits, before exec
             out = {"exit_code": p.returncode, "stdout": p.stdout[:OUTPUT_KEEP], "stderr": p.stderr[-OUTPUT_KEEP:], "timed_out": False}
         except subprocess.TimeoutExpired as exc:
             out = {"exit_code": None, "stdout": (exc.stdout or b"")[:OUTPUT_KEEP].decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")[:OUTPUT_KEEP],
