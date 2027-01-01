@@ -206,9 +206,13 @@ def load_unsloth(a, dtype):
     model, _processor = FastModel.from_pretrained(
         model_name=a.base, max_seq_length=a.ctx, dtype=dtype, load_in_4bit=False,
         load_in_16bit=dtype == torch.float16)
+    # The same layers as load_peft. Unsloth's own choice also takes the inner projections of Qwen3.5's linear
+    # attention, and llama.cpp then refuses to load the LoRA.
+    targets = text_targets(model)
+    if not targets:
+        return model, 0
     model = FastModel.get_peft_model(
-        model, r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, finetune_vision_layers=False,
-        finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
+        model, r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
         use_gradient_checkpointing="unsloth", random_state=a.seed)
     return model, sum(1 for _, m in model.named_modules() if hasattr(m, "lora_A"))
 

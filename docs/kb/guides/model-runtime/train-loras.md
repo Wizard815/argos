@@ -70,9 +70,9 @@ ARGOS_TRAIN_KEY=... docker compose -f docker/train/docker-compose.yml \
 ```
 
 Then add `unsloth http://argos-train-unsloth:8196 ARGOS_TRAIN_KEY` under
-**More training nodes**. This image has not been built or run on a MI50 yet:
-do a short run first. Unsloth picks the layers itself, so check that a LoRA
-from this node loads before you rely on it. It trains in 16-bit: 4-bit needs
+**More training nodes**. It has had only a short trial on a MI50, so do a
+short run first. The image has `transformers` 5.18.0, which has no `lfm3_vl`:
+train LFM3-VL on `argos-train`. It trains in 16-bit: 4-bit needs
 `bitsandbytes`, which has no ready-made gfx906 build.
 
 ## A run

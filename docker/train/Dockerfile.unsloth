@@ -4,7 +4,7 @@
 # --no-deps and its needs are listed here, so pip can't swap in another torch, xformers or bitsandbytes
 # (none of the last two has a gfx906 build; training is 16-bit).
 #
-# Not yet built or run on a MI50.
+# Built and given a short trial on a MI50 (2027-01-01).
 #
 #   docker compose -f docker/train/docker-compose.yml build argos-train
 #   docker compose -f docker/train/docker-compose.yml --profile unsloth up -d --build argos-train-unsloth
@@ -13,7 +13,7 @@ FROM ${BASE}
 
 COPY trainer/requirements-unsloth.txt /opt/argos-train/requirements-unsloth.txt
 RUN set -eux; \
-    python3 -m pip freeze | grep -E '^(torch|torchvision|torchaudio)(==| @)' > /tmp/torch.txt || true; \
+    python3 -c "import importlib.metadata as m; print(chr(10).join(n + '==' + m.version(n) for n in ('torch', 'torchvision', 'torchaudio') if any(d.metadata['Name'] == n for d in m.distributions())))" > /tmp/torch.txt; cat /tmp/torch.txt; \
     python3 -c "import torch; print(torch.__version__)" > /tmp/torch.before; \
     python3 -m pip install --no-cache-dir -c /tmp/torch.txt -r /opt/argos-train/requirements-unsloth.txt; \
     python3 -m pip install --no-cache-dir --no-deps unsloth==2026.12.10 unsloth_zoo==2026.12.8; \
