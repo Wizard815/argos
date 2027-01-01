@@ -13,7 +13,9 @@ package modelscan
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -194,6 +196,11 @@ func Scan(opts Options) ([]byte, []string, error) {
 
 		err = filepath.Walk(absDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
+				// a folder Argos may not read (lost+found), or a file that went
+				// away meanwhile, must not hide every other model
+				if path != absDir && (errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)) {
+					return filepath.SkipDir
+				}
 				return err
 			}
 			if info.IsDir() {

@@ -85,7 +85,7 @@ def command_parse():
         cmd = resolve_gpus(parse_command(d.get("command") or ""))  # an old ARGOS_GPUS shows as what it runs as
     except ValueError as exc:
         return err(str(exc))
-    return ok(**_with_always(_render(cmd, _format(d)), cmd, _format(d)), gpu_vars=gpu_vars_for(cmd, picked(cmd)))
+    return ok(**_with_always(_render(cmd, _format(d)), cmd, _format(d)), gpu_vars=gpu_vars_for(cmd, picked(cmd)), gpu_cards=picked(cmd))
 
 
 @bp.post("/api/command/build")
@@ -105,7 +105,8 @@ def command_build():
     if isinstance(d.get("gpus"), list):
         apply_pick(cmd, d["gpus"])
     out = _with_always(_render(cmd, _format(d)), cmd, _format(d))
-    out["gpu_vars"] = gpu_vars_for(cmd, picked(cmd))
+    out["gpu_cards"] = picked(cmd)
+    out["gpu_vars"] = gpu_vars_for(cmd, out["gpu_cards"])
     return ok(**out)
 
 
@@ -317,10 +318,8 @@ def profiles_save():
     if old and old["launch_command"].strip() != d["launch_command"].strip():
         # the measured size was for the old command: drop it, so the estimate shows until the new one loads
         vid = _profile_variants().get(old["profile_id"])
-        plan = c.plans.get()
-        if vid and vid in plan["measured"]:
-            plan["measured"].pop(vid)
-            c.plans.update({"measured": plan["measured"]})
+        if vid:
+            c.plans.forget_measured(vid)
     profile = c.store.save_profile(d)
     c.inventory.observe_command(d["launch_command"], profile["name"])
     c.event("profile", f"{'updated' if existed else 'saved'} profile “{profile['name']}”",

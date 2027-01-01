@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wizard815/Argos/internal/event"
 	"github.com/Wizard815/Argos/internal/perf"
+	"github.com/Wizard815/Argos/internal/process"
 	"github.com/Wizard815/Argos/internal/store"
 	"github.com/Wizard815/Argos/internal/swaputil"
 )
@@ -142,6 +143,14 @@ func (s *Server) modelStatus() []apiModel {
 				break
 			}
 		}
+		if state == "stopped" {
+			// a model with a copy per card or PC is up when a copy is
+			for _, c := range s.runningCopies(id) {
+				if state = string(running[c]); running[c] == process.StateReady {
+					break
+				}
+			}
+		}
 		_, capsMap, _, ctxLen := renderCapabilities(mc.Capabilities)
 
 		// Effective launch: when the model has an Odysseus per-model choice and
@@ -215,6 +224,13 @@ func (s *Server) handleAPIUnloadModel(w http.ResponseWriter, r *http.Request) {
 	// and only switch to the variant when the variant is the one actually
 	// running - otherwise the unload button on a pinned card stops a model that
 	// never started and leaves the serving variant up.
+	// a model with a copy per card or PC never runs itself: stop its copies
+	if copies := s.runningCopies(realName); len(copies) > 0 {
+		s.local.Unload(0, append(copies, realName)...)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+		return
+	}
 	target := realName
 	if eff := s.effectiveModelID(realName); eff != realName {
 		running := s.local.RunningModels()

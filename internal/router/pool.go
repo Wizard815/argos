@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,30 +83,52 @@ func (r *Pool) OnCPU(modelID string) bool {
 // across; without this the new pool knows nothing about where they are and
 // plans as if each one were spread over every card.
 type PlacementCarrier interface {
-	Placements(ids []string) map[string][]string
-	RestorePlacements(placed map[string][]string)
+	Placements(ids []string) map[string]Placed
+	RestorePlacements(placed map[string]Placed)
+}
+
+// Placed is what a pool knows about a model it is running.
+type Placed struct {
+	Cards    []string
+	Shares   map[string]float64 // GiB on each card, for one split across PCs
+	OnCPU    bool
+	LastUsed time.Time
+	LoadTime time.Duration
 }
 
 // Placements implements PlacementCarrier.
-func (r *Pool) Placements(ids []string) map[string][]string {
-	out := make(map[string][]string, len(ids))
+func (r *Pool) Placements(ids []string) map[string]Placed {
+	p := r.swapper
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make(map[string]Placed, len(ids))
 	for _, id := range ids {
-		if cards := r.swapper.placement(id); len(cards) > 0 {
-			out[id] = cards
-		}
+		out[id] = Placed{Cards: slices.Clone(p.placed[id]), Shares: maps.Clone(p.shares[id]), OnCPU: p.onCPU[id],
+			LastUsed: p.lastUsed[id], LoadTime: p.loadTime[id]}
 	}
 	return out
 }
 
 // RestorePlacements implements PlacementCarrier. Cards this pool does not have
 // are dropped: the card list can change in the same reload.
-func (r *Pool) RestorePlacements(placed map[string][]string) {
+func (r *Pool) RestorePlacements(placed map[string]Placed) {
 	r.swapper.restore(placed)
 }
 
-func (p *poolSwapper) restore(placed map[string][]string) {
+func (p *poolSwapper) restore(placed map[string]Placed) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for id, was := range placed {
+		if !was.LastUsed.IsZero() {
+			p.lastUsed[id] = was.LastUsed
+		}
+		if was.LoadTime > 0 {
+			p.loadTime[id] = was.LoadTime
+		}
+		if was.OnCPU {
+			p.onCPU[id] = true
+		}
+	}
 	if len(p.cards) == 0 {
 		return
 	}
@@ -113,15 +136,21 @@ func (p *poolSwapper) restore(placed map[string][]string) {
 	for _, c := range p.allCards() {
 		have[c.id] = true
 	}
-	for id, cards := range placed {
+	for id, was := range placed {
 		var keep []string
-		for _, c := range cards {
+		for _, c := range was.Cards {
 			if have[c] {
 				keep = append(keep, c)
 			}
 		}
 		if len(keep) > 0 {
 			p.placed[id] = keep
+			if len(was.Shares) > 0 && len(keep) == len(was.Cards) {
+				if p.shares == nil {
+					p.shares = map[string]map[string]float64{}
+				}
+				p.shares[id] = was.Shares
+			}
 		}
 	}
 }
@@ -498,9 +527,10 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 		remaining = slices.DeleteFunc(remaining, func(r string) bool { return r == id })
 	}
 	if ok, _ := p.fits(target, remaining); !ok {
-		// Even evicting every candidate is not enough. Free all we can and
-		// let the load try.
-		return candidates
+		// Even evicting every candidate is not enough. Free all we can on the
+		// cards the load will be tried on and let it try; a model on another
+		// card or machine is in nobody's way.
+		return p.holdingAny(candidates, p.tryAnywayCards(target))
 	}
 
 	// Put back anything taken early that the later, larger picks made
@@ -517,6 +547,21 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	sort.Strings(kept)
 	return kept
 }
+
+// holdingAny is the models of ids that hold memory on one of cards. With no
+// card sizes known it is all of them.
+func (p *poolSwapper) holdingAny(ids, cards []string) []string {
+	if len(p.cards) == 0 || len(cards) == 0 {
+		return ids
+	}
+	all := p.allCards()
+	return slices.DeleteFunc(ids, func(id string) bool {
+		return !slices.ContainsFunc(all, func(c poolCard) bool { return slices.Contains(cards, c.id) && p.usage(id, c) > 0 })
+	})
+}
+
+// ReadyStays implements scheduler.ReadyStays.
+func (p *poolSwapper) ReadyStays() bool { return true }
 
 // fits reports whether target can run next to the others, and on which cards.
 // The card list is nil when the pool has no per-card sizes.

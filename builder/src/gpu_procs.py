@@ -554,7 +554,7 @@ def watch(pid: int, row: dict) -> dict:
         return out
     if extra.get("stdout"):
         out["logs"] = (f"its output goes to {extra['stdout']}, which Argos cannot read back (a terminal, pipe or Docker's log). "
-                       + ("For a container: docker logs " + extra["container"] if extra.get("container", "").isalnum() else ""))
+                       + ("For a container: docker logs " + extra["container"] if (extra.get("container") or "").isalnum() else ""))
         return out
     out["logs"] = ("Argos did not start this process, so its output went to wherever it was started"
                    + (f" ({out['info'].get('parent')})" if out["info"].get("parent") else "")

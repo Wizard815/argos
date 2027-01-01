@@ -387,7 +387,7 @@ def builder_memory(command: str) -> dict:
            "ram": memory(), "moe": None, "ple": None}
     ple = read_ple(path) if gguf else None
     if ple:
-        ot = str(cmd.get("override-tensor") or "")
+        ot = ",".join(a.value or "" for a in cmd.args if a.name == "override-tensor")
         sent = any(p.strip().upper().startswith("CPU")
                    for piece in ot.split(",") for n, _, p in [piece.partition("=")] if PLE_TENSOR in n)
         out["ple"] = {"gib": round(ple["bytes"] / GIB, 2),

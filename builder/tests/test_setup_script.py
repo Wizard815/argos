@@ -113,7 +113,7 @@ def test_SetupScript_mode2_runs_a_container_per_model_beside_argos(tmp_path, bac
     for b in wanted:
         assert env[f"{b.upper()}_IMAGE"] == ("registry.local:5000/me/llama:cuda" if backend == "both" and b == "cuda" else OFFICIAL[b])
         assert env[f"{b.upper()}_BIN"] == "/app/llama-server"
-    assert env["HOST_MODELS_DIR"] == "./models" and dotenv(work)["BASE_IMAGE"] == "ubuntu"
+    assert env["HOST_MODELS_DIR"] == str(work / "models") and dotenv(work)["BASE_IMAGE"] == "ubuntu"
     assert "/var/run/docker.sock:/var/run/docker.sock" in open(work / "docker-compose.override.yaml").read()
 
     app, servers = argos_servers(tmp_path, env)
@@ -187,3 +187,13 @@ def test_SetupScript_asks_for_the_web_page_password(tmp_path, reply, want):
     out = run_setup(work, answers("2", "rocm") + [reply])
     assert dotenv(work)["ARGOS_UI_PASSWORD"] == want
     assert ("The web page has no login" in out) == (want == "") and ('"admin"' in out) == (want == "admin")
+
+
+def test_SetupScript_a_rerun_keeps_both_backends_and_the_port_of_the_running_argos(tmp_path):
+    run_setup(tmp_path, answers("2", "both"))
+    env = dotenv(tmp_path)
+    assert env["HOST_MODELS_DIR"] == str(tmp_path / "models"), "Docker on the host needs the whole path"
+    out = run_setup(tmp_path, ["y"])
+    assert "backend   both" in out and "Keeping your files" in out
+    assert f"http://localhost:{env['ARGOS_PORT']}/" in out
+    assert dotenv(tmp_path) == env

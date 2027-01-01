@@ -339,3 +339,40 @@ func TestNodes_PriorityIsSetFromTheAPI(t *testing.T) {
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/nodes/priority", strings.NewReader(`{"priority":{"pc2":99}}`)))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
+
+// placedRouter says where its models run, as the pool does.
+type placedRouter struct {
+	*stubRouter
+	on map[string]string
+}
+
+func (r *placedRouter) RunsOn(m string) string { return r.on[m] }
+
+func TestNodes_ModelListSaysWhichPC(t *testing.T) {
+	reg := useNodes(t, "")
+	stub := &placedRouter{newStubRouter([]string{"a", "b"}, ""), map[string]string{"a": "pc2"}}
+	s := newTestServerWithConfig(config.Config{Models: map[string]config.ModelConfig{"a": {}, "b": {}}}, stub)
+	runsOn := func() map[string]any {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+		var out struct {
+			Data []struct {
+				ID   string
+				Meta struct{ Argos map[string]any }
+			}
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		got := map[string]any{}
+		for _, m := range out.Data {
+			if v, ok := m.Meta.Argos["runs_on"]; ok {
+				got[m.ID] = v
+			}
+		}
+		return got
+	}
+	assert.Empty(t, runsOn(), "nodes are off")
+	reg.SetToken("secret")
+	assert.Equal(t, map[string]any{"a": "pc2", "b": ""}, runsOn())
+	require.NoError(t, reg.SetSpread("b", []string{"local", "pc2"}, true))
+	assert.Equal(t, map[string]any{"a": "pc2", "b": "*"}, runsOn())
+}

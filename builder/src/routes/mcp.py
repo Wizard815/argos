@@ -196,5 +196,8 @@ def mcp_server_tools(name):
         res = gw.client(s).request("tools/list", {}, 60)
     except MCPError as exc:
         return err(f"{name}: {exc}", 502)
+    finally:
+        if not s["enabled"]:  # only asked for its list: a server that is off does not keep running
+            gw.drop(name)
     return ok(tools=[{"name": t.get("name"), "description": (t.get("description") or "")[:300]}
                      for t in res.get("tools") or [] if isinstance(t, dict)])

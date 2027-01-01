@@ -16,6 +16,8 @@ warn() { printf '\033[33m! %s\033[0m\n' "$*"; }
 ask()  { # ask "prompt" default -> REPLY
   local d="${2:-}"; read -r -p "$1${d:+ [$d]}: " REPLY || REPLY=""; REPLY="${REPLY:-$d}"; }
 yes()  { ask "$1 (y/n)" "${2:-n}"; [[ "$REPLY" =~ ^[Yy] ]]; }
+abs() { # a folder Docker on the host is given by name: ./models means nothing there
+  case "$1" in ./*) printf '%s' "$PWD/${1#./}";; ../*) printf '%s' "$PWD/$1";; *) printf '%s' "$1";; esac; }
 backup() { [[ -f "$1" ]] && cp "$1" "$1.bak" && echo "  backed up $1 -> $1.bak" || true; }
 random_secret() { # a password for the database: 32 hex characters, no punctuation to quote
   if command -v openssl >/dev/null 2>&1; then openssl rand -hex 32
@@ -55,7 +57,9 @@ if [[ -f .env ]]; then
   # what the last run chose, as far as .env records it
   PREV_BACKEND=""
   [[ -n "$PREV_ROCM_HOST" || -n "$(env_get ROCM_IMAGE)" ]] && PREV_BACKEND=rocm
-  [[ -n "$PREV_CUDA_HOST" || -n "$(env_get CUDA_IMAGE)" ]] && PREV_BACKEND="${PREV_BACKEND:+$PREV_BACKEND/}cuda"
+  if [[ -n "$PREV_CUDA_HOST" || -n "$(env_get CUDA_IMAGE)" ]]; then
+    if [[ -n "$PREV_BACKEND" ]]; then PREV_BACKEND=both; else PREV_BACKEND=cuda; fi
+  fi
   PREV_MODE="$(env_get ARGOS_SETUP_MODE)"
   if [[ -z "$PREV_MODE" ]]; then  # written before setup recorded its mode
     PREV_MODE=1
@@ -188,7 +192,7 @@ if [[ "$SCHED" == pool ]]; then
   echo "  VRAM of each GPU in GiB, in the order HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES number them"
   echo "  (two MI50 32GB: 32,32). Blank lets the engine detect AMD cards with rocm-smi."
   while :; do
-    ask "GiB per card, comma-separated" ""; CARDS="${REPLY//[[:space:]]/}"
+    ask "GiB per card, comma-separated" "${PREV_CARDS:-}"; CARDS="${REPLY//[[:space:]]/}"
     [[ -z "$CARDS" || "$CARDS" =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] && break
     warn "Use numbers separated by commas, e.g. 32,32 or 24,12."
   done
@@ -209,7 +213,7 @@ while :; do
   ask "  extra volume HOST path" ""; H="$REPLY"; [[ -z "$H" ]] && break
   ask "  CONTAINER path" "/app/extra-$(( ${#VOLS[@]} + 1 ))"; C="$REPLY"
   ask "  read-only? (y/n)" "y"; RO=""; [[ "$REPLY" =~ ^[Yy] ]] && RO=":ro"
-  VOLS+=("$H:$C$RO")
+  VOLS+=("$(abs "$H"):$C$RO")
   yes "  scan $C for model files too?" y && SCAN_DIRS+=("$C")
 done
 
@@ -226,7 +230,8 @@ if (( ${#NETNAMES[@]} == 1 )); then
   ask "Fixed IPv4 for Argos on ${NETNAMES[0]} (blank = auto; required on macvlan/br0)" ""; NETIP="$REPLY"
 fi
 ask "Publish ports on one host IP only? (blank = all interfaces)" ""; BINDIP="$REPLY"
-port_busy() { command -v ss >/dev/null 2>&1 && ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
+# the port Argos already has is not busy: it is this same Argos, running
+port_busy() { [[ "$1" != "${PREV_PORT:-}" ]] && command -v ss >/dev/null 2>&1 && ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
 pick_port() {  # $1 label, $2 default
   local d="$2"
   while port_busy "$d"; do echo "  host port $d is already in use"; d=$((d + 1)); done
@@ -270,14 +275,14 @@ backup .env
     if [[ -n "$ROCM_IMAGE" ]]; then echo "CUSTOM_GPU=rocm"; else echo "CUSTOM_GPU=cuda"; fi
   fi
   [[ "$MODE" == 2 ]] && echo "ARGOS_DOCKER_VOLUMES=${VOLS[*]+"${VOLS[*]}"}"
-  [[ -n "$CUSTOM_BIN_HOST" && "$MODE" != 3 ]] && echo "HOST_CUSTOM_BIN=$CUSTOM_BIN_HOST"
+  [[ -n "$CUSTOM_BIN_HOST" && "$MODE" != 3 ]] && echo "HOST_CUSTOM_BIN=$(abs "$CUSTOM_BIN_HOST")"
   if [[ "$MODE" == 3 ]]; then
     echo "REMOTE_SSH_KEY_FILE=$SSH_KEY_HOST"
     [[ -n "$ROCM_SSH_HOST" ]] && echo "ROCM_SSH_HOST=$ROCM_SSH_HOST" && echo "ROCM_SSH_PORT=$ROCM_SSH_PORT" && echo "ROCM_SSH_USER=$SSH_USER" && echo "ROCM_SSH_BIN=$ROCM_SSH_BIN"
     [[ -n "$CUDA_SSH_HOST" ]] && echo "CUDA_SSH_HOST=$CUDA_SSH_HOST" && echo "CUDA_SSH_PORT=$CUDA_SSH_PORT" && echo "CUDA_SSH_USER=$SSH_USER" && echo "CUDA_SSH_BIN=$CUDA_SSH_BIN"
     [[ -n "$CUSTOM_SSH_HOST" ]] && echo "CUSTOM_SSH_HOST=$CUSTOM_SSH_HOST" && echo "CUSTOM_SSH_PORT=$CUSTOM_SSH_PORT" && echo "CUSTOM_SSH_USER=$SSH_USER" && echo "CUSTOM_SSH_BIN=$CUSTOM_SSH_BIN"
   fi
-  [[ "$MODE" == 2 ]] && echo "HOST_MODELS_DIR=$MODELS_DIR" && echo "HOST_HF_DIR=/mnt/user/appdata/hf-cache"
+  [[ "$MODE" == 2 ]] && echo "HOST_MODELS_DIR=$(abs "$MODELS_DIR")" && echo "HOST_HF_DIR=/mnt/user/appdata/hf-cache"
   # The database password. Generated once and kept, so the compose file's
   # placeholder is never what a real install runs on.
   echo "# Postgres (used when ARGOS_DATABASE_URL is set)"

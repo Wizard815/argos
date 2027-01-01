@@ -84,25 +84,30 @@ def override_cpu_bytes(cmd, path: str) -> int:
 
     The pattern is a regular expression over tensor names, as llama.cpp reads it.
     """
-    raw = cmd.get("override-tensor")
-    pats = []
-    for item in (raw if isinstance(raw, (list, tuple)) else [raw]):
-        for piece in str(item or "").split(","):
-            name, _, buf = piece.partition("=")
-            if name.strip() and buf.strip().upper().startswith("CPU"):
-                pats.append(name.strip())
-    if not pats:
+    pats = []  # (pattern, on the CPU), from every -ot of the command; the first one that matches a tensor decides
+    for a in cmd.args:
+        for piece in str(a.value or "").split(",") if a.name == "override-tensor" else ():
+            name, _, buf = piece.rpartition("=")
+            if name.strip():
+                pats.append((name.strip(), buf.strip().upper().startswith("CPU")))
+    if not any(cpu for _, cpu in pats):
         return 0
+    import struct
     from .gguf import _parts, _tensor_sizes
     total = 0
     try:
         for p in _parts(path):
             for name, size in _tensor_sizes(p) or []:
-                if any(re.search(pat, name) for pat in pats):
+                if next((cpu for pat, cpu in pats if re.search(pat, name)), False):
                     total += size
-    except (OSError, ValueError, re.error):
+    except (OSError, ValueError, struct.error, re.error):
         return 0
     return total
+
+
+def command_arch(arch: Optional[dict], cmd) -> Optional[dict]:
+    """The model's layout as this command runs it: --swa-full gives the sliding-window layers the whole context."""
+    return {**arch, "swa_layers": 0} if arch and cmd is not None and cmd.has("swa-full") else arch
 
 
 def vram_extras(s: dict) -> tuple:
@@ -127,7 +132,7 @@ def estimate_command(command: str, compare: bool = False, measured: Optional[dic
     if not weights:
         return {"ok": False, "error": f"model file not found: {path}" if path else "no --model in the command", "path": path}
     extra = sum(file_bytes(p) for p in vram_extras(s) if p)
-    arch = arch_of(path)
+    arch = command_arch(arch_of(path), parsed)
     ctx = s.get("ctx_size") or (arch or {}).get("train_ctx") or 4096
     ck, cv = s.get("cache_type_k") or "", s.get("cache_type_v") or ""
     out = {"ok": True, "path": path, "ctx": ctx, "cache_k": ck or "f16", "cache_v": cv or ck or "f16",
@@ -204,10 +209,10 @@ def _row(row_id: str, name: str, kind: str, command: str, plan: dict, known: Opt
     path = s.get("model") or ""
     weights = file_bytes(path) if path.lower().endswith(".gguf") else 0
     extra_bytes = sum(file_bytes(p) for p in vram_extras(s) if p)
-    arch = arch_of(path) if weights else None
+    arch = command_arch(arch_of(path), parsed) if weights else None
     ctx = s.get("ctx_size") or (arch or {}).get("train_ctx") or 4096
     est = estimate_gib(weights, arch, ctx, s.get("cache_type_k") or "", s.get("cache_type_v") or "",
-                       extra_bytes, moe_cpu_bytes(parsed, path) if parsed else 0) if weights else None
+                       extra_bytes, moe_cpu_bytes(parsed, path) + override_cpu_bytes(parsed, path) if parsed else 0) if weights else None
     size, source = effective_size(plan, row_id, est["gib"] if est else 0.0)
     row = {
         "id": row_id, "name": name, "kind": kind, "path": path, "ctx": ctx,

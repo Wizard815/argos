@@ -1,6 +1,8 @@
 package router
 
 import (
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Wizard815/Argos/internal/process"
@@ -67,4 +69,52 @@ func stopReplaced(existing, adopted process.Process) {
 		return
 	}
 	_ = existing.Stop(5 * time.Second)
+	retire(existing)
+}
+
+// retire ends a stopped process's own goroutine. Its router cannot do that by
+// cancelling the context they share when it handed a live process over.
+func retire(p process.Process) {
+	if r, ok := p.(interface{ Retire() }); ok {
+		r.Retire()
+	}
+}
+
+func (b *baseRouter) handedOver(id string) bool {
+	b.procMu.RLock()
+	defer b.procMu.RUnlock()
+	return b.handed[id]
+}
+
+// handedOverErr is what a request for a handed-over model gets. The wording is
+// the shutdown answer's, which main sends again to the next server.
+func (b *baseRouter) handedOverErr() error { return fmt.Errorf("%s is shutting down", b.name) }
+
+// serving counts the requests each process is answering. It is shared by every
+// router: a model carried over a reload in the middle of an answer is not idle
+// for the router that adopts it, though that one never granted the request.
+var serving = servingCount{n: map[process.Process]int{}}
+
+type servingCount struct {
+	mu sync.Mutex
+	n  map[process.Process]int
+}
+
+func (c *servingCount) add(p process.Process, d int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n[p] += d; c.n[p] <= 0 {
+		delete(c.n, p)
+	}
+}
+
+// Serving implements scheduler.ServingReporter.
+func (b *baseRouter) Serving(id string) bool {
+	p, ok := b.proc(id)
+	if !ok {
+		return false
+	}
+	serving.mu.Lock()
+	defer serving.mu.Unlock()
+	return serving.n[p] > 0
 }

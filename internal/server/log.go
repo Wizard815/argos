@@ -327,14 +327,11 @@ type logSource interface {
 	OnLogData(func([]byte)) context.CancelFunc
 }
 
-// runningCopies returns the ids of modelID's running multi_model copies. A
-// multi_model base id never runs itself — the selector rewrites every request
+// runningCopies returns the ids of modelID's running copies: one per
+// card (multi_model) or one per PC (spread). Such a base id never runs itself — the selector rewrites every request
 // to a copy — so its own log monitor stays empty and its Logs panel shows
 // nothing.
 func (s *Server) runningCopies(modelID string) []string {
-	if s.ModelMode(modelID) != ModeMultiModel {
-		return nil
-	}
 	prefix := modelID + "--mm"
 	ids := make([]string, 0, 2)
 	// Iterate what is running rather than the model list: the copies are the

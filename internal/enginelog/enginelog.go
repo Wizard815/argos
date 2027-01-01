@@ -462,11 +462,17 @@ func (w *Writer) trimPrimary() {
 		return dst.Sync() == nil
 	}()
 	dst.Close()
-	if !ok || os.Rename(tmp, path) != nil {
+	if !ok {
 		_ = os.Remove(tmp)
 		return
 	}
-	closeFile(path, w.primary) // the old inode: its fd goes, the new file takes its place
+	// Windows does not replace a file that is open, so both handles go first.
+	// If the rename fails, the old file is opened again and goes on as it was.
+	src.Close()
+	closeFile(path, w.primary)
+	if os.Rename(tmp, path) != nil {
+		_ = os.Remove(tmp)
+	}
 	if sf, err := openAppend(path); err == nil {
 		w.primary = sf
 	} else {

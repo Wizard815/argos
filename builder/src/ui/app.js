@@ -347,7 +347,9 @@ function renderTable(table, cols, rows, state, emptyMsg, opts = {}) {
     const get = col.sort || ((r) => r[col.key]);
     rows = rows.slice().sort((a, b) => {
       const x = get(a), y = get(b);
-      const cmp = x == null ? 1 : y == null ? -1 : typeof x === "number" ? x - y : String(x).localeCompare(String(y));
+      // rows without a value stay at the end, whichever way the column is sorted
+      if (x == null || y == null) return (x == null) - (y == null);
+      const cmp = typeof x === "number" ? x - y : String(x).localeCompare(String(y));
       return state.asc ? cmp : -cmp;
     });
   }
@@ -1152,15 +1154,17 @@ const GPU_PICK = "ARGOS_GPUS";  // how picks were saved before; the server turns
 const GPU_SELECTORS = ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "GGML_VK_VISIBLE_DEVICES"];
 const BG = { cards: [], el: null };
 const splitCards = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean);
-/** The cards this command is pinned to, and the variable that says so. */
-function gpuPick(env) {
-  const own = [GPU_PICK, ...GPU_SELECTORS].find((k) => k in (env || {}));
-  return { cards: own ? splitCards(env[own]) : [], from: own || "" };
+/** The cards this command is pinned to, and the variable that says so. The server numbers them as the chips do:
+ *  CUDA counts only NVIDIA cards, so its 0 can be GPU2 here. */
+function gpuPick(parsed) {
+  const env = (parsed && parsed.env) || {};
+  const own = [GPU_PICK, ...GPU_SELECTORS].find((k) => k in env);
+  return { cards: (parsed && parsed.gpu_cards) || (own ? splitCards(env[own]) : []), from: own || "" };
 }
 function setGpus(list) {
   const ids = list.map((x) => String(x).trim()).filter(Boolean);
   // leaving CPU only for a card puts the layers back on the GPU
-  const wasCpu = gpuPick((B.parsed && B.parsed.env) || {}).cards.join(",") === "-1";
+  const wasCpu = gpuPick(B.parsed).cards.join(",") === "-1";
   const back = wasCpu && !(ids.length === 1 && ids[0] === "-1") && String(argValue("n-gpu-layers") ?? "") === "0";
   edit(back ? { "n-gpu-layers": "99" } : {}, undefined, undefined, ids);
 }
@@ -1182,7 +1186,7 @@ function buildGpuField() {
 }
 function syncGpuField() {
   if (!BG.el) return;
-  const pick = gpuPick((B.parsed && B.parsed.env) || {});
+  const pick = gpuPick(B.parsed);
   const ids = pick.cards;
   if (BG.el.text !== document.activeElement) BG.el.text.value = ids.join(",");
   const cpu = ids.length === 1 && ids[0] === "-1";
@@ -2341,6 +2345,7 @@ const BN_FIELDS = [
   ["batch_size", "Batch (-b)", "2048", ""],
   ["ubatch_size", "Micro-batch (-ub)", "512", "256,512,1024 to find the best"],
   ["threads", "Threads (-t)", "", ""],
+  ["n_cpu_moe", "MoE layers on the CPU (-ncmoe)", "0", "0,10,20 to compare"],
   ["mmap", "mmap (-mmp)", "", "0 or 1"],
   ["gpus", "GPUs (HIP/CUDA_VISIBLE_DEVICES)", "0,1", "which cards it may use"],
   ["extra", "Extra arguments", "", "anything else llama-bench takes", "wide"],
@@ -3509,6 +3514,7 @@ let logLen = -1;
 async function pollSelected(force) {
   const id = S.sel;
   if (!id) { fill($("#gLog"), h("span", { class: "muted" }, "Launch a command to see its output here.")); return; }
+  if (id.startsWith("engine:")) { fill($("#gLog"), h("span", { class: "muted" }, "The engine runs this model: its output is on the Logs page.")); logLen = -1; return; }
   try {
     const res = await fetch(`/api/launches/${encodeURIComponent(id)}/log?tail=200000`);
     if (!res.ok) return;

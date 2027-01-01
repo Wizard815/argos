@@ -229,8 +229,8 @@ class Inventory:
         cmd = info.get("cmd") or ""
         facts = self.observe_command(cmd, mid) if cmd else {"flags": {}, "env": {}}
         if not cards:  # not placed by the pool router: use the card the command itself pins, if any
-            pinned = str((facts.get("env") or {}).get("HIP_VISIBLE_DEVICES") or (facts.get("env") or {}).get("CUDA_VISIBLE_DEVICES") or "")
-            cards = [c.strip() for c in pinned.split(",") if c.strip().isdigit()]
+            from .gpu_pick import cards_in
+            cards = [c for c in cards_in(facts.get("env") or {}) if c.isdigit()]
         self.store.open_session({
             "model_id": mid, "started_at": now, "last_seen": now, "observed_running": int(observed),
             "source": "engine", "gpus": cards, "size_gib": info.get("size_gib"),
@@ -576,7 +576,8 @@ def _in_container() -> bool:
         return True
     try:
         with open("/proc/1/cgroup", encoding="utf-8") as f:
-            return any(w in f.read() for w in ("docker", "containerd", "kubepods", "podman"))
+            text = f.read()
+        return any(w in text for w in ("docker", "containerd", "kubepods", "podman"))
     except OSError:
         return False
 

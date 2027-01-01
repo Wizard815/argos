@@ -144,16 +144,18 @@ func serveRetrying(w http.ResponseWriter, r *http.Request, current func() (http.
 	}
 	for try := 1; ; try++ {
 		srv, gen := current()
+		// a copy each time: a server changes the path and headers it passes on
+		req := r.Clone(r.Context())
 		if body != nil {
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
 		}
 		if try == retryMaxTries {
-			srv.ServeHTTP(w, r)
+			srv.ServeHTTP(w, req)
 			return
 		}
 		hw := newHoldWriter(w)
-		srv.ServeHTTP(hw, r)
+		srv.ServeHTTP(hw, req)
 		if !hw.retry {
 			hw.finish()
 			return

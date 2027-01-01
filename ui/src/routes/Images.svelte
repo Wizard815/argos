@@ -395,12 +395,7 @@
 
   async function rate(e: GalleryEntry, stars: number) {
     try {
-      const updated = await rateEntry(e.id, { stars });
-      const patch = (list: GalleryEntry[]) => list.map((x) => (x.id === e.id ? updated : x));
-      gallery = patch(gallery);
-      lastRun = patch(lastRun);
-      viewList = patch(viewList);
-      if (viewing?.id === e.id) viewing = updated;
+      showUpdated(await rateEntry(e.id, { stars }));
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
     }
@@ -408,21 +403,29 @@
 
   async function saveNote() {
     if (!viewing || noteDraft === (viewing.note ?? "")) return;
-    const updated = await rateEntry(viewing.id, { note: noteDraft });
-    viewing = updated;
-    gallery = gallery.map((x) => (x.id === updated.id ? updated : x));
+    try {
+      showUpdated(await rateEntry(viewing.id, { note: noteDraft }));
+    } catch (err) {
+      runError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // Puts a saved entry in every list. The viewer may be on another picture by
+  // now: pressing Next takes the focus out of the field, which saves it.
+  function showUpdated(updated: GalleryEntry) {
+    const patch = (list: GalleryEntry[]) => list.map((x) => (x.id === updated.id ? updated : x));
+    gallery = patch(gallery);
+    lastRun = patch(lastRun);
+    viewList = patch(viewList);
+    if (viewing?.id === updated.id) viewing = updated;
   }
 
   async function saveTitle() {
     if (!viewing || titleDraft.trim() === (viewing.title ?? "")) return;
     try {
       const updated = await rateEntry(viewing.id, { title: titleDraft.trim() });
-      viewing = updated;
-      titleDraft = updated.title ?? "";
-      const patch = (list: GalleryEntry[]) => list.map((x) => (x.id === updated.id ? updated : x));
-      gallery = patch(gallery);
-      lastRun = patch(lastRun);
-      viewList = patch(viewList);
+      if (viewing?.id === updated.id) titleDraft = updated.title ?? "";
+      showUpdated(updated);
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
     }
@@ -434,13 +437,20 @@
       return;
     }
     confirmDelete = false;
-    await deleteEntry(e.id);
+    try {
+      await deleteEntry(e.id);
+    } catch (err) {
+      runError = err instanceof Error ? err.message : String(err);
+      return;
+    }
     const next = neighbour(1) ?? neighbour(-1);
     gallery = gallery.filter((x) => x.id !== e.id);
     lastRun = lastRun.filter((x) => x.id !== e.id);
     viewList = viewList.filter((x) => x.id !== e.id);
     galleryTotal = Math.max(0, galleryTotal - 1);
-    viewing = next && next.id !== e.id ? next : null;
+    // open() also loads the next picture's own note and title
+    if (next && next.id !== e.id) open(next, viewList);
+    else viewing = null;
   }
   let confirmDelete = $state(false);
 

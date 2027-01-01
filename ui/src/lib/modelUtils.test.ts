@@ -112,6 +112,12 @@ describe("groupModels", () => {
     expect(result.localMatching).toHaveLength(0);
     expect(result.local).toHaveLength(3);
   });
+
+  it("an excluded capability keeps a model out of the matching ones", () => {
+    const result = groupModels(models, undefined, false, ["audio_transcriptions"]);
+    expect(result.localMatching.map((m) => m.id)).toEqual(["chat-model", "no-caps-model"]);
+    expect(result.local.map((m) => m.id)).toEqual(["audio-model"]);
+  });
 });
 
 describe("shortModelId", () => {

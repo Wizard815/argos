@@ -162,6 +162,7 @@ type nodeRun struct {
 	nodes.Run
 	local  int // the port llama-server really listens on here (see handleRun)
 	cancel context.CancelFunc
+	ctx    context.Context // done once the run was told to stop
 }
 
 func newAgent(s settings) *agent {
@@ -506,11 +507,28 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	a.mu.Lock()
-	if old, busy := a.runs[port]; busy {
+	// Argos may start a model again right after it stopped it, while the old
+	// llama-server is still on its way out (it gets 15 seconds, see WaitDelay)
+	for asked := time.Now(); ; {
+		a.mu.Lock()
+		old, busy := a.runs[port]
+		if !busy {
+			break // a.mu stays locked: the port is taken below
+		}
 		a.mu.Unlock()
-		http.Error(w, fmt.Sprintf("port %d is already used here by %s", port, old.Model), http.StatusConflict)
-		return
+		patience := time.Second // its stop may not have been noticed yet
+		if old.ctx.Err() != nil {
+			patience = 20 * time.Second
+		}
+		if time.Since(asked) > patience {
+			http.Error(w, fmt.Sprintf("port %d is already used here by %s", port, old.Model), http.StatusConflict)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	// llama-server gets a port of its own here, not Argos's: Argos numbers
 	// ports for its own machine, and on this one the same number may be
@@ -523,7 +541,7 @@ func (a *agent) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args = withPort(args, local)
-	run := &nodeRun{Run: nodes.Run{Port: port, Model: req.Model, GPUs: req.Env["HIP_VISIBLE_DEVICES"], Started: time.Now()}, local: local, cancel: cancel}
+	run := &nodeRun{Run: nodes.Run{Port: port, Model: req.Model, GPUs: req.Env["HIP_VISIBLE_DEVICES"], Started: time.Now()}, local: local, cancel: cancel, ctx: ctx}
 	a.runs[port] = run
 	a.mu.Unlock()
 	defer func() {

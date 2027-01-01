@@ -46,10 +46,14 @@ func inflightStart(r *http.Request) time.Time {
 	return time.Now()
 }
 
+// inflightNextID numbers requests across config reloads, which build a new
+// tracker: holds and priorities (scheduler.Marks) are kept by this number, and
+// requests of the old server may still be running.
+var inflightNextID atomic.Uint64
+
 // inflightTracker tracks in-flight model-dispatched requests and their
 // cancellable contexts.
 type inflightTracker struct {
-	nextID atomic.Uint64
 
 	// mu serializes state mutations and their corresponding outbox writes so
 	// request updates keep the same order in which they were applied.
@@ -86,7 +90,7 @@ func newInflightTrackerWithPublisher(size int, publish func(swaputil.InFlightReq
 }
 
 func (t *inflightTracker) Add(r *http.Request, cancel context.CancelCauseFunc) string {
-	id := strconv.FormatUint(t.nextID.Add(1), 10)
+	id := strconv.FormatUint(inflightNextID.Add(1), 10)
 	entry := swaputil.InflightRequestEntry{
 		ID:          id,
 		Timestamp:   inflightStart(r),
@@ -455,7 +459,7 @@ func CreateInflightMiddleware(t *inflightTracker, cfg config.Config) chain.Middl
 			defer cancel(nil)
 
 			r = r.WithContext(ctx)
-			id := t.Add(r, cancel)
+			id := t.Add(r, noteCancel(client, cancel))
 			defer t.Remove(id)
 			defer func() {
 				if client.Err() != nil {
@@ -505,7 +509,7 @@ func CreateUpstreamInflightMiddleware(t *inflightTracker, cfg config.Config) cha
 			r = r.WithContext(ctx)
 			tracked := r.Clone(ctx)
 			tracked.URL.Path = remainingPath
-			id := t.Add(tracked, cancel)
+			id := t.Add(tracked, noteCancel(ctx, cancel))
 			defer t.Remove(id)
 			defer scheduler.Marks.Forget(id)
 			r = r.WithContext(scheduler.WithRequestID(r.Context(), id))

@@ -30,6 +30,11 @@ HIP_VISIBLE_DEVICES=0,1 llama-server --model ...
 | the picked cards' names in the GPU telemetry | AMD / Instinct / Radeon -> `HIP_VISIBLE_DEVICES`, NVIDIA / GeForce / RTX -> `CUDA_VISIBLE_DEVICES` |
 | cards the telemetry has not named: what this machine has | ROCm (`/dev/kfd`, `rocm-smi`) -> HIP, NVIDIA (`/dev/nvidiactl`, `nvidia-smi`) -> CUDA, nothing to go on -> both |
 
+The field numbers every card of the machine, AMD cards first, as the Performance
+page does. CUDA counts only NVIDIA cards, from 0. So an NVIDIA card picked as GPU 2
+beside two AMD cards becomes `CUDA_VISIBLE_DEVICES=0`, and the Builder shows that
+command as GPU 2 again. A variable you type by hand is used as typed.
+
 The line under the field names the cards and the variable. Picking cards replaces
 whatever pin the command had. Profiles saved with the earlier `ARGOS_GPUS=0,1`
 open in the Builder with the real variable, and still launch right if never

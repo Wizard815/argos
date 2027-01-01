@@ -372,7 +372,7 @@
 <div class="flex flex-col h-full">
   <!-- Model selector and controls -->
   <div class="shrink-0 flex flex-wrap gap-2 mb-4">
-    <ModelSelector bind:value={$selectedModelStore} placeholder="Select a model..." disabled={isStreaming} />
+    <ModelSelector bind:value={$selectedModelStore} placeholder="Select a model..." disabled={isStreaming} exclude={["embeddings", "reranker"]} />
     <div class="flex gap-2">
       <Button variant="outline" size="icon" onclick={() => (showSettings = true)} title="Settings">
         <Settings />

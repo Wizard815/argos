@@ -204,7 +204,21 @@ def connect(dsn: str):
             raise ValueError("ARGOS_PG_SCHEMA must be alphanumeric: " + schema)
         with conn.cursor() as cur:
             cur.execute('SET search_path TO "' + schema + '"')
+    conn.adapters.register_loader("numeric", _number_loader())
     return PgConn(conn)
+
+
+def _number_loader():
+    """SUM() of whole numbers is NUMERIC in Postgres, which arrives as a Decimal: JSON turns that into text and
+    arithmetic with a float fails. Read it as SQLite gives it: an int, or a float."""
+    from psycopg.adapt import Loader
+
+    class NumberLoader(Loader):
+        def load(self, data):
+            text = bytes(data).decode()
+            return int(text) if text.lstrip("-").isdigit() else float(text)
+
+    return NumberLoader
 
 
 # Statements that only read. Anything else - INSERT, UPDATE, DELETE, DDL - opens

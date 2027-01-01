@@ -74,3 +74,27 @@ func TestReloadRetry_OtherErrorsAndAnswersPassThrough(t *testing.T) {
 		t.Fatalf("stream: %q flushed=%v", w.Body.String(), w.Flushed)
 	}
 }
+
+// A server may rewrite the path before it answers "is shutting down"
+// (/v/ and /upstream/ are stripped): the next one gets the request as it came.
+func TestReloadRetry_NextServerGetsTheOriginalRequest(t *testing.T) {
+	var paths []string
+	gen := uint64(0)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path+" "+r.Header.Get("X-Extra"))
+		if gen == 0 {
+			gen = 1
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, "/v")
+			r.Header.Set("X-Extra", "added")
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte("m is shutting down"))
+			return
+		}
+		w.Write([]byte("ok"))
+	})
+	w := httptest.NewRecorder()
+	serveRetrying(w, httptest.NewRequest(http.MethodPost, "/v/x", strings.NewReader("{}")), func() (http.Handler, uint64) { return h, gen })
+	if w.Body.String() != "ok" || len(paths) != 2 || paths[1] != "/v/x " {
+		t.Fatalf("got %q, paths %q", w.Body.String(), paths)
+	}
+}

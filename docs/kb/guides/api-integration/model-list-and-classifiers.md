@@ -53,8 +53,8 @@ and `owned_by`, and the spec has no field for folders, so apps cannot show
 "llamacpp-rocm → gemma → my profile" from it on their own. Argos gives the
 grouping two ways:
 
-- Every row carries `meta.argos.server` (llamacpp-rocm, llamacpp-cuda,
-  bonsai-rocm, vllm...), `meta.argos.family` (qwen, gemma...) and
+- Every row carries `meta.argos.server` (the PC, or llamacpp-rocm,
+  llamacpp-cuda, bonsai-rocm, vllm...), `meta.argos.family` (qwen, gemma...) and
   `meta.argos.group` (`server/family`). A profile also carries
   `meta.argos.base_model` and `meta.argos.profile`, and its `name` is the
   profile's own name. The list is sorted by server, family, then name, with
@@ -77,7 +77,29 @@ name is ambiguous. A model with no profile is `server/family/model`. Every
 older name keeps working: Argos turns the folder name back into the profile
 before the engine sees the request, also right after a restart.
 
-The server is read from the model's command:
+### The first folder is the PC
+
+Once a profile is set to run on another PC (**Runs on**, with a GPU node
+connected), the first folder is the PC a profile runs on:
+
+| the profile runs on | folder |
+| --- | --- |
+| this PC | its name from Schedule → Live, for example `raid-lab`; `this-pc` without one |
+| another PC | that PC's name, for example `codebox/qwen/agent` |
+| Any PC, All at once, or a list of PCs | `any-pc`: Argos picks when the model loads |
+| a server on the Servers page (`remote-llama rocm_srv3`) | that server's name |
+
+A model split across PCs is listed under this PC, which runs its
+llama-server. `meta.argos.engine` still says `llamacpp-rocm` and the like.
+
+Names apps saved earlier keep working: the ones from before the folders were
+PCs (`llamacpp-rocm/gemma/chat`), and the ones from before a profile moved to
+another PC. Only when two profiles of one family share a name does a moved
+one need to be picked again.
+
+### With one PC
+
+Without another PC the server is read from the model's command:
 
 | command starts with | server |
 | --- | --- |
@@ -107,8 +129,11 @@ modes, so it survives a restart. **Hide the base model from apps** undoes it.
   to show every model or full names, or the base models were shown by hand
   (⋯ menu). With plain names, a profile label that two models share keeps
   its full id; the folder names avoid that.
-- **A GPU node does not get a folder of its own.** The pool picks a node when
-  the model loads, so the list cannot know it ahead of time.
+- **A profile is under `any-pc`, not under the PC it runs on now.** It may run
+  on several PCs, and its name must not change with each load. Pick one PC in
+  its **Runs on** to get it into that PC's folder.
+- **Two nodes on one PC show as two folders.** Set `ARGOS_NODE_PC` to the same
+  name on both (see GPU nodes).
 - **The engine's own page or the builder shows everything.** That is
   expected: they ask from inside the container (or with `?all=1`).
 

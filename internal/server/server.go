@@ -329,7 +329,7 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 		upstreamlog:   upstreamlog,
 		perf:          perfMon,
 		inflight:      newInflightTracker(),
-		guard:         newLoopGuard(),
+		guard:         sharedLoopGuard,
 		answerFirst:   newAnswerFirst(),
 		dip:           newDipGuard(),
 		affinity:      newAffinity(),
@@ -428,7 +428,7 @@ func (s *Server) modelHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.local.Handles(data.ModelID) {
-		if s.shutdownCtx.Err() != nil {
+		if s.shutdownCtx.Err() != nil || s.handedAway(data.ModelID) {
 			// a reload replaced this server while the request waited in it (held
 			// by answer first, say) and took its models: answer the way the
 			// router does, so the request is sent again to the new server
@@ -787,7 +787,7 @@ func (s *Server) RunningModels() map[string]process.ProcessState {
 // Placements returns the GPUs the router chose for the named models, so a hot
 // reload can give them to the replacement server. Empty for routers that do
 // not place.
-func (s *Server) Placements(models []string) map[string][]string {
+func (s *Server) Placements(models []string) map[string]router.Placed {
 	if c, ok := s.local.(router.PlacementCarrier); ok {
 		return c.Placements(models)
 	}
@@ -795,7 +795,7 @@ func (s *Server) Placements(models []string) map[string][]string {
 }
 
 // RestorePlacements records where models carried over a hot reload are running.
-func (s *Server) RestorePlacements(placed map[string][]string) {
+func (s *Server) RestorePlacements(placed map[string]router.Placed) {
 	if c, ok := s.local.(router.PlacementCarrier); ok && len(placed) > 0 {
 		c.RestorePlacements(placed)
 	}
@@ -843,6 +843,15 @@ func (s *Server) listedRunning() map[string]process.ProcessState {
 	}
 	s.handedMu.Unlock()
 	return out
+}
+
+// handedAway reports whether a reload gave the model's process to the server
+// that is about to replace this one.
+func (s *Server) handedAway(id string) bool {
+	s.handedMu.Lock()
+	defer s.handedMu.Unlock()
+	_, ok := s.handedOver[id]
+	return ok
 }
 
 // Adopt registers processes that are already running so this server serves them

@@ -114,6 +114,13 @@ func squash(s string) string {
 	return strings.ToLower(strings.TrimSpace(spaces.ReplaceAllString(s, " ")))
 }
 
+// forgetSlots drops what the slots of a model held (its process is new).
+func (a *affinityState) forgetSlots(model string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.seen, model)
+}
+
 // findSeen is the slot a conversation is in: among the models given, the slot
 // whose first user message matches (either holds the other, ignoring case and
 // spacing), the latest when several do; with no match text, the slot used

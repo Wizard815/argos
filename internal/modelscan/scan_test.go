@@ -185,3 +185,17 @@ func mustScan(t *testing.T, opts Options) []byte {
 	}
 	return data
 }
+
+// A folder Argos may not read does not hide the other models.
+func TestScan_SkipsUnreadableFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	d := t.TempDir()
+	os.WriteFile(filepath.Join(d, "good.gguf"), []byte("x"), 0o644)
+	os.Mkdir(filepath.Join(d, "lost+found"), 0)
+	_, names, err := Scan(Options{Dirs: []string{d}, CmdTemplate: "x ${MODEL_PATH}"})
+	if err != nil || len(names) != 1 {
+		t.Fatalf("got %v, %v", names, err)
+	}
+}

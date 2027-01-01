@@ -356,11 +356,17 @@ func main() {
 	// waits, checking again every reloadIdleRetry, for at most reloadIdleCap.
 	var pendingSince time.Time
 	var retryScheduled bool
+	// reloadAgain: a change arrived while a reload was running, which has read
+	// the config already. exiting: the engine is stopping; nextSrv is the server
+	// a reload is building, which may hold running models nobody else knows of.
+	var reloadAgain, exiting bool
+	var nextSrv *server.Server
 
 	var reload func()
 	reload = func() {
 		reloadMu.Lock()
-		if reloading {
+		if reloading || exiting {
+			reloadAgain = true
 			reloadMu.Unlock()
 			return
 		}
@@ -368,8 +374,13 @@ func main() {
 		reloadMu.Unlock()
 		defer func() {
 			reloadMu.Lock()
-			reloading = false
+			reloading, nextSrv = false, nil
+			again := reloadAgain && !exiting
+			reloadAgain = false
 			reloadMu.Unlock()
+			if again {
+				go reload()
+			}
 		}()
 
 		proxyLog.Info("reloading configuration")
@@ -468,30 +479,11 @@ func main() {
 		oldStore := activeStore
 		activeMu.RUnlock()
 
-		// Stop the old server first: its children hold VRAM until reaped, so a request reaching the new one early OOMs on the load.
-		// Carry over the children whose configuration did not change. A reload
-		// otherwise restarts every running model, so an edit that only touches a
-		// sibling entry - an odysseus refresh rewriting the variants file - drops
-		// a warm model and its prompt cache for nothing.
 		oldCfg := old.Config()
-		var carry []string
-		for id := range old.RunningModels() {
-			was, hadOld := oldCfg.Models[id]
-			now, hasNew := newCfg.Models[id]
-			if hadOld && hasNew && config.ModelConfigEqual(was, now) {
-				carry = append(carry, id)
-			}
-		}
-		if len(carry) > 0 {
-			placed := old.Placements(carry)
-			carried := old.DetachRunning(carry)
-			newSrv.Adopt(carried)
-			newSrv.RestorePlacements(placed)
-			proxyLog.Infof("reload: carried over %d running model(s) whose config did not change", len(carried))
-		}
 
 		// The models restarted for new settings save their slots' prompt caches
-		// first (those run with --slot-save-path), to load back once they are up.
+		// first (those run with --slot-save-path), to load back once they are up. That
+		// can take minutes, so it comes before the others are handed over.
 		restarting := map[string]bool{}
 		for id := range old.RunningModels() {
 			was, hadOld := oldCfg.Models[id]
@@ -502,6 +494,30 @@ func main() {
 		}
 		if len(restarting) > 0 {
 			old.SaveSlotsBeforeRestart(restarting)
+		}
+
+		// Stop the old server first: its children hold VRAM until reaped, so a request reaching the new one early OOMs on the load.
+		// Carry over the children whose configuration did not change. A reload
+		// otherwise restarts every running model, so an edit that only touches a
+		// sibling entry - an odysseus refresh rewriting the variants file - drops
+		// a warm model and its prompt cache for nothing.
+		var carry []string
+		for id := range old.RunningModels() {
+			was, hadOld := oldCfg.Models[id]
+			now, hasNew := newCfg.Models[id]
+			if hadOld && hasNew && config.ModelConfigEqual(was, now) {
+				carry = append(carry, id)
+			}
+		}
+		reloadMu.Lock()
+		nextSrv = newSrv
+		reloadMu.Unlock()
+		if len(carry) > 0 {
+			placed := old.Placements(carry)
+			carried := old.DetachRunning(carry)
+			newSrv.Adopt(carried)
+			newSrv.RestorePlacements(placed)
+			proxyLog.Infof("reload: carried over %d running model(s) whose config did not change", len(carried))
 		}
 
 		if err := old.Shutdown(shutdownTimeout); err != nil {
@@ -618,6 +634,24 @@ func main() {
 					os.Exit(1)
 				}()
 
+				// Both phases share a single deadline so total shutdown is
+				// bounded by shutdownTimeout rather than 2x it.
+				deadline := time.Now().Add(shutdownTimeout)
+
+				// A reload in progress has models running in a server that is
+				// not the active one yet. Let it finish, for half the time.
+				var next *server.Server
+				for waitUntil := time.Now().Add(shutdownTimeout / 2); ; time.Sleep(50 * time.Millisecond) {
+					reloadMu.Lock()
+					exiting = true
+					busy := reloading
+					next = nextSrv
+					reloadMu.Unlock()
+					if !busy || time.Now().After(waitUntil) {
+						break
+					}
+				}
+
 				activeMu.RLock()
 				srv := activeSrv
 				st := activeStore
@@ -628,9 +662,6 @@ func main() {
 				// drain without blocking on them for the full timeout.
 				srv.CloseStreams()
 
-				// Both phases share a single deadline so total shutdown is
-				// bounded by shutdownTimeout rather than 2x it.
-				deadline := time.Now().Add(shutdownTimeout)
 				shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
 				defer cancel()
 				if err := httpServer.Shutdown(shutdownCtx); err != nil {
@@ -654,6 +685,11 @@ func main() {
 				}
 				if err := srv.Shutdown(remaining); err != nil {
 					proxyLog.Warnf("router shutdown error: %v", err)
+				}
+				if next != nil && next != srv {
+					if err := next.Shutdown(remaining); err != nil {
+						proxyLog.Warnf("router shutdown error: %v", err)
+					}
 				}
 
 				if perfMon != nil {

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -77,6 +78,11 @@ type baseRouter struct {
 	// carriedCtx records that this router detached processes which still watch
 	// procCtx, so Shutdown must leave that context alone.
 	carriedCtx bool
+
+	// handed names the processes a reload took out of the table (procMu). The
+	// models still exist, so a request for one is told this router is shutting
+	// down, which sends it on to the next, not that there is no such model.
+	handed map[string]bool
 
 	// testProcessed, when non-nil, receives one event after each handlerReq
 	// or swapDone has been fully processed by run(). Tests use it to wait
@@ -177,6 +183,10 @@ func (b *baseRouter) run() {
 				}
 				delete(b.processes, id)
 				detached[id] = p
+				if b.handed == nil {
+					b.handed = map[string]bool{}
+				}
+				b.handed[id] = true
 			}
 			if len(detached) > 0 {
 				// These children are still running and watch procCtx, so the
@@ -274,7 +284,11 @@ func (b *baseRouter) GrantError(req scheduler.HandlerReq, err error) {
 // decrement will ever arrive — incrementing would strand the counter at >0 and
 // the router would never again be willing to evict this model.
 func (b *baseRouter) GrantServe(req scheduler.HandlerReq, modelID string) bool {
-	p, _ := b.proc(modelID)
+	p, ok := b.proc(modelID)
+	if !ok { // a reload handed it to the next router
+		b.GrantError(req, b.handedOverErr())
+		return false
+	}
 	return b.grant(req, scheduler.HandlerResp{HandleFunc: b.trackedServe(modelID, p)})
 }
 
@@ -310,7 +324,9 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 // notification rather than blocking the HTTP goroutine forever.
 func (b *baseRouter) trackedServe(modelID string, p process.Process) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		serving.add(p, 1)
 		defer func() {
+			serving.add(p, -1)
 			select {
 			case b.serveDoneCh <- scheduler.ServeDoneEvent{ModelID: modelID, Intent: swaputil.IntentOf(r), Client: ClientOf(r)}:
 			case <-b.shutdownCtx.Done():
@@ -325,6 +341,9 @@ func (b *baseRouter) doSwap(modelID string, toStop []string) {
 
 	var wg sync.WaitGroup
 	for _, mID := range toStop {
+		if _, ok := b.proc(mID); !ok {
+			continue // a reload handed it over
+		}
 		wg.Add(1)
 		go func(p process.Process, id string) {
 			defer wg.Done()
@@ -341,8 +360,12 @@ func (b *baseRouter) doSwap(modelID string, toStop []string) {
 	// a TTL unload landing in that window used to leave the swap waiting on a
 	// process nobody was ever going to start (issue #946). EnsureReady makes
 	// the same decision inside the process, where the state is owned.
-	target, _ := b.proc(modelID)
-	err := target.EnsureReady(b.shutdownCtx, timeout)
+	var err error
+	if target, ok := b.proc(modelID); ok {
+		err = target.EnsureReady(b.shutdownCtx, timeout)
+	} else {
+		err = b.handedOverErr() // while the others were stopping
+	}
 	if err != nil && b.shutdownCtx.Err() == nil {
 		// Quiet during shutdown: every in-flight swap fails at once there, and
 		// that is expected rather than worth a warning per model.
@@ -410,6 +433,10 @@ func (b *baseRouter) handleShutdown(req shutdownReq) {
 	// very processes the replacement router just adopted.
 	if !b.carriedCtx {
 		b.procCancel()
+	} else {
+		for _, p := range b.procList() {
+			retire(p)
+		}
 	}
 
 	req.respond <- nil
@@ -608,6 +635,9 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if admissionErr != nil {
+		if errors.Is(admissionErr, scheduler.ErrModelNotFound) && b.handedOver(data.ModelID) {
+			admissionErr = b.handedOverErr()
+		}
 		swaputil.SendError(w, req, admissionErr)
 		return
 	}
@@ -670,6 +700,9 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var resp scheduler.HandlerResp
 	select {
 	case resp = <-hr.Respond:
+		if errors.Is(resp.Err, scheduler.ErrModelNotFound) && b.handedOver(data.ModelID) {
+			resp.Err = b.handedOverErr()
+		}
 		// Pass the dispatch error in so it is framed into the stream before
 		// release fences the writer; a nil error just ends the stream.
 		finishLoading(resp.Err)

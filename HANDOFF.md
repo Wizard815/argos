@@ -35,8 +35,8 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 3. **Serving benchmark.** Add eugr/llama-benchy (MIT) as a serve test: concurrency, depth, prefix cache, time to first token over `/v1/chat/completions`. Run it from the builder and parse its JSON. Watch its heavy dependencies and its need for a tokenizer name. **Approved by the owner on 2026-12-24: build it.** Today's benchmarks live in `builder/src/bench.py`.
 4. **Check the MoE auto-tune on a real card.** For MoE models with 128 or more experts, auto-tune now tries `-ub` 512 to 4096 on an 8,000-token prompt. Tested with the fake llama-server only. One 35B MoE went from 292 to 826 t/s prefill between `-ub 512` and `-ub 2048`, with some experts on the CPU; see if a tune finds that, also with the model fully in VRAM.
 5. Check the GPU power caps, tokens per watt and System RAM card on real hardware.
-6. Port llama-swap changes after v282 by hand.
-7. **`/v1/models`: the server folder follows the PC a profile runs on.** Approved by the owner on 2026-12-24. Models are grouped under the PC that runs them. Today `server_of()` in `builder/src/model_groups.py` works the folder out from the launch command (`llamacpp-rocm`, `llamacpp-cuda`), so it does not know the PC. Decide what "Any PC" profiles show. Names that apps have already saved must keep working (`resolve()` and `strip_prefix()`). Extend `builder/tests/test_model_groups.py`.
+6. Port llama-swap changes after v287 by hand. The fixes up to `3a2f487` are in. Left out: `4ed4ae9` and `3b94940` (they reject a whole config that runs today), `97b332b` (peers), the auth rework, the sqlite activity store, and the image/video and LoRA picker features.
+7. **Done: the `/v1/models` server folder follows the PC a profile runs on.** This starts once a profile is set to run on another PC; "Any PC" profiles are under `any-pc`, and with one PC nothing changes. See `docs/kb/guides/` (model list and classifiers). Names saved by apps before the change still work. Still to check with the real second PC.
 8. **License: PolyForm Shield 1.0.0 once PR 13 merges**, MIT before that. Decided by the owner on 2026-12-24. PR 13 moves the llama-swap MIT notice from `LICENSE.md` to `licenses/llama-swap-MIT.txt` and puts the kelindar/event MIT notice (for `internal/event`) beside it. Keep both notices. The last MIT commit on `main` before the decision is `12f57ff04`.
 
 ## Traps
@@ -44,7 +44,7 @@ One OpenAI-compatible `/v1` endpoint for all local models, with a launch command
 - No shared git history with llama-swap. Port commit by commit with `git apply --check`. Skipped on purpose: `ec7239b` (Argos tolerates unknown group members), `d489949`, `73b5424`, and the upstream auth rework.
 - Power writes go through fan-bridge, because Argos sees a read-only `/sys`.
 - Current llama.cpp has no `--mlock`. Locking is `-lm mlock`.
-- `/v1/models` folders name the kind of server, not the PC (task 7).
+- The GPU telemetry numbers every card, AMD first. CUDA counts only NVIDIA cards, from 0. `gpu_pick.py` translates between the two; do not write a telemetry number into `CUDA_VISIBLE_DEVICES`.
 
 ## Rules
 

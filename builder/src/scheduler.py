@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import os
 import tempfile
+import threading
 import re
 import time
 from typing import Any, Optional
@@ -213,7 +214,7 @@ def clean_plan(values: dict) -> dict:
             out[key] = _num(v, key)
             if out[key] > 100:
                 raise PlanError("buffer_percent must be at most 100 (%)")
-        elif key in ("protect_seconds", "protect_wait_s", "max_wait_s"):
+        elif key in ("protect_seconds", "protect_wait_s", "max_wait_s", "idle_unload_min"):
             out[key] = int(_num(v, key))
         elif key == "placement":
             if v not in ("auto", "off"):
@@ -258,6 +259,7 @@ class Plans:
 
     def __init__(self, store: Store):
         self.store = store
+        self._lock = threading.Lock()  # a change reads the plan and writes it back whole
 
     def get(self) -> dict:
         saved = self.store.get_settings().get(PLAN_KEY)
@@ -269,17 +271,35 @@ class Plans:
         return plan
 
     def update(self, values: dict) -> dict:
-        plan = self.get()
-        plan.update(clean_plan(values))
-        self.store.set_setting(PLAN_KEY, plan)
+        clean = clean_plan(values)
+        with self._lock:
+            plan = self.get()
+            plan.update(clean)
+            self.store.set_setting(PLAN_KEY, plan)
         set_buffer(plan)
         return plan
 
+    def set_size(self, model_id: str, gib: float) -> dict:
+        """Set one model's size by hand, keeping the others."""
+        size = clean_plan({"sizes": {model_id: gib}})["sizes"]
+        with self._lock:
+            plan = self.get()
+            plan["sizes"].update(size)
+            self.store.set_setting(PLAN_KEY, plan)
+        return plan
+
+    def forget_measured(self, model_id: str) -> None:
+        with self._lock:
+            plan = self.get()
+            if plan["measured"].pop(model_id, None) is not None:
+                self.store.set_setting(PLAN_KEY, plan)
+
     def set_measured(self, model_id: str, gib: float, per_card: list[float], load_seconds: Optional[float] = None) -> dict:
-        plan = self.get()
-        plan["measured"][model_id] = {"gib": round(gib, 2), "per_card": [round(x, 2) for x in per_card],
-                                      "at": time.time(), "load_seconds": load_seconds}
-        self.store.set_setting(PLAN_KEY, plan)
+        with self._lock:
+            plan = self.get()
+            plan["measured"][model_id] = {"gib": round(gib, 2), "per_card": [round(x, 2) for x in per_card],
+                                          "at": time.time(), "load_seconds": load_seconds}
+            self.store.set_setting(PLAN_KEY, plan)
         return plan
 
 
@@ -329,6 +349,8 @@ def idle_unload(plans, store, engine_url, event, now=None, loaded_at: Optional[d
             continue
         # only a model that is up: one still starting is being loaded because something just asked for it
         if str(model.get("state") or "") != "ready":
+            continue
+        if model.get("in_flight") or model.get("slots"):  # answering now: an answer can take longer than the wait
             continue
         history = store.list_requests(model=model_id, limit=1)
         if not history:

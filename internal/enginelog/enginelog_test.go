@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,11 @@ func TestEngineLog_HeaderOutputFooter(t *testing.T) {
 func TestEngineLog_DescribeExitSignal(t *testing.T) {
 	cmd := exec.Command("sh", "-c", "kill -9 $$")
 	err := cmd.Run()
-	if got := DescribeExit(err); got != "signal: killed" {
+	want := "signal: killed"
+	if runtime.GOOS == "windows" {
+		want = "exit status " // no signals there: a killed process only has an exit code
+	}
+	if got := DescribeExit(err); !strings.HasPrefix(got, want) {
 		t.Errorf("got %q", got)
 	}
 	cmd = exec.Command("sh", "-c", "exit 3")

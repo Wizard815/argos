@@ -72,6 +72,14 @@ _WANT = ("block_count", "attention.head_count", "attention.head_count_kv", "atte
          "attention.sliding_window", "attention.sliding_window_pattern", "expert_count")
 
 
+# How often a layer with full attention comes where a header has a window but no pattern: llama.cpp's own default per
+# architecture (load_swa_pattern). One in N layers keeps the whole context; 0: none does. An architecture that is not
+# here ignores the window (phi3, qwen2...): every layer keeps the whole context.
+_SWA_EVERY = {"gemma2": 2, "gemma3": 6, "gemma3n": 5, "gemma-embedding": 6, "gemma-embedding2": 6, "cohere2": 4, "cohere2moe": 4,
+              "gpt-oss": 2, "exaone4": 4, "exaone-moe": 4, "olmo2": 4, "afmoe": 4, "plamo3": 8, "mellum": 4, "laguna": 4,
+              "smallthinker": 4, "limite": 4, "ergo": 4, "ricursive": 5, "muse-glimmer": 4,
+              "deepseek4": 0, "lfm2": 0, "lfm2moe": 0}
+
 _NEEDED = ("block_count", "attention.head_count", "embedding_length")
 
 
@@ -355,9 +363,9 @@ def _summarize(arch: str, found: dict) -> Optional[dict]:
     if window:
         if isinstance(pattern, list) and pattern:
             swa_layers = sum(1 for x in pattern if x)  # true = a sliding-window layer
-        else:
-            n = int(pattern) if isinstance(pattern, int) and pattern > 1 else 6  # llama.cpp's default for gemma
-            swa_layers = int(layers) - int(layers) // n
+        elif isinstance(pattern, int) and pattern > 1 or arch in _SWA_EVERY:
+            n = int(pattern) if isinstance(pattern, int) and pattern > 1 else _SWA_EVERY[arch]
+            swa_layers = int(layers) - (int(layers) // n if n else 0)
         swa_layers = min(swa_layers, int(attn_layers))
     return {"arch": arch, "layers": int(layers), "heads": int(heads), "kv_heads": int(kv_heads),
             "key_len": int(key_len), "value_len": int(value_len), "attn_layers": int(attn_layers),

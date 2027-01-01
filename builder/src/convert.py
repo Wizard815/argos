@@ -46,6 +46,11 @@ def clean_name(text: str) -> str:
     return NAME_OK.sub("-", name).strip("-.") or "model"
 
 
+def source_dir(repo: str) -> str:
+    """The download folder of a repo, its owner included: two people's "my-lora" are two folders."""
+    return NAME_OK.sub("-", repo.replace("/", "--")).strip("-.") or "model"
+
+
 def kind_of_files(names: list[str]) -> str:
     top = {n for n in names if "/" not in n}
     if "adapter_config.json" in top and any(n.endswith(".safetensors") for n in top):
@@ -77,7 +82,8 @@ FAILS = (  # (pattern in the error or log, plain reason, fix Argos can make or "
 
 def explain(error: str, log_lines) -> dict:
     """A failed job in plain words, and the fix Argos can make (``fix``: "" when only a retry or you can help)."""
-    text = (error or "") + "\n" + "\n".join(log_lines or [])
+    # "$ ..." lines are the commands Argos ran: their own "--base" is not an error about the base model
+    text = (error or "") + "\n" + "\n".join(ln for ln in log_lines or [] if not ln.startswith("$ "))
     for pat, why, fix in FAILS:
         m = pat.search(text)
         if m:
@@ -246,11 +252,11 @@ class Conversions:
             raise ConvertError(p.get("base_error") or f"no config files in the base model {p['base']}")
         quants = self._quants(p["kind"], quants)
         keep = self.settings.get("convert").get("delete_sources") if delete_sources is None else delete_sources
-        src = os.path.join(DOWNLOAD_ROOT, clean_name(p["repo"]))
+        src = os.path.join(DOWNLOAD_ROOT, source_dir(p["repo"]))
         dls = [self.downloads.start(p["repo"], p["files"], subdir=src)["id"]]
         base_rel = ""
         if p["kind"] == "lora" and p["base_files"]:
-            base_rel = os.path.join(DOWNLOAD_ROOT, "_base", clean_name(p["base"]))
+            base_rel = os.path.join(DOWNLOAD_ROOT, "_base", source_dir(p["base"]))
             dls.append(self.downloads.start(p["base"], p["base_files"], subdir=base_rel)["id"])
         job = self._new(p["kind"], name or p["name"], quants, repo=p["repo"], source=src, base=base_rel,
                         downloads=dls, about=p.get("about") or "", delete_source=bool(keep))
@@ -282,7 +288,7 @@ class Conversions:
                 binfo = self.downloads.client().repo(base)
                 files = [f for f in binfo.get("all") or [] if f["name"] in BASE_FILES]
                 if files:
-                    base_rel = os.path.join(DOWNLOAD_ROOT, "_base", clean_name(base))
+                    base_rel = os.path.join(DOWNLOAD_ROOT, "_base", source_dir(base))
                     dls.append(self.downloads.start(base, files, subdir=base_rel)["id"])
         job = self._new(kind, name or os.path.basename(real), quants, source=os.path.relpath(real, root), base=base_rel,
                         downloads=dls, delete_source=False, status="downloading" if dls else "sending")
@@ -429,6 +435,8 @@ class Conversions:
                                                     "about_at": time.time() if job.get("about") else None}.items() if v}
                 self.store.set_setting(LORA_INFO_KEY, info)
             self._set(job, status="done", step="", outputs=rj.get("outputs") or [], finished_at=time.time())
+            if job.get("delete_source") and (job.get("base") or "").startswith(DOWNLOAD_ROOT + os.sep) and not self._used_by_other(job["id"], job["base"]):
+                shutil.rmtree(self._abs(job["base"]), ignore_errors=True)
             self.on_event("convert", f"converted {job['repo'] or job['source']}: {', '.join(job['outputs'])}", data={"id": job["id"]})
         except (ConvertError, DownloadError) as exc:
             status = "cancelled" if job.get("cancel") else "failed"

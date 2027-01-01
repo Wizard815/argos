@@ -832,6 +832,21 @@
 }
 
 @layer components {
+  /* Keep dropdowns within the space available above or below their trigger,
+     with a scrollbar (Bits UI hides it with !important). */
+  [data-slot="select-content"] {
+    max-height: min(60dvh, var(--bits-floating-available-height, 60dvh));
+  }
+
+  [data-select-viewport] {
+    scrollbar-width: auto !important;
+    overscroll-behavior: contain;
+
+    &::-webkit-scrollbar {
+      display: block !important;
+    }
+  }
+
   /* default padding for ad-hoc tables (header/detail views) */
   table th {
     @apply p-2 font-semibold;

@@ -6,6 +6,7 @@ import re
 
 from flask import Blueprint, request
 
+from .. import gateway
 from ..downloader import DownloadError, fit
 from ..integrations import engine_api
 from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names, with_node_files
@@ -226,7 +227,18 @@ def library_delete():
     return ok(removed=removed, problems=problems)
 
 
-GROUPS_KEY = "_model_groups"
+GROUPS_KEY = "_library_groups"
+
+
+def split_group_settings(store) -> None:
+    """Called at start. The Library kept its groups under the key the gateway keeps its own in (@group in an API
+    key's rules), in another shape, so saving one lost the other. Move what the Library saved there."""
+    shared = store.get_settings().get(gateway.GROUPS_KEY)
+    rows = shared.get("groups") if isinstance(shared, dict) else None
+    if isinstance(rows, list) and (not rows or all(isinstance(x, dict) for x in rows)) and len(shared) == 1:
+        if rows and store.get_settings().get(GROUPS_KEY) is None:
+            store.set_setting(GROUPS_KEY, {"groups": rows})
+        store.set_setting(gateway.GROUPS_KEY, None)
 
 
 @bp.get("/api/library/groups")

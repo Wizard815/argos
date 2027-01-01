@@ -29,7 +29,7 @@ FLAGS: dict[str, str] = {
     "n_prompt": "-p", "n_gen": "-n", "pg": "-pg", "depth": "-d", "repetitions": "-r",
     "n_gpu_layers": "-ngl", "flash_attn": "-fa", "cache_type_k": "-ctk", "cache_type_v": "-ctv",
     "split_mode": "-sm", "tensor_split": "-ts", "main_gpu": "-mg", "batch_size": "-b", "ubatch_size": "-ub",
-    "threads": "-t", "mmap": "-mmp", "no_kv_offload": "-nkvo",
+    "threads": "-t", "mmap": "-mmp", "no_kv_offload": "-nkvo", "n_cpu_moe": "-ncmoe",
 }
 DEFAULTS = {"n_prompt": "512", "n_gen": "128", "depth": "0", "repetitions": "3"}
 GPU_ENV = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GGML_VK_VISIBLE_DEVICES",
@@ -50,7 +50,7 @@ def params_from_command(command: str) -> dict:
     out: dict[str, Any] = {"model": s.get("model") or ""}
     for key, flag in (("n_gpu_layers", "n-gpu-layers"), ("cache_type_k", "cache-type-k"), ("cache_type_v", "cache-type-v"),
                       ("split_mode", "split-mode"), ("tensor_split", "tensor-split"), ("main_gpu", "main-gpu"),
-                      ("batch_size", "batch-size"), ("ubatch_size", "ubatch-size"), ("threads", "threads")):
+                      ("batch_size", "batch-size"), ("ubatch_size", "ubatch-size"), ("threads", "threads"), ("n_cpu_moe", "n-cpu-moe")):
         v = cmd.get(flag)
         if v not in (None, ""):
             out[key] = str(v).replace(" ", "")
@@ -59,6 +59,8 @@ def params_from_command(command: str) -> dict:
         out["flash_attn"] = _onoff(fa) if fa not in ("auto",) else "1"
     if s.get("mmap") is not None:
         out["mmap"] = "1" if s["mmap"] else "0"
+    if cmd.has("cpu-moe"):  # every expert in system RAM: llama-bench only counts layers
+        out["n_cpu_moe"] = "999"
     if cmd.has("no-kv-offload"):
         out["no_kv_offload"] = "1"
     if out.get("n_gpu_layers") in ("all", "auto"):

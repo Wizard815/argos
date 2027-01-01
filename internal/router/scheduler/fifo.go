@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,6 +68,8 @@ type FIFO struct {
 	// between apps with as many running, the one served longest ago goes.
 	served map[string]map[string]uint64
 	turn   uint64
+	// orphaned counts the swaps OnUnload dropped whose SwapDone is still to come.
+	orphaned map[string]int
 }
 
 // NewFIFO builds a FIFO scheduler. Per-model concurrency limits are derived
@@ -155,14 +158,14 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 	// the two together finish slower than either would alone, so a declared
 	// interactive request waits for the prefill to drain. A request that declares
 	// nothing is never held: this only applies to what a caller states.
-	if req.Intent == swaputil.IntentInteractive && s.prefilling[req.Model] > 0 {
+	if s.heldForPrefill(req) {
 		s.logger.Debugf("%s: holding request for model %s (prefill in flight)", s.name, req.Model)
 		s.enqueue(req)
 		return
 	}
 
 	running := s.runningSet(req.Model)
-	evict := s.planner.EvictionFor(req.Model, running)
+	evict := s.evictionFor(req.Model, state, running)
 
 	// (3a) A request for another model has waited its limit for this one: this
 	// model's new prompts queue behind it, so the model finishes what it has and
@@ -273,6 +276,14 @@ func (s *FIFO) OnCancel(req HandlerReq) {
 // that no longer collide with the remaining active set. FIFO order is preserved:
 // items still blocked stay in place.
 func (s *FIFO) OnSwapDone(ev SwapDone) {
+	if s.orphaned[ev.ModelID] > 0 {
+		// the end of a swap an unload gave up on: a swap started for the same
+		// model since then is not done, and its callers did nothing wrong
+		if s.orphaned[ev.ModelID]--; s.orphaned[ev.ModelID] == 0 {
+			delete(s.orphaned, ev.ModelID)
+		}
+		return
+	}
 	sw, ok := s.active[ev.ModelID]
 	if !ok {
 		return
@@ -357,6 +368,10 @@ func (s *FIFO) OnUnload(targets []string, timeout time.Duration) {
 			s.grantError(w, unloadErr)
 		}
 		delete(s.active, id)
+		if s.orphaned == nil {
+			s.orphaned = map[string]int{}
+		}
+		s.orphaned[id]++
 	}
 
 	// Drop queued requests addressed to unloaded models. Requests for other
@@ -461,7 +476,16 @@ func (s *FIFO) grantError(req HandlerReq, err error) {
 // one future serving slot until they serve, cancel while waiting, or receive a
 // post-admission error.
 func (s *FIFO) admit(req HandlerReq) bool {
-	if s.reserved[req.Model] >= s.limit(req.Model)+s.line(req.Model) {
+	most := s.limit(req.Model) + s.line(req.Model)
+	if s.reserved[req.Model] >= most && len(s.queued) > 0 {
+		// A retry can arrive before OnCancel frees its place in the queue.
+		before := len(s.queued)
+		s.queued = slices.DeleteFunc(s.queued, s.releaseCancelled)
+		if len(s.queued) != before {
+			broadcastQueuePositions(s.queued)
+		}
+	}
+	if s.reserved[req.Model] >= most {
 		msg := "Too many requests"
 		if s.line(req.Model) > 0 {
 			msg = fmt.Sprintf("Too many requests: %d running and %d waiting for %s already", s.limit(req.Model), s.line(req.Model), req.Model)
@@ -503,6 +527,18 @@ func reqDone(req HandlerReq) <-chan struct{} {
 		return nil
 	}
 	return req.Ctx.Done()
+}
+
+// releaseCancelled returns true when the request must be removed from the
+// queue. A late OnCancel then has no reservation left to release.
+func (s *FIFO) releaseCancelled(req HandlerReq) bool {
+	select {
+	case <-reqDone(req):
+		s.release(req.Model)
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *FIFO) release(modelID string) {
@@ -587,6 +623,10 @@ func (s *FIFO) fairest(modelID string, line []HandlerReq) int {
 // the set EvictionFor saw, forwarded to OnSwapStart so the planner logs against
 // the same picture it decided on.
 func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
+	// The caller may have disconnected while the planner chose victims.
+	if s.releaseCancelled(initial) {
+		return
+	}
 	Marks.say(RequestID(initial.Ctx), "")
 	s.active[initial.Model] = &activeSwap{
 		modelID: initial.Model,
@@ -596,6 +636,20 @@ func (s *FIFO) startSwap(initial HandlerReq, evict, running []string) {
 	}
 	s.planner.OnSwapStart(initial.Model, running)
 	s.effects.StartSwap(initial.Model, evict)
+}
+
+// evictionFor is the planner's EvictionFor, except that a model which is
+// already up needs no room made for it when the planner says so (ReadyStays).
+func (s *FIFO) evictionFor(model string, state process.ProcessState, running []string) []string {
+	if r, ok := s.planner.(ReadyStays); ok && state == process.StateReady && r.ReadyStays() {
+		return nil
+	}
+	return s.planner.EvictionFor(model, running)
+}
+
+// heldForPrefill: req is a decode and its model is reading a declared prefill.
+func (s *FIFO) heldForPrefill(req HandlerReq) bool {
+	return req.Intent == swaputil.IntentInteractive && s.prefilling[req.Model] > 0
 }
 
 // enqueue inserts req into the queue in priority order: it goes just before the
@@ -628,6 +682,9 @@ func (s *FIFO) drainQueue() {
 	pending := s.queued
 	var remaining []HandlerReq
 	for _, req := range pending {
+		if s.releaseCancelled(req) {
+			continue
+		}
 		state, ok := s.effects.ModelState(req.Model)
 		if !ok {
 			s.grantError(req, ErrModelNotFound)
@@ -638,8 +695,12 @@ func (s *FIFO) drainQueue() {
 			sw.waiters = append(sw.waiters, req)
 			continue
 		}
+		if s.heldForPrefill(req) {
+			remaining = append(remaining, req)
+			continue
+		}
 		running := s.runningSet(req.Model)
-		evict := s.planner.EvictionFor(req.Model, running)
+		evict := s.evictionFor(req.Model, state, running)
 		if _, behind := s.overdueFor(req.Model, req); behind && state == process.StateReady && len(evict) == 0 {
 			remaining = append(remaining, req)
 			continue
@@ -732,7 +793,8 @@ func (s *FIFO) overdueFor(model string, self HandlerReq) (HandlerReq, bool) {
 		if id := RequestID(q.Ctx); id != "" && Marks.Held(id) {
 			continue // held by a person: it does not push anything out
 		}
-		if containsString(s.planner.EvictionFor(q.Model, s.runningSet(q.Model)), model) {
+		state, _ := s.effects.ModelState(q.Model)
+		if containsString(s.evictionFor(q.Model, state, s.runningSet(q.Model)), model) {
 			return q, true
 		}
 	}
@@ -870,6 +932,9 @@ func (s *FIFO) conflictsWithWork(evict []string, req HandlerReq) bool {
 	serving := req.Model
 	if conflictsWithInFlight(evict, s.inFlight) {
 		return true
+	}
+	if b, ok := s.effects.(ServingReporter); ok && slices.ContainsFunc(evict, b.Serving) {
+		return true // a request from before a reload is still being answered
 	}
 	for _, m := range evict {
 		if len(s.slotWait[m]) > 0 {

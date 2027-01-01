@@ -113,6 +113,7 @@ type Monitor struct {
 	// slow subscribers can never stall the upstream process's stdout drain.
 	broadcastCh chan []byte
 	dropped     atomic.Uint64
+	start       sync.Once // the broadcastLoop
 
 	level      Level
 	prefix     string
@@ -133,7 +134,6 @@ func NewWriter(stdout io.Writer) *Monitor {
 		prefix:      "",
 		timeFormat:  "",
 	}
-	go m.broadcastLoop()
 	return m
 }
 
@@ -154,6 +154,9 @@ func (w *Monitor) Write(p []byte) (n int, err error) {
 	w.buffer.Write(p)
 	w.bufferMu.Unlock()
 
+	// started by the first line: most models of a config never print one, and
+	// each reload makes a monitor for every model
+	w.start.Do(func() { go w.broadcastLoop() })
 	bufferCopy := make([]byte, len(p))
 	copy(bufferCopy, p)
 	select {

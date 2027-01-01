@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import re
 import socket
 import threading
@@ -27,6 +28,8 @@ from flask import Blueprint, Response, abort, current_app, g, request
 from . import callers
 from . import gateway
 from . import features
+
+log = logging.getLogger(__name__)
 
 
 
@@ -495,7 +498,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")
     if model and (isinstance(parsed, dict) or form) and not alias_cloud:
         bare = model_groups.resolve(model, pnames)
-        if bare is not None and "/" in model and model not in model_groups._LISTED and model.count("/") == 2:
+        if bare is not None and model.count("/") == 2 and not model_groups.known(model, pnames):
             # a folder name (server/family/profile) asked for before this Argos listed its models: list them once
             # so a profile name two servers share still reaches the right one
             _fill_listed(engine_url, store, pnames)
@@ -785,30 +788,39 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
         def stream():
             tail, whole = bytearray(), bytearray()
             keep_whole = bool(cache_key) and not streamed
-            tokens = (0, 0)
+            tokens, finished = (0, 0), False
+            usage = gateway.UsageReader(streamed, parsed, guess=is_call) if key or trace is not None else None
             try:
                 while True:
                     # read1 returns as soon as bytes arrive, so server-sent events stay live
                     chunk = resp.read1(65536)
                     if not chunk:
                         break
-                    if key or keep_whole or trace is not None:
+                    if usage is not None:
+                        usage.feed(chunk)
+                    if keep_whole or trace is not None:
                         tail += chunk
                         del tail[:-131072]
                         if keep_whole and len(whole) < 4 * 2 ** 20:
                             whole.extend(chunk)
                     yield chunk
-                if key and status < 400:
-                    tokens = gateway.usage_from(bytes(tail), streamed)
-                    _record(store, key, model, app, app_how, *tokens, cost_usd=providers.cost(price_end(), *tokens))
+                finished = True
                 if keep_whole and status == 200:
                     CACHE.put(cache_key, status, ctype, bytes(whole), cs["max_entries"])
             finally:
+                # also when the app hung up halfway: what it got still counts
                 conn.close()
+                try:
+                    if usage is not None and status < 400:
+                        tokens = usage.tokens(finished)
+                    if key and status < 400:
+                        _record(store, key, model, app, app_how, *tokens, cost_usd=providers.cost(price_end(), *tokens))
+                except Exception:  # noqa: BLE001 - counting must not keep the request's slot taken
+                    log.exception("counting the tokens of a request failed")
                 if trace is not None:
                     err_text = bytes(tail[-500:]).decode("utf-8", "replace") if status >= 400 else ""
                     _send_trace(exp, trace, t_start, time.time(), status,
-                                tokens if (key or tokens != (0, 0)) else gateway.usage_from(bytes(tail), streamed),
+                                tokens,
                                 providers.cost(price_end(), *tokens) if price_end() else None, err_text, sent,
                                 _answer_text(bytes(tail), streamed))
                 if held:

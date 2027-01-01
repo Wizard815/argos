@@ -497,7 +497,7 @@ func TestPool_PlacementSurvivesReload(t *testing.T) {
 
 	next, _ := newTestPool(62, map[string]float64{"big": 24})
 	next.cards = []poolCard{{id: "0", cap: 31}, {id: "1", cap: 31}}
-	next.restore(map[string][]string{"big": old.placement("big"), "gone": {"7"}})
+	next.restore(map[string]Placed{"big": {Cards: old.placement("big")}, "gone": {Cards: []string{"7"}}})
 
 	assert.Equal(t, []string{"0"}, next.placement("big"))
 	assert.Empty(t, next.placement("gone"), "a card the new pool does not have is dropped")

@@ -29,7 +29,7 @@ def pin(command, cards):
 @pytest.mark.parametrize("names, pick, expect", [
     ((MI50, MI50), ["0", "1"], "HIP_VISIBLE_DEVICES=0,1 llama-server -m /m/a.gguf"),
     ((RTX,), ["0"], "CUDA_VISIBLE_DEVICES=0 llama-server -m /m/a.gguf"),
-    ((MI50, RTX), ["1"], "CUDA_VISIBLE_DEVICES=1 llama-server -m /m/a.gguf"),
+    ((MI50, RTX), ["1"], "CUDA_VISIBLE_DEVICES=0 llama-server -m /m/a.gguf"),
     ((MI50, RTX), ["0"], "HIP_VISIBLE_DEVICES=0 llama-server -m /m/a.gguf"),
     ((), ["0"], "HIP_VISIBLE_DEVICES=0 CUDA_VISIBLE_DEVICES=0 llama-server -m /m/a.gguf"),
 ])

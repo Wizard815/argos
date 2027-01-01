@@ -20,16 +20,19 @@ export function matchesCapabilities(model: Model, required: string[], matchAny =
   return required.every((cap) => caps[cap] === true);
 }
 
-export function groupModels(models: Model[], capabilities?: string[], matchAny = false): GroupedModels {
+export function groupModels(models: Model[], capabilities?: string[], matchAny = false, exclude: string[] = []): GroupedModels {
   const available = models.filter((m) => !m.unlisted);
   const local = available;
 
   let localMatching: Model[] = [];
   let localRest: Model[] = [];
 
-  if (capabilities && capabilities.length > 0) {
+  if (capabilities?.length || exclude.length) {
     for (const model of local) {
-      if (matchesCapabilities(model, capabilities, matchAny)) {
+      // an embedding or reranker model answers a chat with nonsense: it stays in
+      // the list, but not among the ones that fit
+      const out = exclude.length > 0 && matchesCapabilities(model, exclude, true);
+      if (!out && matchesCapabilities(model, capabilities ?? [], matchAny)) {
         localMatching.push(model);
       } else {
         localRest.push(model);
