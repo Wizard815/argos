@@ -39,6 +39,14 @@ th { color:var(--muted); font-weight:400; font-size:12px; border-top:0; padding-
 .row { display:flex; justify-content:space-between; gap:8px; font-size:14px; }
 .bar { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin-top:2px; } .bar i { display:block; height:100%; background:var(--red); }
 .pc { border-bottom:1px solid var(--line); font-weight:700; color:var(--strong, #f2f3f6); }
+.tap { cursor:pointer; } .tap td { padding-top:8px; padding-bottom:8px; }
+h2 button { float:right; font-size:13px; padding:3px 12px; }
+#sheet { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:16px; }
+#sheet[hidden] { display:none; }
+.menu { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; width:min(560px, 100%); max-height:100%; display:flex; flex-direction:column; gap:8px; }
+.menu .list { overflow:auto; display:flex; flex-direction:column; gap:6px; min-height:0; }
+.menu button { text-align:left; padding:11px 14px; overflow-wrap:anywhere; flex:none; }
+.menu input { font:inherit; padding:9px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
 .ok { color:var(--green); } .bad { color:var(--red); } .warn { color:var(--warn); }
 @media (max-width:700px) {
   body { height:auto; overflow:auto; } html { height:auto; }
@@ -54,9 +62,10 @@ th { color:var(--muted); font-weight:400; font-size:12px; border-top:0; padding-
   <span id="when">loading</span>
 </header>
 <main id="main"></main>
+<div id="sheet" hidden></div>
 <script>
 "use strict";
-var tab = location.hash === "#schedule" ? "schedule" : "overview", data = null;
+var tab = location.hash === "#schedule" ? "schedule" : "overview", data = null, timer = null;
 // text only ever goes in as text: model names and messages come from other programs
 function el(tag, cls) {
   var e = document.createElement(tag);
@@ -71,6 +80,47 @@ function el(tag, cls) {
 function n(v, d) { return v === null || v === undefined ? "-" : Number(v).toFixed(d || 0); }
 function gib(mb) { return n((mb || 0) / 1024, 1); }
 function clock(ts) { return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+var base = location.pathname.replace(/\/$/, ""), note = "";
+function btn(label, run) { var b = el("button", "", label); b.type = "button"; b.onclick = run; return b; }
+function closeSheet() { document.getElementById("sheet").hidden = true; }
+function openSheet(title, body) {
+  var s = document.getElementById("sheet");
+  s.replaceChildren(el("div", "menu", el("h2", "", title), body, btn("Close", closeSheet)));
+  s.onclick = function (e) { if (e.target === s) closeSheet(); };
+  s.hidden = false;
+}
+function act(m, action, body) {
+  closeSheet();
+  var when = document.getElementById("when");
+  when.textContent = "sending…"; when.className = "warn";
+  fetch(base + "/do/" + encodeURIComponent(m.id).replace(/%2F/g, "/") + "/" + action,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
+    .then(function (r) { return r.json(); })
+    .then(function (r) { note = r.ok ? (r.message || m.id + ": done") : r.error; })
+    .catch(function () { note = "That did not go through. Try again."; })
+    .finally(function () { when.textContent = note; clearTimeout(timer); timer = setTimeout(load, 1500); });
+}
+// the Schedule page's menu for one model
+function menu(m) {
+  var loaded = m.state === "ready" || m.state === "starting";
+  var flag = function (action, on, isOn, isOff) { return btn(on ? isOn : isOff, function () { act(m, action, { on: !on }); }); };
+  openSheet(m.id, el("div", "list",
+    btn(loaded ? "Unload model" : "Load now", function () { act(m, loaded ? "unload" : "load"); }),
+    flag("keep", m.persistent, "Keep loaded is ON. Turn it off", "Keep loaded is off. Turn it on"),
+    flag("one_at_a_time", m.one_at_a_time, "One at a time is ON. Turn it off", "One at a time is off. Turn it on"),
+    flag("answer_first", m.answer_first, "Answer first is ON. Turn it off", "Answer first is off. Turn it on")));
+}
+function pick() {
+  var list = el("div", "list"), find = el("input");
+  find.placeholder = "find a model";
+  var fill = function () {
+    var q = find.value.toLowerCase();
+    list.replaceChildren.apply(list, data.stopped.filter(function (m) { return m.id.toLowerCase().indexOf(q) >= 0; })
+      .map(function (m) { return btn(m.id + (m.persistent ? " · kept" : ""), function () { menu(m); }); }));
+  };
+  find.oninput = fill; fill();
+  openSheet("Not loaded (" + data.stopped.length + ")", [find, list]);
+}
 function card(title, body, grow) {
   var c = el("div", "card", el("h2", "", title), el("div", "body", body));
   c.style.flexGrow = grow || 1;
@@ -89,10 +139,17 @@ function meter(name, text, pct) {
 }
 function where(m) { return m.on_cpu ? "CPU" : m.nodes.length ? m.nodes.join(", ") : m.cards.length ? "GPU " + m.cards.join(", ") : "-"; }
 function models(d) {
-  return card("Models loaded (" + d.models.length + ")", table(["model", "on", "state", "GiB"], d.models.map(function (m) {
+  var t = table(["model", "on", "state", "GiB"], d.models.map(function (m) {
     var state = m.crashed ? el("span", "bad", "crashed") : m.busy ? el("span", "warn", "working " + m.busy) : (m.state || "ready");
     return [m.id, where(m), el("span", "", state, m.kept ? " · kept" : ""), m.size_gib ? n(m.size_gib, 1) : "-"];
-  }), "Nothing is loaded."), 2);
+  }), "Nothing is loaded.");
+  // tap a model for its menu
+  Array.prototype.slice.call(t.querySelectorAll("tr"), 1).forEach(function (tr, i) {
+    tr.className = "tap"; tr.onclick = function () { menu(d.models[i]); };
+  });
+  var c = card("Models loaded (" + d.models.length + ")", t, 2);
+  c.firstChild.append(btn("Load a model", pick));
+  return c;
 }
 function overview(d) {
   var watts = d.pcs.reduce(function (a, p) { return a + (p.power_w || 0); }, 0);
@@ -140,11 +197,11 @@ function render() {
 }
 function load() {
   var when = document.getElementById("when");
-  fetch(location.pathname.replace(/\/$/, "") + "/data", { cache: "no-store" })
+  fetch(base + "/data", { cache: "no-store" })
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(function (d) { data = d; render(); when.textContent = "updated " + new Date().toLocaleTimeString(); when.className = ""; })
+    .then(function (d) { data = d; render(); when.textContent = note || "updated " + new Date().toLocaleTimeString(); when.className = note ? "warn" : ""; note = ""; })
     .catch(function () { when.textContent = "Argos is not answering" + (data ? ", showing the last reading" : ""); when.className = "bad"; })
-    .finally(function () { setTimeout(load, 5000); });
+    .finally(function () { clearTimeout(timer); timer = setTimeout(load, 5000); });
 }
 document.getElementById("tabOverview").onclick = function () { tab = "overview"; render(); };
 document.getElementById("tabSchedule").onclick = function () { tab = "schedule"; render(); };
