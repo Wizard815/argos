@@ -6,6 +6,7 @@ quantized it).
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 from typing import Optional
@@ -127,10 +128,16 @@ def version_tags(model: dict, repo: str, base: str) -> list[str]:
     return tags
 
 
+@functools.lru_cache(maxsize=512)
+def _hints(path: str, mtime: float) -> dict:
+    """The header read once per file: the model list is asked for often."""
+    return read_origin_hints(path)
+
+
 def describe(model: dict, models_dir: str, downloads: list[dict], saved: dict, endpoint: str = "") -> dict:
     """The model's ``origin`` and ``tags``, from what is on this machine. No network."""
     path = model.get("path") or ""
-    hints = {} if model.get("remote") or model.get("listed_only") else read_origin_hints(path)
+    hints = {} if model.get("remote") or model.get("listed_only") else _hints(path, model.get("mtime") or 0)
     base = hints.get("base_repo") or ""
     mine = saved.get(model.get("id")) or {}
     got = None
