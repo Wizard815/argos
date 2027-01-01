@@ -78,7 +78,34 @@ function h(tag, props, ...kids) {
   }
   return el;
 }
-const fill = (el, ...kids) => { el.replaceChildren(); kids.flat(Infinity).forEach((k) => k != null && k !== false && el.append(k instanceof Node ? k : String(k))); return el; };
+// Pages redraw on a timer, so fill() keeps how far the person slid each table: a narrow screen must not snap back.
+const SLIDERS = ".table-wrap, .sim-grid, pre";
+/** The sliding boxes under el, each with a name that survives a redraw: its card's title and column heads. */
+function sliders(el) {
+  const seen = {};
+  return [...el.querySelectorAll(SLIDERS)].map((x) => {
+    const name = [x.className, x.closest(".card")?.querySelector("h2")?.textContent, x.querySelector("thead tr")?.textContent].join("|");
+    seen[name] = (seen[name] || 0) + 1;
+    return [`${name}|${seen[name]}`, x];
+  });
+}
+const fill = (el, ...kids) => {
+  const kept = new Map(sliders(el).filter(([, x]) => x.scrollLeft || x.scrollTop).map(([k, x]) => [k, [x.scrollLeft, x.scrollTop]]));
+  el.replaceChildren();
+  kids.flat(Infinity).forEach((k) => k != null && k !== false && el.append(k instanceof Node ? k : String(k)));
+  if (kept.size) for (const [k, x] of sliders(el)) { const at = kept.get(k); if (at) [x.scrollLeft, x.scrollTop] = at; }
+  return el;
+};
+// A redraw in the middle of a swipe drops the swipe, so the timed pages wait while someone is sliding a table.
+let slide = { box: null, until: 0 };
+function sliding(e) {
+  const box = e.target.closest?.(SLIDERS);
+  if (box && box.scrollWidth > box.clientWidth) slide = { box, until: Date.now() + 1500 };
+}
+for (const type of ["touchstart", "touchmove", "pointerdown", "wheel"]) document.addEventListener(type, sliding, { capture: true, passive: true });
+// the glide after the finger lifts; a scroll alone never starts a wait, as fill() scrolls too
+document.addEventListener("scroll", (e) => { if (e.target === slide.box && Date.now() < slide.until) slide.until = Date.now() + 1500; }, { capture: true, passive: true });
+const slidingIn = (el) => Date.now() < slide.until && el.contains(slide.box);
 const iconBtn = (name, title, onclick, cls = "") => h("button", { class: `icon-btn ${cls}`, title, "aria-label": title, onclick }, icon(name));
 const btn = (label, onclick, cls = "", iconName = null) => h("button", { class: `btn ${cls}`, onclick }, iconName && icon(iconName), label);
 
@@ -9324,6 +9351,7 @@ function machinesBlock(ix, P, L, cards, usage) {
 function renderLive() {
   const el = $("#scLive"), L = SC.live;
   bindLiveContextMenu(el);
+  if (slidingIn(el)) return;  // the next tick draws it
   if (!L) return fill(el, h("div", { class: "empty" }, "Loading…"));
   if (!L.connected) {
     return fill(el, h("div", { class: "card" }, h("div", { class: "empty" }, h("b", {}, "Not connected."), h("br"), L.error || "",

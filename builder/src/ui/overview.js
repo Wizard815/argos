@@ -240,7 +240,7 @@ function ovTests(d) {
 
 function renderOverview() {
   const box = $("#ovBody");
-  if (!box) return;
+  if (!box || slidingIn(box)) return;  // the next tick draws it
   if (!OV.data) {
     fill(box, h("div", { class: "empty", role: "status" }, OV.error ? `Couldn't read the overview: ${OV.error}. Check that Argos is running, then press Refresh.` : "Loading…"));
     return;
