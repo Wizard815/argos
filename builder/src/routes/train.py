@@ -23,6 +23,22 @@ def _trainer(s=None) -> T.Trainer:
     return T.Trainer(s or _settings(), env=ENV)
 
 
+def _node_of(jid: str) -> str:
+    """The training node a recorded job went to."""
+    row = next((j for j in T.recorded(ctx().store) if j.get("id") == jid), None)
+    return (row or {}).get("node") or T.MAIN_NODE
+
+
+def _nodes(s: dict) -> list[dict]:
+    """Each training node with its health and whether Argos has its key."""
+    out = []
+    for n in T.trainer_nodes(s):
+        t = _trainer(T.node_settings(s, n["name"]))
+        out.append({"name": n["name"], "url": n["url"], "key_env": n["key_env"], "remote": n["remote"],
+                    "key_set": bool(t.key()), **t.health()})
+    return out
+
+
 def _engine() -> str:
     return (ctx().settings.get("integrations") or {}).get("engine_url") or ""
 
@@ -31,8 +47,9 @@ def _engine() -> str:
 def train_state():
     """Settings, the trainer's state (up, busy, its current job) and the jobs run so far."""
     s = _settings()
-    t = _trainer(s)
-    return ok(settings=s, suggested=T.SUGGESTED_BASES, trainer=t.health(), key_set=bool(t.key()),
+    nodes = _nodes(s)
+    chosen = next((n for n in nodes if n["name"] == s["node"]), nodes[0])
+    return ok(settings=s, suggested=T.SUGGESTED_BASES, trainer=chosen, nodes=nodes, key_set=chosen["key_set"],
               overseer_token_set=bool(ENV.get(s.get("overseer_token_env") or "", "")),
               jobs=T.recorded(ctx().store))
 
@@ -82,7 +99,7 @@ def train_preview():
 
 @bp.post("/api/train/start")
 def train_start():
-    """{name, source: overseer|upload, data?, filename?, replace?}: free the card, send the job."""
+    """{name, source: overseer|upload, data?, filename?, replace?, node?}: free the card, send the job."""
     c = ctx()
     s = _settings()
     if not s["enabled"]:
@@ -92,14 +109,27 @@ def train_start():
     name = str(d.get("name") or "").strip()
     if not T.NAME_RE.match(name):
         return err("name: letters, digits, dot, dash and underscore only, like house-faith-1")
-    t = _trainer(s)
+    nodes = T.trainer_nodes(s)
+    node = next((n for n in nodes if n["name"] == str(d.get("node") or s["node"])), None)
+    if node is None:
+        return err(f"no training node called {d.get('node') or s['node']}")
+    ns = T.node_settings(s, node["name"])
+    t = _trainer(ns)
     h = t.health()
     if not h.get("up"):
-        return err(h.get("error") or "argos-train isn't answering", 502)
+        return err(h.get("error") or "the trainer isn't answering", 502)
     if h.get("busy"):
-        return err("argos-train is already training; stop that job or wait for it", 409)
+        return err(f"{node['name']} is already training; stop that job or wait for it", 409)
+    # two trainers on this machine must not end up on the same card
+    if not node["remote"]:
+        for other in nodes:
+            if other["remote"] or other["name"] == node["name"]:
+                continue
+            busy = _trainer(T.node_settings(s, other["name"])).health()
+            if busy.get("busy") and str((busy.get("job") or {}).get("card")) == s["card"]:
+                return err(f"{other['name']} is training on card {s['card']}; stop that job or wait for it", 409)
     if not t.key():
-        return err(f"No trainer key: set {s['key_env']} in the Argos container to the TRAIN_KEY argos-train uses", 400)
+        return err(f"No trainer key: set {ns['key_env']} in the Argos container to that trainer's TRAIN_KEY", 400)
     try:
         text, where = _data(d, s)
     except T.TrainError as e:
@@ -108,7 +138,7 @@ def train_start():
     if good == 0:
         return err("no conversations to learn from" + (f" ({bad} lines were not conversations)" if bad else ""))
     freed, note = [], ""
-    if s["free_card"]:
+    if s["free_card"] and not node["remote"]:
         try:
             freed = T.free_card(_engine(), s["card"], engine_api.pool_state, engine_api.unload_model)
             if _engine() and not freed:
@@ -121,9 +151,9 @@ def train_start():
         job = t.start(spec)
     except T.TrainError as e:
         return err(str(e), 409 if "already" in str(e) else 400)
-    T.record(c.store, job, source=where)
+    T.record(c.store, job, source=where, node=node["name"])
     c.event("train", f"training LoRA “{name}” on card {s['card']} from {good} conversations ({where})",
-            data={"job": job.get("id"), "freed": freed})
+            data={"job": job.get("id"), "freed": freed, "node": node["name"]})
     return ok(job=job, conversations=good, bad_lines=bad, freed=freed, note=note)
 
 
@@ -132,14 +162,14 @@ def train_job(jid: str):
     """One job, live from the trainer (steps and log). When it has just finished, its LoRA gets a note."""
     c = ctx()
     try:
-        job = _trainer().job(jid)
+        job = _trainer(T.node_settings(_settings(), _node_of(jid))).job(jid)
     except T.TrainError as e:
         row = next((j for j in T.recorded(c.store) if j.get("id") == jid), None)
         if row:
             return ok(job={**row, "steps": [], "log": [], "gone": True})
         return err(str(e), 404)
     except OSError as e:
-        return err(f"argos-train isn't answering ({e})", 502)
+        return err(f"the trainer isn't answering ({e})", 502)
     old = next((j for j in T.recorded(c.store) if j.get("id") == jid), {})
     row = T.record(c.store, job)
     if job.get("state") == "done" and not old.get("noted"):
@@ -175,7 +205,7 @@ def _note_lora(job: dict, source: str) -> None:
 @bp.post("/api/train/jobs/<jid>/stop")
 def train_stop(jid: str):
     try:
-        r = _trainer().stop(jid)
+        r = _trainer(T.node_settings(_settings(), _node_of(jid))).stop(jid)
     except (T.TrainError, OSError) as e:
         return err(str(e), 502)
     return ok(stopping=bool((r or {}).get("ok")))

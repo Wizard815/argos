@@ -1,0 +1,19 @@
+# Unsloth's needs (unsloth 2026.12.10 and unsloth_zoo 2026.12.8), pinned, each at least two weeks old on
+# 2027-01-01. Unsloth allows transformers up to 5.18.0 and datasets below 5, so both are lower than a plain
+# "latest". peft, accelerate, sentencepiece, protobuf and safetensors come from argos-train.
+transformers==5.18.0
+datasets==4.8.5
+trl==1.20.0
+torchao==0.18.0
+diffusers==0.43.0
+cut_cross_entropy==25.1.1
+einops==0.8.2
+msgspec==0.23.0
+tyro==1.0.17
+hf_transfer==0.1.9
+typer==0.28.0
+rich==15.0.0
+pydantic==2.14.4
+structlog==26.1.0
+json5==0.17.3
+nest-asyncio==1.6.0

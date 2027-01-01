@@ -3,7 +3,7 @@ title: Train a LoRA (Models -> Train)
 summary: Make a LoRA from your own conversations (Overseer's training set or a .jsonl file) on one MI50 with the argos-train container; it lands in Models -> LoRAs.
 category: guides
 tags: [lora, train, fine-tune, finetune, peft, overseer, gemma-4, argos-train, gfx906, mi50, training]
-updated: 2026-12-13
+updated: 2027-01-01
 ---
 
 # Train a LoRA (Models -> Train)
@@ -38,6 +38,42 @@ while **Training allowed** is on.
    `docker exec overseer /overseer token add argos read`.
 4. Turn on **Training allowed** once the card's cooling can take hours at
    full load.
+
+## More than one training node
+
+`argos-train` is the built-in node, named `argos`. **Settings -> More training
+nodes** adds others, one per line:
+
+```
+second http://argos-train-2:8196 ARGOS_TRAIN_KEY
+bigpc http://192.0.2.10:8196 BIGPC_TRAIN_KEY remote
+```
+
+Training nodes also show on the **Nodes** page, with whether each one answers.
+
+Each node is a service with the same API as `argos-train`, and needs the same
+models folder so the LoRA shows up here. Pick the node next to **Card**, or
+send `"node"` to `POST /api/train/start`. Mark a node `remote` if it is on
+another PC: Argos then leaves this machine's card alone. Two nodes on this
+machine cannot train on the same card at the same time.
+
+## The Unsloth node
+
+`argos-train-unsloth` is a second node that trains with
+[Unsloth](https://github.com/unslothai/unsloth). The data, the heat pause and
+the LoRA output are the same as `argos-train`.
+
+```sh
+docker compose -f docker/train/docker-compose.yml build argos-train
+ARGOS_TRAIN_KEY=... docker compose -f docker/train/docker-compose.yml \
+  --profile unsloth up -d --build argos-train-unsloth
+```
+
+Then add `unsloth http://argos-train-unsloth:8196 ARGOS_TRAIN_KEY` under
+**More training nodes**. It has had only a short trial on a MI50, so do a
+short run first. The image has `transformers` 5.18.0, which has no `lfm3_vl`:
+train LFM3-VL on `argos-train`. It trains in 16-bit: 4-bit needs
+`bitsandbytes`, which has no ready-made gfx906 build.
 
 ## A run
 
@@ -80,5 +116,5 @@ MI50 has no bf16 hardware.
 - **The LoRA changes nothing**: too few conversations, or too few passes.
   Overseer's **Ready to train?** graph says how many it has. A few hundred
   good conversations is the least that shows.
-- **Unsloth and Axolotl** are not used: they don't support the MI50 (gfx906).
-  argos-train uses Hugging Face PEFT on mixa3607's gfx906 PyTorch build.
+- **Axolotl** is not used: it doesn't support the MI50 (gfx906). `argos-train`
+  uses Hugging Face PEFT on mixa3607's gfx906 PyTorch build.

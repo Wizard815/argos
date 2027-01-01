@@ -180,6 +180,43 @@ def pci_of(torch) -> str:
 
 
 # ----- training -----------------------------------------------------------------------------------------------
+def load_peft(a, dtype, device: str):
+    """The built-in way: Transformers loads the model, PEFT puts the LoRA on its text layers."""
+    from peft import LoraConfig, get_peft_model
+
+    model, _cfg = load_model(a.base, dtype, device)
+    targets = text_targets(model)
+    if not targets:
+        return model, 0
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
+    lcfg = LoraConfig(r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
+                      task_type="CAUSAL_LM")
+    return get_peft_model(model, lcfg), len(targets)
+
+
+def load_unsloth(a, dtype):
+    """Unsloth loads the model and wraps it. 16-bit only: 4-bit needs bitsandbytes, which has no gfx906 build.
+    The picture and audio towers are left alone, as in load_peft."""
+    import torch
+    from unsloth import FastModel
+
+    model, _processor = FastModel.from_pretrained(
+        model_name=a.base, max_seq_length=a.ctx, dtype=dtype, load_in_4bit=False,
+        load_in_16bit=dtype == torch.float16)
+    # The same layers as load_peft. Unsloth's own choice also takes the inner projections of Qwen3.5's linear
+    # attention, and llama.cpp then refuses to load the LoRA.
+    targets = text_targets(model)
+    if not targets:
+        return model, 0
+    model = FastModel.get_peft_model(
+        model, r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
+        use_gradient_checkpointing="unsloth", random_state=a.seed)
+    return model, sum(1 for _, m in model.named_modules() if hasattr(m, "lora_A"))
+
+
 def load_model(base: str, dtype, device: str):
     import transformers as T
     cfg = T.AutoConfig.from_pretrained(base)
@@ -227,11 +264,15 @@ def main(argv=None) -> int:
     ap.add_argument("--resume-temp", type=float, default=0, help="go on below this; default max-temp - 10")
     ap.add_argument("--stop-file", default="")
     ap.add_argument("--convert", default=os.environ.get("CONVERT_LORA", "/opt/llama.cpp/convert_lora_to_gguf.py"))
+    ap.add_argument("--engine", choices=["peft", "unsloth"], default="peft",
+                    help="unsloth: load and wrap the model with Unsloth (the argos-train-unsloth image)")
     ap.add_argument("--max-steps", type=int, default=0, help="stop after this many optimizer steps (tests)")
     a = ap.parse_args(argv)
 
+    if a.engine == "unsloth":
+        import unsloth  # noqa: F401 - patches torch and transformers, so it is imported before them
+
     import torch
-    from peft import LoraConfig, get_peft_model
     from transformers import AutoTokenizer
 
     random.seed(a.seed)
@@ -259,25 +300,20 @@ def main(argv=None) -> int:
         return 2
 
     say("stage", stage="load", message=f"loading the base model on {device} ({a.dtype})")
-    model, _cfg = load_model(a.base, dtype, device)
-    targets = text_targets(model)
-    if not targets:
+    if a.engine == "unsloth":
+        model, layers = load_unsloth(a, dtype)
+    else:
+        model, layers = load_peft(a, dtype, device)
+    if not layers:
         say("error", message="found no text layers to put a LoRA on")
         return 2
     model.config.use_cache = False
-    if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        if hasattr(model, "enable_input_require_grads"):
-            model.enable_input_require_grads()
-    lcfg = LoraConfig(r=a.rank, lora_alpha=a.alpha or 2 * a.rank, lora_dropout=0.0, target_modules=targets,
-                      task_type="CAUSAL_LM")
-    model = get_peft_model(model, lcfg)
     # the adapter learns in fp32 whatever the base is in; only the base runs in fp16
     for p in model.parameters():
         if p.requires_grad:
             p.data = p.data.float()
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    say("model", trainable=trainable, layers=len(targets), device=device,
+    say("model", trainable=trainable, layers=layers, device=device, engine=a.engine,
         card=os.environ.get("HIP_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES", "")))
 
     params = [p for p in model.parameters() if p.requires_grad]
