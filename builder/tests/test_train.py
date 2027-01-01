@@ -291,3 +291,17 @@ def test_Train_service_passes_its_engine_to_the_training_script(trainer, monkeyp
     mod.Trainer()._run_train(job, "folder")
     assert seen["argv"][seen["argv"].index("--engine") + 1] == "unsloth"
     assert T.Trainer({"trainer_url": trainer["url"], "key_env": "X"}, env={}).health()["engine"] == "unsloth"
+
+
+def test_Train_removing_the_picked_node_goes_back_to_the_built_in_one(client, env, trainer):
+    env["SECOND_KEY"] = "k1"
+    client.put("/api/train/settings", json={"enabled": True, "free_card": False, "trainer_url": trainer["url"],
+                                            "nodes": f"second {trainer['url']} SECOND_KEY", "node": "second"})
+    s = client.put("/api/train/settings", json={"nodes": ""}).get_json()["settings"]
+    assert s["node"] == "argos"
+    r = client.post("/api/train/start", json={"name": "after", "source": "upload", "data": ROWS}).get_json()
+    assert r["ok"], r
+    trainer["gate"].set()
+    assert _wait(client, r["job"]["id"])["state"] == "done"
+    # settings saved before this fix can still name a node that is gone
+    assert T.clean_settings({}, {"node": "second"})["node"] == "argos"

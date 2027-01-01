@@ -162,6 +162,9 @@ def clean_settings(d: dict, old: Optional[dict] = None) -> dict:
             if v and not re.match(r"^[a-z0-9:_-]{1,40}$", v):
                 raise TrainError("overseer source: one source name like faith")
             out[k] = v
+    # the picked node may have been removed from the list: go back to the built-in one
+    if out["node"] != MAIN_NODE and out["node"] not in [n["name"] for n in parse_nodes(out["nodes"])]:
+        out["node"] = MAIN_NODE
     return out
 
 
