@@ -49,6 +49,8 @@ second http://argos-train-2:8196 ARGOS_TRAIN_KEY
 bigpc http://192.0.2.10:8196 BIGPC_TRAIN_KEY remote
 ```
 
+Training nodes also show on the **Nodes** page, with whether each one answers.
+
 Each node is a service with the same API as `argos-train`, and needs the same
 models folder so the LoRA shows up here. Pick the node next to **Card**, or
 send `"node"` to `POST /api/train/start`. Mark a node `remote` if it is on
