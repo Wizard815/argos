@@ -112,6 +112,19 @@ type StaysLoaded interface {
 	StaysLoaded(model string) (bool, float64)
 }
 
+// ReadyStays is a planner that gives a model its room when it loads, so a
+// request for one that is up never needs another model unloaded. Asking
+// EvictionFor again can say otherwise: how memory is spread is estimated.
+type ReadyStays interface {
+	ReadyStays() bool
+}
+
+// ServingReporter is an Effects that knows of requests a model is answering
+// which this scheduler never granted: those a reload carried over with it.
+type ServingReporter interface {
+	Serving(modelID string) bool
+}
+
 // WaitLimit is what a planner reports when its StaysLoaded hold has a limit: a
 // request that has waited MaxWait is sent on (the model it waits for finishes
 // the prompt it is on, and its newer prompts queue behind). 0 = no limit.

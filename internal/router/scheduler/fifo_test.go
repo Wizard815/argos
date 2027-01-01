@@ -23,10 +23,17 @@ import (
 
 // stubPlanner returns a fixed eviction list per target.
 type stubPlanner struct {
-	evict map[string][]string
+	evict  map[string][]string
+	onPlan func()
+	ready  bool // ReadyStays
 }
 
+func (s *stubPlanner) ReadyStays() bool { return s.ready }
+
 func (s *stubPlanner) EvictionFor(target string, _ []string) []string {
+	if s.onPlan != nil {
+		s.onPlan()
+	}
 	if s.evict == nil {
 		return nil
 	}
@@ -793,6 +800,53 @@ func TestFIFO_OnCancel_QueuedRequest(t *testing.T) {
 	}
 }
 
+// A completion or retry can reach the run loop before the cancellation notice.
+// Neither should have to wait for OnCancel to free the disconnected caller's slot.
+func TestFIFO_QueuedCancellationBeforeOnCancel(t *testing.T) {
+	for _, event := range []string{"completion", "retry", "during planning"} {
+		t.Run(event, func(t *testing.T) {
+			eff := newFakeEffects()
+			eff.states["a"] = process.StateReady
+			eff.states["b"] = process.StateStopped
+			planner := &stubPlanner{evict: map[string][]string{"b": {"a"}}}
+			models := map[string]config.ModelConfig{"b": {ConcurrencyLimit: 1}}
+			s := NewFIFO("test", logmon.NewWriter(io.Discard), planner, config.FifoConfig{}, models, eff)
+
+			s.OnRequest(req("a"))
+			waiting := reqCh("b")
+			ctx, cancel := context.WithCancel(t.Context())
+			waiting.Ctx = ctx
+			s.OnRequest(waiting)
+			assertAdmitted(t, waiting)
+			if event == "during planning" {
+				planner.onPlan = cancel
+			} else {
+				cancel()
+			}
+
+			if event != "retry" {
+				s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+				planner.onPlan = nil
+				if got := eff.startsFor("b"); got != 0 {
+					t.Errorf("cancelled request started %d swaps for b", got)
+				}
+			}
+
+			retry := reqCh("b")
+			s.OnRequest(retry)
+			assertAdmitted(t, retry)
+			s.OnCancel(waiting)
+			if event == "retry" {
+				s.OnServeDone(ServeDoneEvent{ModelID: "a"})
+			}
+			s.OnSwapDone(SwapDone{ModelID: "b"})
+			if eff.served("b") != 1 || eff.lastServeReq.Respond != retry.Respond {
+				t.Fatal("only the retry should have received a handler")
+			}
+		})
+	}
+}
+
 // TestFIFO_OnCancel_SwapWaiter verifies that cancelling a request that joined an
 // in-flight swap removes it from the waiter list. When the swap completes, the
 // cancelled waiter receives no grant and does not bump the in-flight count.
@@ -1422,5 +1476,54 @@ func TestFIFO_SwapDoneError_RetriesOnAnotherMachine(t *testing.T) {
 	s.OnSwapDone(SwapDone{ModelID: "a", Err: errors.New("out of memory")})
 	if eff.errored("a") != 2 {
 		t.Errorf("errored(a)=%d want 2: no machine left", eff.errored("a"))
+	}
+}
+
+func TestFIFO_ReadyModelUnloadsNothing(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	eff.states["b"] = process.StateReady
+	s := newFIFO(&stubPlanner{evict: map[string][]string{"a": {"b"}}, ready: true}, eff)
+	s.OnRequest(req("a"))
+	if eff.served("a") != 1 || eff.startsFor("a") != 0 {
+		t.Fatalf("a is up: served=%d swaps=%d", eff.served("a"), eff.startsFor("a"))
+	}
+}
+
+func TestFIFO_PrefillHoldSurvivesATick(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateReady
+	s := newFIFO(&stubPlanner{}, eff)
+	prefill, decode := req("a"), req("a")
+	prefill.Intent, decode.Intent = swaputil.IntentPrefill, swaputil.IntentInteractive
+	s.OnRequest(prefill)
+	s.OnRequest(decode)
+	s.OnTick()
+	if got := eff.served("a"); got != 1 {
+		t.Fatalf("served %d, the decode should wait for the prefill", got)
+	}
+	s.OnServeDone(ServeDoneEvent{ModelID: "a", Intent: swaputil.IntentPrefill})
+	if got := eff.served("a"); got != 2 {
+		t.Fatalf("served %d, the decode should go once the prefill is done", got)
+	}
+}
+
+// A load that an unload cancelled reports its end late; a new load of the same
+// model must not take that for its own.
+func TestFIFO_LateSwapDoneOfAnUnloadedModel(t *testing.T) {
+	eff := newFakeEffects()
+	eff.states["a"] = process.StateStopped
+	s := newFIFO(&stubPlanner{}, eff)
+	s.OnRequest(req("a"))
+	s.OnUnload([]string{"a"}, time.Second)
+	s.OnRequest(req("a"))
+	before := len(eff.grants)
+	s.OnSwapDone(SwapDone{ModelID: "a", Err: errors.New("start aborted")})
+	if len(eff.grants) != before {
+		t.Fatal("the new request got the old load's error")
+	}
+	s.OnSwapDone(SwapDone{ModelID: "a"})
+	if eff.served("a") != 1 {
+		t.Fatal("the new request was not served")
 	}
 }
