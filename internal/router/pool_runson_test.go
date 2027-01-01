@@ -15,8 +15,8 @@ func TestPool_RunsOnNamesThePC(t *testing.T) {
 	assert.Equal(t, "pc2", p.runsOn("small"))
 	assert.Equal(t, "", p.runsOn("other"), "no pick: this PC")
 
-	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", Host: "Codebox"}))
-	assert.Equal(t, "Codebox", p.runsOn("small"), "the PC as the node names it")
+	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", Host: "Desktop"}))
+	assert.Equal(t, "Desktop", p.runsOn("small"), "the PC as the node names it")
 	require.NoError(t, reg.Update(nodes.Info{Name: "pc2", URL: "http://10.0.0.6:8089", Host: "0123456789ab"}))
 	assert.Equal(t, "pc2", p.runsOn("small"), "a container id is no name")
 

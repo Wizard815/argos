@@ -63,10 +63,10 @@ def test_ModelGroups_folders_show_the_profile_alone_and_the_model_only_when_two_
     assert mg.resolve("llamacpp-cuda/qwen/agent", set()) == "qwen3-8b--agent"
 
 
-def _pc_rows(agent_on="Codebox"):
+def _pc_rows(agent_on="Desktop"):
     return [
         _row("chat", "/app/bin/docker-llama rocm -m /m/gemma-4-e4b.gguf", base_model="gemma-4-e4b", profile="chat", runs_on=""),
-        _row("gemma-4-31b--chat", "/app/bin/docker-llama cuda -m /m/gemma-4-31b.gguf", base_model="gemma-4-31b", profile="chat", runs_on="Codebox"),
+        _row("gemma-4-31b--chat", "/app/bin/docker-llama cuda -m /m/gemma-4-31b.gguf", base_model="gemma-4-31b", profile="chat", runs_on="Desktop"),
         _row("agent", "/app/bin/docker-llama rocm -m /m/qwen3-8b.gguf", base_model="qwen3-8b", profile="agent", runs_on=agent_on),
         _row("fast", "/app/bin/docker-llama rocm -m /m/qwen3-8b.gguf", base_model="qwen3-8b", profile="fast", runs_on="*"),
         _row("ssh", "/app/bin/remote-llama rocm_srv3 -m /m/glm-5.gguf", base_model="glm-5", profile="ssh", runs_on=""),
@@ -77,14 +77,14 @@ def _pc_rows(agent_on="Codebox"):
 def test_ModelGroups_folders_are_the_pcs_once_a_profile_runs_on_another_one():
     out = mg.arrange(_pc_rows(), set(), "folders", {}, {"rocm_srv3": "Hermes Box"}, this_pc="Raid Lab")
     assert [r["id"] for r in out] == [
-        "any-pc/qwen/fast", "argos/other/auto-pick", "codebox/gemma/chat", "codebox/qwen/agent",
+        "any-pc/qwen/fast", "argos/other/auto-pick", "desktop/gemma/chat", "desktop/qwen/agent",
         "hermes-box/glm/ssh", "raid-lab/gemma/chat"]
     chat = out[2]["meta"]["argos"]
-    assert chat["server"] == "codebox" and chat["engine"] == "llamacpp-cuda"
-    assert mg.resolve("codebox/gemma/chat", set()) == "gemma-4-31b--chat"
+    assert chat["server"] == "desktop" and chat["engine"] == "llamacpp-cuda"
+    assert mg.resolve("desktop/gemma/chat", set()) == "gemma-4-31b--chat"
     assert mg.resolve("raid-lab/gemma/chat", set()) == "gemma-4-e4b--chat"
     # no name for this PC, and a folder renamed by hand
-    ids = [r["id"] for r in mg.arrange(_pc_rows(), set(), "folders", {"codebox": "second"})]
+    ids = [r["id"] for r in mg.arrange(_pc_rows(), set(), "folders", {"desktop": "second"})]
     assert "this-pc/gemma/chat" in ids and "second/qwen/agent" in ids
 
 
@@ -97,7 +97,7 @@ def test_ModelGroups_names_apps_saved_before_still_reach_their_profile():
     # from when the profile ran on another PC
     mg._LISTED.clear()
     mg.arrange(_pc_rows(agent_on=""), set(), "folders")
-    assert mg.resolve("codebox/qwen/agent", set()) == "qwen3-8b--agent" and mg.known("codebox/qwen/agent", set())
+    assert mg.resolve("desktop/qwen/agent", set()) == "qwen3-8b--agent" and mg.known("desktop/qwen/agent", set())
     assert mg.resolve("old-pc/gemma/chat", set()) == "chat", "two have that name: the engine decides, as before"
     assert not mg.known("openrouter/qwen/agent", {"openrouter"})
 
