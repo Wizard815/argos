@@ -41,6 +41,10 @@ MODEL_API_PREFIXES = ("/v1/", "/upstream/", "/sdapi/", "/audioapi/", "/comfyui",
 # logged-in browser (or the container itself) does. Reading them stays as the key's scheduler access allows.
 LOGIN_ONLY_WRITE_PREFIXES = ("/api/launches", "/api/command/", "/api/runners", "/api/servers", "/api/mcp/servers",
                              "/api/providers", "/api/security")
+# Whole apps passed through under the model API's prefixes: ComfyUI and a model server's own pages. They have
+# endpoints that change things and the engine strips Origin before them, so their own cross-site checks never see
+# who started a request. cross_site_refusal therefore treats them like Argos's own pages.
+PASSTHROUGH_APP_PREFIXES = ("/comfyui", "/upstream/")
 
 
 def login_only_write(path: str, method: str) -> bool:
@@ -66,12 +70,13 @@ def cross_site_refusal(method: str, path: str, headers, host: str, model_api: bo
     started by another site (and any request it starts that is not opening a page) is refused, unless it carries a key in Authorization: Bearer or x-api-key, which a page on
     another site cannot add without a CORS preflight. Clients that are not browsers send neither Sec-Fetch-Site nor
     Origin and are not affected. The model API is left to its key rules except for Basic credentials, which a browser
-    keeps and adds by itself (llama-swap GHSA-g4gp-qf3f-4x4w)."""
+    keeps and adds by itself (llama-swap GHSA-g4gp-qf3f-4x4w), and except for the apps passed through whole
+    (PASSTHROUGH_APP_PREFIXES)."""
     auth = headers.get("Authorization", "")
     scheme = auth.split(" ", 1)[0].lower() if auth else ""
     if scheme == "bearer" or (not scheme and headers.get("x-api-key")):
         return ""
-    if model_api and scheme != "basic":
+    if model_api and scheme != "basic" and not path.startswith(PASSTHROUGH_APP_PREFIXES):
         return ""
     safe = method.upper() in ("GET", "HEAD", "OPTIONS")
     site = (headers.get("Sec-Fetch-Site") or "").lower()

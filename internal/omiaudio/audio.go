@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -96,13 +97,36 @@ func parseWAV(data []byte) ([]float32, int, error) {
 	return out, int(rate), nil
 }
 
-// ffmpegDecode converts any format ffmpeg reads to 16 kHz mono float samples.
+// ffmpegInputFormats are the containers ffmpeg may read an upload as (the same list as the builder's
+// audio_convert.py). Without it an uploaded HLS playlist or concat list makes ffmpeg read other files on this
+// server, or URLs, into the transcript.
+const ffmpegInputFormats = "wav,w64,mp3,ogg,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,aac,aiff,caf,amr"
+
+// ffmpegArgs is the command line that turns the file src into 16 kHz mono s16le on stdout, reading only plain
+// audio containers and only that file.
+func ffmpegArgs(src string) []string {
+	return []string{"-hide_banner", "-loglevel", "error", "-format_whitelist", ffmpegInputFormats,
+		"-protocol_whitelist", "file", "-i", src, "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"}
+}
+
+// ffmpegDecode converts any audio format ffmpeg reads to 16 kHz mono float samples. The input goes through a
+// file, not a pipe: the protocol whitelist then names one file, and m4a/mp4 keep their index at the end.
 func ffmpegDecode(ctx context.Context, data []byte) ([]float32, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-		"-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1")
-	cmd.Stdin = bytes.NewReader(data)
+	f, err := os.CreateTemp("", "argos-omi-audio-")
+	if err != nil {
+		return nil, fmt.Errorf("could not store the audio for ffmpeg: %v", err)
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not store the audio for ffmpeg: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg", ffmpegArgs(f.Name())...)
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr

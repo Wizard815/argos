@@ -38,19 +38,36 @@ SCHEDULER_LEVELS = ("none", "read", "control")
 READ_KEY_WRITES = {("POST", "/api/images/upload")}
 
 
+# What a key with scheduler access "control" may change outside the model API: the live state of serving, and
+# nothing else. Everything else under /api (profiles and their command lines, settings, checklists, downloads,
+# training...) can run a command in Argos or send a stored token somewhere, so only a logged-in browser changes it.
+CONTROL_KEY_WRITES = ("/api/schedule/live/", "/api/inflight/", "/api/requests/", "/api/guard", "/api/serving",
+                      "/api/models/unload", "/unload", "/api/images/", "/api/odysseus/")
+# ...and these exact paths: choosing among the saved profiles (Odysseus does), and the engine's own MCP endpoint
+CONTROL_KEY_WRITE_PATHS = {"/api/profiles/active", "/api/mcp"}
+# Reads that change things (llama-swap's GET /unload unloads every model): they need "control" too.
+CONTROL_ONLY_READS = ("/unload", "/api/models/unload")
+
+
 def scheduler_refusal(rules: Optional[dict], method: str, path: str = "") -> str:
     """Why a key with these rules may not make this request outside the model API, or "" when it may.
 
-    The settings that hold secrets (keys, password, providers, MCP servers) check for a login themselves and never
-    open to a key at all."""
+    A key reads with "read" and, with "control", also changes what CONTROL_KEY_WRITES lists. No key changes
+    anything else: that needs a logged-in browser."""
     level = (rules or {}).get("scheduler") or "read"
+    method = method.upper()
     if level == "none":
         return "this API key may only use the model API (its scheduler access is none)"
-    if level == "read" and (method.upper(), path) in READ_KEY_WRITES:
+    if (method, path) in READ_KEY_WRITES:
         return ""
-    if level == "read" and method.upper() not in ("GET", "HEAD"):
+    if method in ("GET", "HEAD") and not path.startswith(CONTROL_ONLY_READS):
+        return ""
+    if level == "read":
         return ("this API key may only read Argos's state; give it scheduler access \"control\" "
                 "(Settings -> Security -> the key) to change things")
+    if path and path not in CONTROL_KEY_WRITE_PATHS and not path.startswith(CONTROL_KEY_WRITES):
+        return ("an API key with scheduler access \"control\" may load, unload, keep, hold, pick a saved profile and switch "
+                "serving; log in to Argos to change anything else")
     return ""
 
 
