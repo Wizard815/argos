@@ -4360,7 +4360,12 @@ function modelFamily(m) {
   return cap1((n.match(/^[a-z]+/) || [m.kind])[0]);
 }
 function myGroupOf(m) { return ML.groups.find((g) => g.models.includes(m.id)); }
+const ownerOf = (m) => (m.origin && m.origin.owner) || "";
+const repoOf = (m) => (m.origin && m.origin.repo) || "";
+const tagsOf = (m) => (m.tags || []).join(" · ");
 function libraryGroupOf(m) {
+  if (ML.by === "owner") { const o = ownerOf(m); return { key: o ? `o:${o.toLowerCase()}` : "o:", label: o || "Owner unknown" }; }
+  if (ML.by === "version") { const t = tagsOf(m) || "not known"; return { key: `v:${t}`, label: cap1(t) }; }
   if (ML.by === "kind") { const k = KIND_GROUPS.find(([v]) => v === m.kind); return { key: `k:${m.kind}`, label: k ? k[1] : cap1(m.kind) }; }
   if (ML.by === "family") { const f = modelFamily(m); return { key: `f:${f}`, label: f }; }
   if (ML.by === "folder") return { key: `d:${m.dir}`, label: m.dir === "." ? "(top of the models folder)" : m.dir };
@@ -4377,6 +4382,7 @@ function libraryGroupOf(m) {
 function libraryGroupOrder(a, b) {
   if (ML.by === "kind") return KIND_GROUPS.findIndex(([v]) => `k:${v}` === a.key) - KIND_GROUPS.findIndex(([v]) => `k:${v}` === b.key);
   if (ML.by === "pc") return a.key.localeCompare(b.key);
+  if (ML.by === "owner" && (a.key === "o:") !== (b.key === "o:")) return a.key === "o:" ? 1 : -1;
   if (ML.by === "mine") {
     const i = (g) => (g.key === "g:" ? 1e6 : ML.groups.findIndex((x) => `g:${x.name}` === g.key));
     return i(a) - i(b);
@@ -4469,6 +4475,7 @@ function modelMenu(btnEl, m) {
   popMenu(btnEl, [
     { label: "Rename…", icon: "pencil", run: () => renameModel(m) },
     { label: "Move to group…", icon: "layers", run: () => newGroupBox(m) },
+    { label: "Set where it came from…", icon: "download", run: () => setOrigin(m) },
     m.listed_only || m.remote ? null : { label: "Helpers (vision, MTP)…", icon: "plug", run: () => helpersBox(m) },
     m.listed_only ? null : ML.listed.has(m.id)
       ? { label: "Hide the base model from apps", icon: "x", run: () => setListed(m, false) }
@@ -4476,6 +4483,62 @@ function modelMenu(btnEl, m) {
     g ? { label: `Take out of ${g.name}`, icon: "x", run: () => saveGroups(ML.groups.map((x) => ({ name: x.name, models: x.models.filter((id) => id !== m.id) }))) } : null,
     m.remote ? null : { label: "Delete from disk…", icon: "trash", danger: true, run: () => deleteModel(m) },
   ]);
+}
+
+const VERSION_HELP = {
+  standard: "Nothing in its name says it was abliterated, uncensored, fine-tuned or made with a special quant method.",
+  abliterated: "Edited so it refuses less (abliterated).", uncensored: "Its publisher calls it uncensored.",
+  "GSQ-RCO quant": "Quantized with the GSQ-RCO method.", "fine-tune": "Trained further from another model (named under it).",
+  "has MTP": "Multi-token prediction, inside the file or beside it.", "draft model": "A small helper that drafts tokens for a bigger model.",
+};
+/** The page the file came from and the model it was made from, as whole links that wrap. */
+function originLinks(m) {
+  const o = m.origin || {};
+  const link = (label, url, text) => h("div", { class: "origin-link" }, h("span", { class: "muted" }, label),
+    h("a", { href: url, target: "_blank", rel: "noreferrer" }, text));
+  return [o.url ? link("from ", o.url, o.url.replace(/^https?:\/\//, "")) : null,
+    o.base_url ? link("made from ", o.base_url, o.base) : null];
+}
+/** Who published the file, and how sure that is. */
+function ownerCell(m) {
+  const o = m.origin || {};
+  const sure = { cache: "certain", downloaded: "certain", matched: "checked", likely: "likely", hand: "set by you", file: "file says", guess: "guess", unknown: "" }[o.how] || "";
+  if (!o.owner) return h("button", { class: "btn sm ghost", title: `${o.detail || ""}. Click to set it.`, onclick: () => setOrigin(m) }, "unknown · set");
+  return h("div", { title: o.detail || "" }, h("div", { class: "strong" }, o.owner),
+    h("div", { class: `mono-sm ${o.how === "guess" ? "origin-guess" : "muted"}` }, sure));
+}
+function setOrigin(m) {
+  const input = h("input", { type: "text", value: repoOf(m) || ownerOf(m), placeholder: "https://huggingface.co/owner/name", style: "width:100%" });
+  modal(`Where ${m.name} came from`, h("div", {},
+    h("p", { class: "hint", style: "margin-top:0" }, "Paste its Hugging Face link, or owner/name, or only the owner. Empty forgets what you set. No file is touched."),
+    input), [
+    { label: "Cancel", run: (c) => c() },
+    { label: "Save", cls: "primary", run: async (c) => {
+      try { await api("PUT", `/api/library/origin/${encodeURIComponent(m.id)}`, { value: input.value.trim() }); c(); await loadLibrary(); renderLibrary(); toast("Saved.", "ok"); } catch (e) { fail(e); }
+    } }]);
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+/** Look up the models that have no page yet, one at a time, on Hugging Face. */
+function findOriginsButton(all) {
+  if (ML.finding) return h("span", { class: "hint", style: "margin:0" }, `Checking Hugging Face: ${ML.finding}`);
+  const todo = all.filter((m) => !m.listed_only && !["cache", "downloaded", "matched", "likely", "hand"].includes((m.origin || {}).how));
+  if (!todo.length) return null;
+  const b = btn(`Find where ${todo.length} came from`, async () => {
+    let found = 0, missed = 0, error = "";
+    for (let i = 0; i < todo.length; i++) {
+      ML.finding = `${i + 1} of ${todo.length}`;
+      renderLibrary();
+      try {
+        const r = await api("POST", "/api/library/origin/find", { path: todo[i].path, fresh: i === 0 });
+        r.found ? found++ : missed++;
+      } catch (e) { error = e.message; break; }
+    }
+    ML.finding = "";
+    await loadLibrary(); renderLibrary();
+    toast(error ? `Stopped: ${error}` : `Found ${found}.${missed ? ` ${missed} are not on Hugging Face as these exact files.` : ""}`, error ? "err" : "ok");
+  }, "sm", "search");
+  b.title = "Searches Hugging Face for each file's name. Proven by a download record or checksum shows as checked; name and size alone as likely.";
+  return b;
 }
 
 /** Apps (Hermes, Codex, your own) see the profiles in the model list, by their names, not the bare models found on
@@ -4536,17 +4599,20 @@ function renderLibrary() {
   const q = $("#mSearch").value.trim().toLowerCase();
   const media = lib.media || [];
   const all = [...lib.models, ...media];
-  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${(m.on || []).join(" ")} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""}`.toLowerCase().includes(q));
+  const rows = all.filter((m) => !q || `${m.name} ${m.dir} ${(m.on || []).join(" ")} ${m.kind} ${kindLabel(m)} ${m.task || ""} ${m.quant} ${m.format || ""} ${modelFamily(m)} ${(myGroupOf(m) || {}).name || ""} ${ownerOf(m)} ${repoOf(m)} ${tagsOf(m)}`.toLowerCase().includes(q));
+  // with no column picked, like sits with like: by owner, then version, then name
+  rows.sort((a, b) => (ownerOf(a) || "\uffff").localeCompare(ownerOf(b) || "\uffff", undefined, { sensitivity: "base" })
+    || tagsOf(a).localeCompare(tagsOf(b)) || a.name.localeCompare(b.name, undefined, { numeric: true }));
   const audio = media.filter((m) => m.kind === "audio").length, image = media.length - audio;
   $("#mCount").textContent = [`${lib.models.length} model${lib.models.length === 1 ? "" : "s"}`, audio ? `${audio} audio` : null, image ? `${image} image` : null].filter(Boolean).join(" · ");
 
   // grouping controls
-  const by = h("select", { title: "Group the list", "aria-label": "Group by" }, [["kind", "Group: kind"], ["family", "Group: name (Qwen, Gemma…)"], ["folder", "Group: folder"],
+  const by = h("select", { title: "Group the list", "aria-label": "Group by" }, [["owner", "Group: owner (who published it)"], ["version", "Group: version (abliterated, GSQ-RCO…)"], ["kind", "Group: kind"], ["family", "Group: name (Qwen, Gemma…)"], ["folder", "Group: folder"],
     ["pc", "Group: PC"], ["mine", "Group: my groups"], ["none", "No groups"]].map(([v, l]) => h("option", { value: v }, l)));
   by.value = ML.by;
   by.addEventListener("change", () => { ML.by = by.value; mlSave(); renderLibrary(); });
   const keys = () => [...new Set(rows.map((m) => libraryGroupOf(m).key))];
-  fill($("#mGroupBar"), by,
+  fill($("#mGroupBar"), by, findOriginsButton(all),
     ML.by !== "none" ? [btn("Collapse all", () => { ML.g.closeAll(); renderLibrary(); }, "sm ghost"),
       btn("Expand all", () => { ML.g.openAll(keys()); renderLibrary(); }, "sm ghost")] : null,
     h("span", { class: "spacer" }),
@@ -4573,11 +4639,14 @@ function renderLibrary() {
     },
   };
   renderTable($("#mTable"), [
-    { key: "name", label: "Model", cell: (m) => h("td", { class: "trunc", title: m.path },
+    { key: "name", label: "Model", cell: (m) => h("td", { class: "model-cell", title: m.path },
       (m.helpers || []).length ? h("button", { class: "file-caret", title: ML.files.has(m.path) ? "Hide its files" : "Show the model file and its add-ons, with their sizes",
         "aria-expanded": String(ML.files.has(m.path)), onclick: () => { ML.files.has(m.path) ? ML.files.delete(m.path) : ML.files.add(m.path); renderLibrary(); } },
-      ML.files.has(m.path) ? "▾" : "▸") : null, h("span", { class: "strong" }, m.name),
-      h("div", { class: "muted mono-sm" }, m.dir === "." ? m.id : `${m.dir} · ${m.id}`)) },
+      ML.files.has(m.path) ? "▾" : "▸") : null, h("span", { class: "strong" }, m.name.replace(/-\d{5}-of-\d{5}$/, "")),
+      h("div", { class: "muted mono-sm" }, m.dir === "." ? m.id : `${/(^|[\\/])models--/.test(m.dir) ? "Hugging Face cache" : m.dir} · ${m.id}`), originLinks(m)) },
+    { key: "owner", label: "Owner", sort: ownerOf, cell: (m) => h("td", {}, ownerCell(m)) },
+    { key: "version", label: "Version", sort: tagsOf, cell: (m) => h("td", {}, h("div", { class: "chips" }, (m.tags || []).map((t) =>
+      h("span", { class: t === "standard" ? "chip" : t === "abliterated" || t === "uncensored" ? "pill warn" : "pill accent", title: VERSION_HELP[t] || "" }, t)))) },
     { key: "kind", label: "Kind", cell: (m) => h("td", {}, h("span", { class: `pill${m.kind === "chat" ? "" : m.listed_only ? ` media-${m.kind}` : " accent"}` }, kindLabel(m)),
       m.task ? h("div", { class: "muted mono-sm" }, m.task) : null) },
     { key: "quant", label: "Quant", cell: (m) => (m.quant ? h("span", { class: "chip" }, m.quant) : DASH) },
@@ -4636,7 +4705,7 @@ function modelFileRows(m) {
   const label = { mmproj: "vision", mtp: "MTP head" };
   const cell = (...c) => h("td", {}, ...c);
   const row = (name, kind, quant, bytes, tail, title) => h("tr", { class: "model-file-row" },
-    h("td", { class: "trunc", title }, h("span", { class: "file-tree" }, "└"), h("span", { class: "mono-sm" }, name)),
+    h("td", { class: "model-cell", title }, h("span", { class: "file-tree" }, "└"), h("span", { class: "mono-sm" }, name)), cell(), cell(),
     cell(h("span", { class: "pill" }, kind)), cell(quant ? h("span", { class: "chip" }, quant) : DASH),
     h("td", { class: "num" }, size(bytes)), h("td", { colspan: 3 }, tail));
   const use = (hp) => async () => {

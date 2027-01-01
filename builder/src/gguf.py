@@ -324,6 +324,40 @@ def read_base_repos(path: str) -> list[str]:
     return found
 
 
+def read_origin_hints(path: str) -> dict:
+    """What a model's header says about where it came from: ``quantized_by``, ``source_repo`` (the page it names as
+    its own source) and ``base_repo`` (the model it was made from). Only the keys it has."""
+    import re
+    got: dict = {}
+    try:
+        with _buffer(path) as buf:
+            if bytes(buf[:4]) != MAGIC:
+                return {}
+            rd = _Reader(buf)
+            rd.pos = 4
+            if rd.take("<I", 4) < 2:
+                return {}
+            rd.take("<Q", 8)
+            names = {"general.quantized_by": "quantized_by", "general.source.url": "source_repo",
+                     "general.source.huggingface.repository": "source_repo", "general.base_model.0.repo_url": "base_repo"}
+            for _ in range(min(rd.take("<Q", 8), 10000)):
+                key, vtype = rd.string(), rd.take("<I", 4)
+                if key.startswith("tokenizer."):
+                    break
+                if key in names and vtype == _STRING:
+                    v = rd.string().strip()
+                    if names[key] != "quantized_by":
+                        m = re.search(r"(?:^|huggingface\.co/)([A-Za-z0-9][\w.-]*/[\w.-]+)/?$", v)
+                        v = m.group(1) if m else ""
+                    if v:
+                        got[names[key]] = v[:160]
+                else:
+                    rd.skip_value(vtype)
+    except (OSError, ValueError, struct.error):
+        pass
+    return got
+
+
 def _scalar_or_max(v):
     """A per-layer array collapses to its largest entry."""
     if isinstance(v, list):

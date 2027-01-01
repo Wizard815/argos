@@ -131,12 +131,22 @@ class HubClient:
         if not REPO_ID.match(repo_id or ""):
             raise DownloadError("repo must look like org/name")
         info = self._json(f"/api/models/{repo_id}", {"blobs": "true"})
-        every = [{"name": s.get("rfilename", ""), "size": s.get("size") or (s.get("lfs") or {}).get("size") or 0}
+        every = [{"name": s.get("rfilename", ""), "size": s.get("size") or (s.get("lfs") or {}).get("size") or 0,
+                  **({"sha256": s["lfs"]["sha256"]} if (s.get("lfs") or {}).get("sha256") else {})}
                  for s in info.get("siblings") or [] if s.get("rfilename")]
         files = [f for f in every if f["name"].lower().endswith(".gguf")]
         # "all" is every file, for the downloads that are not GGUF (a whisper ggml .bin, an image model, a voice)
         return {"id": info.get("id", repo_id), "gated": bool(info.get("gated")), "files": files, "all": every,
                 "quants": group_quants(files), "mmproj": [f for f in files if is_mmproj(f["name"])]}
+
+    def has_commit(self, repo_id: str, commit: str) -> bool:
+        """Whether the repo has this commit, which only the repo it was made in does."""
+        if not REPO_ID.match(repo_id or "") or not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
+            return False
+        try:
+            return (self._json(f"/api/models/{repo_id}/revision/{commit}") or {}).get("sha") == commit
+        except DownloadError:
+            return False
 
     def file_url(self, repo_id: str, name: str) -> str:
         return f"{self.endpoint}/{repo_id}/resolve/main/{urllib.parse.quote(name)}"
