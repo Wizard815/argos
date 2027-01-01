@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -84,10 +85,16 @@ const captureNoBodyColumns = `'', '', '', ''`
 // BodyText turns a raw body into the text stored in the captures table:
 // UTF-8 as is, anything else as "base64:" followed by its base64.
 func BodyText(b []byte) string {
-	if utf8.Valid(b) {
+	if utf8.Valid(b) && !bytes.ContainsRune(b, 0) { // Postgres takes no NUL in a text
 		return string(b)
 	}
 	return "base64:" + base64.StdEncoding.EncodeToString(b)
+}
+
+// storable is s as Postgres accepts it in a text column: valid UTF-8 without
+// NUL. One such character in a prompt used to lose the whole row.
+func storable(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
 }
 
 // BodyBytes reverses BodyText.
@@ -118,8 +125,8 @@ func (s *Store) InsertCapture(ctx context.Context, c CaptureRecord) error {
 	_, err = s.db.ExecContext(ctx, s.q(`INSERT INTO captures (`+captureInsertColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`),
-		c.ID, c.Timestamp.Unix(), c.Model, c.ReqPath, c.RespStatusCode,
-		reqHeaders, c.ReqBody, respHeaders, c.RespBody, c.PromptText, c.ResponseText,
+		c.ID, c.Timestamp.Unix(), storable(c.Model), storable(c.ReqPath), c.RespStatusCode,
+		reqHeaders, storable(c.ReqBody), respHeaders, storable(c.RespBody), storable(c.PromptText), storable(c.ResponseText),
 	)
 	if err != nil {
 		return fmt.Errorf("insert capture: %w", err)

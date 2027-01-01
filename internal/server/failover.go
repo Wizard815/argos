@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wizard815/Argos/internal/process"
@@ -77,6 +79,23 @@ func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
 	return append(usable, rest...)
 }
 
+// cancelNoteKey holds the *atomic.Bool that says Argos itself stopped the
+// request (Cancel in Schedule -> Live, the loop guard).
+type cancelNoteKey struct{}
+
+// noteCancel marks a request stopped by Argos, so serveFailover does not hand
+// it to the next target.
+func noteCancel(ctx context.Context, cancel context.CancelCauseFunc) context.CancelCauseFunc {
+	note, _ := ctx.Value(cancelNoteKey{}).(*atomic.Bool)
+	if note == nil {
+		return cancel
+	}
+	return func(cause error) {
+		note.Store(true)
+		cancel(cause)
+	}
+}
+
 // serveFailover sends r (which names targets[0]) down the chain, and on to the
 // next target while one fails before answering.
 func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.ResponseWriter, r *http.Request, selectorID string, targets []string) {
@@ -89,6 +108,8 @@ func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.Res
 		}
 	}
 
+	stopped := &atomic.Bool{}
+	r = r.WithContext(context.WithValue(r.Context(), cancelNoteKey{}, stopped))
 	for i, target := range targets {
 		req := r.Clone(r.Context())
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -105,14 +126,17 @@ func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.Res
 		// 502: the model's server did not answer. 500 with the model not
 		// ready: it did not start. A 500 from a loaded model is its answer.
 		fw.failed = func(code int) bool {
-			return code == http.StatusBadGateway ||
-				(code == http.StatusInternalServerError && s.local.RunningModels()[id] != process.StateReady)
+			return !stopped.Load() && (code == http.StatusBadGateway ||
+				(code == http.StatusInternalServerError && s.local.RunningModels()[id] != process.StateReady))
 		}
 		fw.hold = !last
 		next.ServeHTTP(fw, withSelectorContext(req, selectorID))
 
 		if r.Context().Err() != nil {
 			return // the client left: nothing to learn or to retry
+		}
+		if stopped.Load() {
+			return // Argos stopped it: no other target gets it either
 		}
 		if !fw.didFail {
 			f.ok(id)

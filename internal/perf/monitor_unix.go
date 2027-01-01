@@ -184,9 +184,11 @@ func tryNvidiaSmi(ctx context.Context, every time.Duration, logger *logmon.Monit
 
 			stat := ParseNvidiaSmiLine(line)
 			if stat != nil {
+				// one line per card: dropping a line when the reader is busy
+				// always dropped the later cards of a machine with several
 				select {
 				case ch <- []GpuStat{*stat}:
-				default:
+				case <-ctx.Done():
 				}
 			}
 		}

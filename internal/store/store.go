@@ -258,10 +258,10 @@ func (s *Store) InsertActivity(ctx context.Context, entry ActivityLogEntry) (Act
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	args := []any{
 		entry.Timestamp.Unix(),
-		entry.Src,
-		entry.Model,
-		entry.ReqPath,
-		entry.RespContentType,
+		storable(entry.Src),
+		storable(entry.Model),
+		storable(entry.ReqPath),
+		storable(entry.RespContentType),
 		entry.RespStatusCode,
 		entry.Tokens.CachedTokens,
 		entry.Tokens.DraftTokens,
@@ -271,7 +271,7 @@ func (s *Store) InsertActivity(ctx context.Context, entry ActivityLogEntry) (Act
 		entry.Tokens.PromptPerSecond,
 		entry.Tokens.TokensPerSecond,
 		entry.DurationMs,
-		entry.ErrorMsg,
+		storable(entry.ErrorMsg),
 		metadataJSON,
 	}
 

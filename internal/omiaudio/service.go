@@ -378,6 +378,18 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
 	if !finalized {
 		cancel() // the client is gone: nothing left to send to
 	}
+	if finalized {
+		// keep reading: that is what answers the client's pings while the last
+		// utterances are transcribed, and notices when it hangs up
+		go func() {
+			for {
+				if _, _, err := conn.Read(ctx); err != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+	}
 	wg.Wait() // after finalize, every queued utterance is sent before the close
 	if finalized && !sendFailed.Load() {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
@@ -390,5 +402,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "..."
+	return strings.ToValidUTF8(s[:n], "") + "..."
 }

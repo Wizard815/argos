@@ -447,7 +447,17 @@ func (s *Server) startPreload() {
 	}
 	go func() {
 		for _, modelID := range models {
-			if !s.local.Handles(modelID) {
+			// what a first request for it would start: its pinned or picked
+			// profile, its LoRA host, or its copy on the first card or PC in reach
+			target := s.effectiveModelID(modelID)
+			if sel, ok := s.cfg.Selectors[modelID]; ok {
+				for i, t := range sel.Targets {
+					if id := s.modelID(t); i == 0 || (s.offlineWhy(target) != "" && s.offlineWhy(id) == "") {
+						target = id
+					}
+				}
+			}
+			if !s.local.Handles(target) {
 				s.proxylog.Warnf("preload: model %s is not a local model, skipping", modelID)
 				continue
 			}
@@ -457,12 +467,12 @@ func (s *Server) startPreload() {
 			if err != nil {
 				continue
 			}
-			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: modelID, ModelID: modelID, Metadata: make(map[string]string)}))
+			req = req.WithContext(swaputil.SetContext(req.Context(), swaputil.ReqContextData{Model: target, ModelID: target, Metadata: make(map[string]string)}))
 
 			dw := &discardResponseWriter{status: http.StatusOK}
 			s.local.ServeHTTP(dw, req)
 
-			success := s.local.RunningModels()[modelID] == process.StateReady
+			success := s.local.RunningModels()[target] == process.StateReady
 			if !success {
 				s.proxylog.Errorf("failed to preload model %s: not ready (status %d)", modelID, dw.status)
 			}
@@ -510,6 +520,10 @@ func handleComfyUIRedirect(w http.ResponseWriter, r *http.Request) {
 // handleComfyUI proxies requests under /comfyui/ to the fixed local
 // ComfyUI model. Its compatibility settings are applied while loading config.
 func (s *Server) handleComfyUI(w http.ResponseWriter, r *http.Request) {
+	if s.handedAway(config.ComfyUIModelID) && !s.local.Handles(config.ComfyUIModelID) {
+		swaputil.SendError(w, r, fmt.Errorf("%s is shutting down", config.ComfyUIModelID)) // sent again to the next server
+		return
+	}
 	if _, ok := s.cfg.Models[config.ComfyUIModelID]; !ok || !s.local.Handles(config.ComfyUIModelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "local model "+config.ComfyUIModelID+" not found")
 		return
@@ -599,6 +613,10 @@ func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 
+	if !s.local.Handles(modelID) && s.handedAway(modelID) {
+		swaputil.SendError(w, r, fmt.Errorf("%s is shutting down", modelID)) // sent again to the next server (modelHandler)
+		return
+	}
 	if !s.local.Handles(modelID) {
 		swaputil.SendResponse(w, r, http.StatusNotFound, "no router for model "+modelID)
 		return

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,16 @@ var cacheFlags = map[string]string{
 	"-np": "np", "--parallel": "np", "-fa": "fa", "--flash-attn": "fa",
 }
 
+// cacheAddFlags also change what a cache means, and may be given more than
+// once or with two values ("--lora-scaled FILE 0.5"). They are added to the
+// signature only when used, so contexts saved before they counted still fit.
+var cacheAddFlags = map[string]string{
+	"-hf": "hf", "-hfr": "hf", "--hf-repo": "hf", "-hff": "hff", "--hf-file": "hff",
+	"--lora": "lora", "--lora-scaled": "lora-scaled",
+	"--control-vector": "cv", "--control-vector-scaled": "cv-scaled", "--control-vector-layer-range": "cv-layers",
+	"--override-kv": "override-kv",
+}
+
 var cacheSwitches = map[string]string{"-kvu": "kvu", "--kv-unified": "kvu", "--no-kv-unified": "no-kvu", "--swa-full": "swa-full"}
 
 // cacheSignature is what of a command decides the shape and meaning of its KV
@@ -62,6 +74,7 @@ var cacheSwitches = map[string]string{"-kvu": "kvu", "--kv-unified": "kvu", "--n
 func cacheSignature(cmd string) string {
 	words := strings.Fields(strings.ReplaceAll(cmd, "\\\n", " "))
 	got := map[string]string{}
+	var added []string
 	for i := 0; i < len(words); i++ {
 		w := strings.Trim(words[i], `"'`)
 		name, val, eq := strings.Cut(w, "=")
@@ -75,11 +88,27 @@ func cacheSignature(cmd string) string {
 				i++
 			}
 			got[k] = val
+			continue
+		}
+		if k, ok := cacheAddFlags[name]; ok {
+			for !eq && i+1 < len(words) {
+				next := strings.Trim(words[i+1], `"'`)
+				if _, err := strconv.ParseFloat(next, 64); err != nil && strings.HasPrefix(next, "-") {
+					break
+				}
+				val = strings.TrimSpace(val + " " + next)
+				i++
+			}
+			added = append(added, k+"="+val+";")
 		}
 	}
 	var b strings.Builder
 	for _, k := range []string{"model", "ctx", "ctk", "ctv", "rope", "rope-scale", "rope-base", "rope-fs", "yarn", "yarn-ext", "yarn-attn", "np", "fa", "kvu", "no-kvu", "swa-full"} {
 		fmt.Fprintf(&b, "%s=%s;", k, got[k])
+	}
+	sort.Strings(added)
+	for _, a := range added {
+		b.WriteString(a)
 	}
 	return b.String()
 }
@@ -132,6 +161,8 @@ func saveSlots(model, proxy, cmd string, log *logmon.Monitor) {
 // restoreSlots is the process ready hook: a model with slots saved for it gets
 // them back before its first request, when its cache would fit.
 func restoreSlots(model, proxy, cmd string) {
+	// its slots start empty: what they held belongs to the process before it
+	sharedAffinity.forgetSlots(model)
 	slotCache.Lock()
 	saved, ok := slotCache.pending[model]
 	delete(slotCache.pending, model)
@@ -145,7 +176,7 @@ func restoreSlots(model, proxy, cmd string) {
 		return
 	}
 	if sig := cacheSignature(cmd); sig != saved[0].sig {
-		log.Infof("slot cache: %s: the new settings change the cache (model, context, cache type, RoPE, --parallel or KV unified), so it starts empty", model)
+		log.Infof("slot cache: %s: the new settings change the cache (model, LoRA, context, cache type, RoPE, --parallel or KV unified), so it starts empty", model)
 		return
 	}
 	for _, s := range saved {

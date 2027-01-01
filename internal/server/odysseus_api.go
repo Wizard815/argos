@@ -20,6 +20,11 @@ import (
 // timer, the GET /v1/models trigger and the manual endpoint from stampeding the
 // same endpoint and writing the same file concurrently.
 type odysseusState struct {
+	// refreshMu lets one refresh run at a time. It is held while Odysseus is
+	// asked, so nothing that answers a request may wait for it; mu guards the
+	// fields below and is only ever held briefly.
+	refreshMu sync.Mutex
+
 	mu      sync.Mutex
 	lastRun time.Time
 	lastErr string
@@ -33,8 +38,7 @@ type odysseusState struct {
 	// choices is the per-model override state (model ID -> Odysseus preset
 	// label), loaded at construction and kept current by refreshes. Requests
 	// for a model with a choice run that variant (requestPin), and modelStatus
-	// reports it. choicesMu guards it alone: mu is held across a whole refresh,
-	// which a request must never wait for.
+	// reports it.
 	choicesMu sync.RWMutex
 	choices   map[string]string
 
@@ -169,10 +173,16 @@ func (s *Server) runOdysseusRefresh(ctx context.Context) (odysseus.RefreshResult
 		return rr, nil
 	}
 
+	s.odysseus.refreshMu.Lock()
+	defer s.odysseus.refreshMu.Unlock()
+	return s.odysseusRefreshLocked(ctx)
+}
+
+// odysseusRefreshLocked is runOdysseusRefresh for a caller that holds refreshMu.
+func (s *Server) odysseusRefreshLocked(ctx context.Context) (odysseus.RefreshResult, error) {
+	rr, err := odysseus.Refresh(ctx, s.odysseusOptions(), s.cfg.Odysseus.OutputFile, s.odysseusOtherSources())
 	s.odysseus.mu.Lock()
 	defer s.odysseus.mu.Unlock()
-
-	rr, err := odysseus.Refresh(ctx, s.odysseusOptions(), s.cfg.Odysseus.OutputFile, s.odysseusOtherSources())
 	s.odysseus.lastRun = time.Now()
 	if s.cfg.Odysseus.ChoicesPath != "" {
 		if cs, cerr := odysseus.LoadChoices(s.cfg.Odysseus.ChoicesPath); cerr == nil {
@@ -275,14 +285,15 @@ func (s *Server) triggerBackgroundOdysseusRefresh() {
 	s.odysseus.mu.Lock()
 	tooSoon := time.Since(s.odysseus.lastRun) < odysseusMinTriggerInterval
 	s.odysseus.mu.Unlock()
-	if tooSoon {
+	if tooSoon || !s.odysseus.refreshMu.TryLock() { // or one is running already
 		return
 	}
 
 	go func() {
+		defer s.odysseus.refreshMu.Unlock()
 		ctx, cancel := context.WithTimeout(s.shutdownCtx, time.Duration(s.cfg.Odysseus.TimeoutSeconds)*time.Second)
 		defer cancel()
-		rr, err := s.runOdysseusRefresh(ctx)
+		rr, err := s.odysseusRefreshLocked(ctx)
 		if err != nil {
 			s.logRefreshFailure("background", err)
 			return

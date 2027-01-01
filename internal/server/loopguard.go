@@ -35,6 +35,10 @@ type loopBlock struct {
 	Refused int       `json:"refused"`
 }
 
+// sharedLoopGuard outlives a config reload, which builds a new Server: only a
+// person or a restart clears a block.
+var sharedLoopGuard = newLoopGuard()
+
 func newLoopGuard() *loopGuard { return &loopGuard{blocks: map[string]loopBlock{}} }
 
 // loopGuardOff: the caller sent X-Argos-Loop-Guard: off (or 0, false, no). A

@@ -464,7 +464,7 @@ func failedErrorMessage(status int, body []byte, decErr error) string {
 	}
 	if msg := extractErrorMessage(body); msg != "" {
 		if len(msg) > maxLen {
-			msg = msg[:maxLen] + "..."
+			msg = strings.ToValidUTF8(msg[:maxLen], "") + "..." // not half a character
 		}
 		return msg
 	}
