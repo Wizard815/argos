@@ -1,0 +1,22 @@
+# argos-train-unsloth: the argos-train service, training with Unsloth instead of plain PEFT.
+#
+# Built on argos-train, so it keeps that image's gfx906 PyTorch and GGUF converter. Unsloth is installed with
+# --no-deps and its needs are listed here, so pip can't swap in another torch, xformers or bitsandbytes
+# (none of the last two has a gfx906 build; training is 16-bit).
+#
+# Not yet built or run on a MI50.
+#
+#   docker compose -f docker/train/docker-compose.yml build argos-train
+#   docker compose -f docker/train/docker-compose.yml --profile unsloth up -d --build argos-train-unsloth
+ARG BASE=argos-train:local
+FROM ${BASE}
+
+COPY trainer/requirements-unsloth.txt /opt/argos-train/requirements-unsloth.txt
+RUN set -eux; \
+    python3 -m pip freeze | grep -E '^(torch|torchvision|torchaudio)(==| @)' > /tmp/torch.txt || true; \
+    python3 -c "import torch; print(torch.__version__)" > /tmp/torch.before; \
+    python3 -m pip install --no-cache-dir -c /tmp/torch.txt -r /opt/argos-train/requirements-unsloth.txt; \
+    python3 -m pip install --no-cache-dir --no-deps unsloth==2026.12.10 unsloth_zoo==2026.12.8; \
+    python3 -c "import torch; print(torch.__version__)" | diff /tmp/torch.before -
+
+ENV TRAIN_ENGINE=unsloth

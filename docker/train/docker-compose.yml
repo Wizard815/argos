@@ -36,6 +36,37 @@ services:
     shm_size: 8g
     networks: [ai_net]
 
+  # A second training node that trains with Unsloth. Same models folder, its own work folder. Build argos-train
+  # first (it is this image's base), then:
+  #   docker compose -f docker/train/docker-compose.yml --profile unsloth up -d --build argos-train-unsloth
+  # and add the node in Models -> Train -> Settings -> More training nodes:
+  #   unsloth http://argos-train-unsloth:8196 ARGOS_TRAIN_KEY
+  argos-train-unsloth:
+    profiles: [unsloth]
+    build:
+      context: .
+      dockerfile: Dockerfile.unsloth
+    image: argos-train-unsloth:local
+    container_name: argos-train-unsloth
+    restart: unless-stopped
+    environment:
+      TRAIN_KEY: "${ARGOS_TRAIN_KEY:?set ARGOS_TRAIN_KEY}"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      MIOPEN_FIND_MODE: FAST
+    volumes:
+      - ${MODELS_DIR:-/mnt/user/models}:/models
+      - ${TRAIN_UNSLOTH_WORK:-/mnt/user/appdata/argos-train-unsloth}:/work
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      - "${RENDER_GID:-render}"
+    security_opt:
+      - seccomp=unconfined
+    shm_size: 8g
+    networks: [ai_net]
+
 networks:
   ai_net:
     external: true
