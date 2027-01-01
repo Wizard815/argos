@@ -83,6 +83,17 @@
     }
   }
 
+  // Adds the samples not shown yet and drops those older than the longest
+  // window. The server filters by the last system sample, so a GPU sample taken
+  // just after it, or a refresh during another one, comes back twice.
+  function appendNew<T extends { timestamp: string }>(have: T[], got: T[], key: (row: T) => string): T[] {
+    const seen = new Set(have.map(key));
+    const oldest = Date.now() - WINDOWS[WINDOWS.length - 1].ms;
+    return [...have, ...got.filter((row) => !seen.has(key(row)))].filter(
+      (row) => new Date(row.timestamp).getTime() >= oldest
+    );
+  }
+
   async function loadIncremental() {
     const lastTs = sysData.length > 0 ? sysData[sysData.length - 1].timestamp : undefined;
     const resp = await fetchPerformance(lastTs);
@@ -90,10 +101,10 @@
       const newSys = resp.sys_stats ?? [];
       const newGpu = resp.gpu_stats ?? [];
       if (newSys.length > 0) {
-        sysData = [...sysData, ...newSys];
+        sysData = appendNew(sysData, newSys, (s) => s.timestamp);
       }
       if (newGpu.length > 0) {
-        gpuData = [...gpuData, ...newGpu];
+        gpuData = appendNew(gpuData, newGpu, (g) => `${g.id} ${g.timestamp}`);
       }
     }
   }

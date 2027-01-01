@@ -241,7 +241,12 @@ function parseUsageObject(usage: unknown): StreamUsage | undefined {
   if (!usage || typeof usage !== "object") return undefined;
   const u = usage as Record<string, unknown>;
   const out: StreamUsage = {};
-  const prompt = asNumber(u.prompt_tokens) ?? asNumber(u.input_tokens);
+  const cacheRead = asNumber(u.cache_read_input_tokens);
+  let prompt = asNumber(u.prompt_tokens) ?? asNumber(u.input_tokens);
+  // Anthropic's input_tokens leaves the cached part out; prompt_tokens here has it in.
+  if (prompt !== undefined && cacheRead !== undefined) {
+    prompt += cacheRead + (asNumber(u.cache_creation_input_tokens) ?? 0);
+  }
   const completion = asNumber(u.completion_tokens) ?? asNumber(u.output_tokens);
   if (prompt !== undefined) out.prompt_tokens = prompt;
   if (completion !== undefined) out.completion_tokens = completion;
@@ -249,7 +254,7 @@ function parseUsageObject(usage: unknown): StreamUsage | undefined {
   const cached =
     asNumber((u.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens) ??
     asNumber((u.input_tokens_details as Record<string, unknown> | undefined)?.cached_tokens) ??
-    asNumber(u.cache_read_input_tokens);
+    cacheRead;
   if (cached !== undefined) out.cached_tokens = cached;
   return out;
 }
@@ -314,6 +319,22 @@ export function normalizeResponsesStop(event: string, response: unknown): string
   return undefined;
 }
 
+/** The message of an error object or string a stream carries, "" for anything else. */
+function streamError(error: unknown): string {
+  if (typeof error === "string") return error;
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" ? message : "";
+}
+
+/** Parses an event's data, undefined when it is not JSON. */
+function parseEventData(data: string): any {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
 // Exported for tests.
 export function parseChatCompletionsLine(line: string): StreamChunk | null {
   const trimmed = line.trim();
@@ -335,9 +356,8 @@ export function parseChatCompletionsLine(line: string): StreamChunk | null {
   if (!parsed) return null;
 
   // A model can fail to start after the loading stream has committed HTTP 200.
-  if (typeof parsed.error?.message === "string" && parsed.error.message) {
-    throw new Error(parsed.error.message);
-  }
+  const failure = streamError(parsed.error);
+  if (failure) throw new Error(failure);
 
   const choice = parsed.choices?.[0];
   const delta = choice?.delta;
@@ -405,7 +425,7 @@ function parseSSEEventBlock(block: string): { event: string; data: string } | nu
   return { event, data: dataLines.join("\n") };
 }
 
-async function* parseMessagesStream(
+export async function* parseMessagesStream(
   reader: ReadableStreamDefaultReader<Uint8Array>
 ): AsyncGenerator<StreamChunk> {
   const decoder = new TextDecoder();
@@ -427,8 +447,12 @@ async function* parseMessagesStream(
         return;
       }
       if (!parsed.data) continue;
+      const json = parseEventData(parsed.data);
+      if (!json) continue;
+      // The model can fail after the stream has committed HTTP 200.
+      const failure = streamError(json.error) || streamError(json.response?.error) || (parsed.event === "error" ? streamError(json) : "");
+      if (failure) throw new Error(failure);
       try {
-        const json = JSON.parse(parsed.data);
         // Input tokens arrive on message_start; output tokens and the stop
         // reason on message_delta.
         if (parsed.event === "message_start" || parsed.event === "message_delta") {
@@ -453,7 +477,7 @@ async function* parseMessagesStream(
   }
 }
 
-async function* parseResponsesStream(
+export async function* parseResponsesStream(
   reader: ReadableStreamDefaultReader<Uint8Array>
 ): AsyncGenerator<StreamChunk> {
   const decoder = new TextDecoder();
@@ -471,8 +495,12 @@ async function* parseResponsesStream(
       const parsed = parseSSEEventBlock(block);
       if (!parsed) continue;
       if (!parsed.data) continue;
+      const json = parseEventData(parsed.data);
+      if (!json) continue;
+      // The model can fail after the stream has committed HTTP 200.
+      const failure = streamError(json.error) || streamError(json.response?.error) || (parsed.event === "error" ? streamError(json) : "");
+      if (failure) throw new Error(failure);
       try {
-        const json = JSON.parse(parsed.data);
         if (
           parsed.event === "response.completed" ||
           parsed.event === "response.incomplete" ||

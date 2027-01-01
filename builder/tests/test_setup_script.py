@@ -113,7 +113,7 @@ def test_SetupScript_mode2_runs_a_container_per_model_beside_argos(tmp_path, bac
     for b in wanted:
         assert env[f"{b.upper()}_IMAGE"] == ("registry.local:5000/me/llama:cuda" if backend == "both" and b == "cuda" else OFFICIAL[b])
         assert env[f"{b.upper()}_BIN"] == "/app/llama-server"
-    assert env["HOST_MODELS_DIR"] == "./models" and dotenv(work)["BASE_IMAGE"] == "ubuntu"
+    assert env["HOST_MODELS_DIR"] == str(work / "models") and dotenv(work)["BASE_IMAGE"] == "ubuntu"
     assert "/var/run/docker.sock:/var/run/docker.sock" in open(work / "docker-compose.override.yaml").read()
 
     app, servers = argos_servers(tmp_path, env)

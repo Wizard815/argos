@@ -4,6 +4,8 @@ import {
   normalizeAnthropicStopReason,
   normalizeResponsesStop,
   parseChatCompletionsLine,
+  parseMessagesStream,
+  parseResponsesStream,
   type ChatOptions,
   type ToolDefinition,
 } from "./chatApi";
@@ -283,5 +285,31 @@ describe("stop reason normalization", () => {
     expect(normalizeResponsesStop("response.completed", { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } })).toBe("length");
     expect(normalizeResponsesStop("response.failed", {})).toBe("error");
     expect(normalizeResponsesStop("response.output_text.delta", {})).toBeUndefined();
+  });
+});
+
+describe("the event streams of /v1/messages and /v1/responses", () => {
+  const reader = (text: string) => new Response(text).body!.getReader();
+  async function drain(stream: AsyncGenerator<unknown>) {
+    const out = [];
+    for await (const chunk of stream) out.push(chunk);
+    return out;
+  }
+
+  it("reports a failure that arrives inside the stream", async () => {
+    const messages = 'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"out of memory"}}\n\n';
+    await expect(drain(parseMessagesStream(reader(messages)))).rejects.toThrow("out of memory");
+    const responses = 'event: response.failed\ndata: {"response":{"status":"failed","error":{"message":"no slot"}}}\n\n';
+    await expect(drain(parseResponsesStream(reader(responses)))).rejects.toThrow("no slot");
+    const flat = 'event: error\ndata: {"type":"error","message":"stopped"}\n\n';
+    await expect(drain(parseResponsesStream(reader(flat)))).rejects.toThrow("stopped");
+  });
+
+  it("counts the cached part of an Anthropic prompt once", async () => {
+    const text =
+      'event: message_start\ndata: {"message":{"usage":{"input_tokens":20,"cache_read_input_tokens":980}}}\n\n' +
+      "event: ping\ndata: not json\n\nevent: message_stop\ndata: {}\n\n";
+    const [start] = await drain(parseMessagesStream(reader(text)));
+    expect(start).toMatchObject({ usage: { prompt_tokens: 1000, cached_tokens: 980 } });
   });
 });
