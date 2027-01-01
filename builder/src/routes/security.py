@@ -556,7 +556,9 @@ def list_names_get():
     if url:
         try:
             rows = (engine_api._get(url.rstrip("/") + "/v1/models", 3.0) or {}).get("data") or []
-            found = sorted({model_groups.server_of(r) for r in rows if isinstance(r, dict)})
+            rows = [r for r in rows if isinstance(r, dict)]
+            pcs, this_pc = model_groups.by_pc(rows), model_groups.this_pc_name(settings)
+            found = sorted({model_groups.folder_of(r, None, pcs, this_pc) for r in rows})
         except Exception:  # noqa: BLE001 - the list of servers is a help, not the point
             found = []
     return ok(mode=model_groups.mode_of(settings), servers=names, found=found)

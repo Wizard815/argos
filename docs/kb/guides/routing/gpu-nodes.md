@@ -266,8 +266,10 @@ Saved with the other picks in `prefsFile` (`"spread"`).
 
 ## What apps see
 
-Apps see the same model names whichever PC runs a model. The model
-list (`/v1/models`) never includes a model's launch command or env, so
+With the names as folders (the default), the first folder is the PC a profile
+runs on: `codebox/qwen/agent`, or `any-pc/...` when Argos picks. Every name an
+app saved before keeps working. Models → Library → What apps see changes the
+names. The model list (`/v1/models`) never includes a model's launch command or env, so
 apps don't see file paths or flags. Argos's own pages still show them.
 
 ## Switch a node off

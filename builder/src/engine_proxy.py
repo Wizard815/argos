@@ -498,7 +498,7 @@ def _forward_inner(engine_path: str, body_override: bytes | None = None) -> Resp
     form = bool(model) and not isinstance(parsed, dict) and request.mimetype.startswith("multipart/")
     if model and (isinstance(parsed, dict) or form) and not alias_cloud:
         bare = model_groups.resolve(model, pnames)
-        if bare is not None and "/" in model and model not in model_groups._LISTED and model.count("/") == 2:
+        if bare is not None and model.count("/") == 2 and not model_groups.known(model, pnames):
             # a folder name (server/family/profile) asked for before this Argos listed its models: list them once
             # so a profile name two servers share still reaches the right one
             _fill_listed(engine_url, store, pnames)

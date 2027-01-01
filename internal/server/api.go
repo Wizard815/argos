@@ -10,7 +10,9 @@ import (
 
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/event"
+	"github.com/Wizard815/Argos/internal/nodes"
 	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router"
 	"github.com/Wizard815/Argos/internal/swaputil"
 )
 
@@ -216,6 +218,13 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	if outside {
 		short = s.shortNames()
 	}
+	// which PC each model is set to run on, for the builder's folders
+	var pcs router.PCReporter
+	var spread map[string][]string
+	if nodes.Default.Token() != "" {
+		pcs, _ = s.local.(router.PCReporter)
+		spread = nodes.Default.Spread()
+	}
 	for id, mc := range s.cfg.Models {
 		modelIDs[id] = struct{}{}
 		for _, alias := range mc.Aliases {
@@ -260,6 +269,12 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				if outside {
 					name = label
 				}
+			}
+		}
+		if pcs != nil {
+			internalMetadata["runs_on"] = pcs.RunsOn(id)
+			if _, every := spread[id]; every {
+				internalMetadata["runs_on"] = router.AnyPC
 			}
 		}
 		listedAs := id
