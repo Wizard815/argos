@@ -138,7 +138,7 @@ function meter(name, text, pct) {
   var i = el("i"); i.style.width = Math.max(0, Math.min(100, pct || 0)) + "%";
   return el("div", "", el("div", "row", el("b", "", name), el("span", "muted", text)), el("div", "bar", i));
 }
-function where(m) { return m.on_cpu ? "CPU" : m.nodes.length ? m.nodes.join(", ") : m.cards.length ? "GPU " + m.cards.join(", ") : "-"; }
+function where(m) { return m.where || "-"; }
 function models(d) {
   var t = table(["model", "on", "state", "GiB"], d.models.map(function (m) {
     var state = m.crashed ? el("span", "bad", "crashed") : m.busy ? el("span", "warn", "working " + m.busy) : (m.state || "ready");

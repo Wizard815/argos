@@ -97,7 +97,7 @@ function ovPcs(d) {
 
 function ovModels(d) {
   const e = d.engine;
-  const where = (m) => (m.on_cpu ? "CPU" : m.nodes.length ? m.nodes.join(", ") : m.cards.length ? `GPU ${m.cards.join(", ")}` : DASH);
+  const where = (m) => m.where || DASH;
   const menu = (m) => h("td", { class: "actions" }, h("button", { class: "icon-btn ghost", type: "button", title: "Load, unload, keep loaded, logs, edit",
     "aria-label": `Actions for ${m.id}`, onclick: (ev) => liveMenu(ev.currentTarget, m, loadOverview) }, "⋯"));
   const rows = e.models.map((m) => h("tr", {},

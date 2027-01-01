@@ -28,6 +28,7 @@ import urllib.request
 from datetime import datetime
 from typing import Callable, Iterator, Optional
 
+from . import places
 from .db import Store
 from .integrations import engine_api
 
@@ -482,8 +483,9 @@ class Assistant:
                 runner_models = {mid: (e.get("metadata") or {}).get("argos") or {} for mid, e in self.runners.entries().items()}
             except Exception:  # noqa: BLE001 - the runners are a bonus here
                 pass
+        url = self.settings.get("integrations").get("engine_url") or ""
         return {"inventory": self.inventory, "store": self.store, "analytics": self.analytics, "measured": measured,
-                "engine_url": self.settings.get("integrations").get("engine_url") or "",
+                "engine_url": url, "places": places.now(self.store, url) if url else {},
                 "runners": self.runners, "runner_models": runner_models,
                 # the assistant's own chat and memory models: never the answer to "what is running"
                 "own_models": {x for role in ("chat", "escalate", "embed") for x in self.role_models(role) if x}}

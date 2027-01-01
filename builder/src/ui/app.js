@@ -910,8 +910,8 @@ const runPrefix = (row) => (row && row.spread ? "spread:" : row && row.split ? "
 const runLabel = (row) => (row.spread ? "All at once: " : row.split ? "Split across PCs: " : "") + row.pick.map(machineName).join(row.spread ? " and " : row.split ? " + " : " → ");
 const machineName = (n) => {
   const [pc, list] = String(n).split(":");
-  const base = pc === "local" ? "this machine" : pc === "*" ? "any node" : pc === "auto" ? "any PC" : pc;
-  return list ? `${base} ${list.split("+").map((g) => "GPU" + g).join("+")}` : base;
+  if (list) return list.split("+").map((g) => cardFull(pc === "local" ? g : `${pc}:${g}`)).join(" + ");
+  return pc === "local" ? thisPc() : pc === "*" ? "any node" : pc === "auto" ? "any PC" : pc;
 };
 async function setRunsOn() {
   const sel = $("#bRuns");
@@ -948,7 +948,8 @@ function placeCards(machine) {
     // this machine's card names come from its own GPU readings
     const local = machine === "local" ? (BG.cards || []).find((g) => String(g.gpu) === String(c.id)) : null;
     const name = c.name || (local && local.name) || "";
-    return { id: String(c.id), label: `GPU${c.id}${name ? " · " + name : ""}${c.gib ? ` · ${Math.round(c.gib)} GiB` : ""}` };
+    const said = PLACES.short[machine === "local" ? String(c.id) : `${machine}:${c.id}`];
+    return { id: String(c.id), label: `${said || `GPU${c.id}${name ? " · " + name : ""}`}${c.gib ? ` · ${Math.round(c.gib)} GiB` : ""}` };
   });
 }
 function openPlacement() {
@@ -1222,7 +1223,7 @@ function syncGpuField() {
     h("button", { type: "button", class: `chip${cpu ? " on" : ""}`, title: "Run it on the CPU only: no GPU visible to it and -ngl 0. Slower, holds no VRAM, and never unloads another model to fit.", onclick: setCpuOnly }, "CPU only"),
     every.length > 1 ? h("button", { type: "button", class: `chip${isAll ? " on" : ""}`, title: `Every card: ${every.join(",")}. The model is spread across all of them.`, onclick: () => setGpus(every) }, "All") : null,
     BG.cards.map((g) => h("button", { type: "button", class: `chip${ids.includes(String(g.gpu)) ? " on" : ""}`,
-      title: `${g.name || "GPU " + g.gpu}${g.mem_total_mb ? ` · ${(g.mem_total_mb / 1024).toFixed(0)} GiB` : ""}`, onclick: () => toggle(String(g.gpu)) }, `GPU${g.gpu}`)),
+      title: `GPU${g.gpu}${g.name ? ` · ${g.name}` : ""}${g.mem_total_mb ? ` · ${(g.mem_total_mb / 1024).toFixed(0)} GiB` : ""}`, onclick: () => toggle(String(g.gpu)) }, cardShort(g.gpu))),
     ids.filter((x) => !known.has(x) && x !== "-1").map((x) => h("button", { type: "button", class: "chip on", title: "Not seen on this machine", onclick: () => toggle(x) }, `GPU${x}`)));
   const vars = (B.parsed && B.parsed.gpu_vars) || [];
   const names = [...new Set(BG.cards.filter((g) => ids.includes(String(g.gpu))).map((g) => g.name).filter(Boolean))];
@@ -3007,7 +3008,7 @@ function renderAtForm() {
     h("button", { type: "button", class: mtpVal === v ? "on" : "", "aria-pressed": String(mtpVal === v), onclick: () => { f.mtp = v; atSaveForm(); renderAtForm(); atPreviewSoon(); } }, l)));
   const profSel = h("select", { "aria-label": "Start from a profile", onchange: (e) => { f.base_profile = e.target.value; atSaveForm(); atPreviewSoon(); } },
     h("option", { value: "" }, "Settings -> Prefab (default)"), o.profiles.map((p) => h("option", { value: p.profile_id, selected: p.profile_id === f.base_profile }, p.name)));
-  const cards = o.gpus.length ? `${o.gpus.length} GPU${o.gpus.length > 1 ? "s" : ""}: ${o.gpus.map((g) => `${g.gpu} (${num(g.gib, 0)} GiB)`).join(", ")}` : "no GPUs seen: sizes are not checked";
+  const cards = o.gpus.length ? `${o.gpus.length} GPU${o.gpus.length > 1 ? "s" : ""}: ${o.gpus.map((g) => `${cardShort(g.gpu)} (${num(g.gib, 0)} GiB)`).join(", ")}` : "no GPUs seen: sizes are not checked";
   fill($("#atForm"), h("div", { class: "at-form" },
     atField("Model", famSel, "Pick the model; then the quants below. Pick two or more quants and the tune tries each."),
     fam ? atField("Quants", quants, "Each picked quant is a setting the search tries, like any other.") : null,
@@ -3191,7 +3192,7 @@ async function atGpus() {
     const d = await api("GET", "/api/gpu/latest");
     const names = d.names || {};
     AT_GPU.rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
-      .map((g) => ({ ...g, label: names[String(g.gpu)] || g.name || `GPU${g.gpu}` }));
+      .map((g) => ({ ...g, label: (d.places && d.places.cards[String(g.gpu)]) || names[String(g.gpu)] || g.name || `GPU${g.gpu}` }));
   } catch (e) { AT_GPU.rows = []; }
 }
 function atClock(s) {
@@ -3212,7 +3213,7 @@ function renderAtLive(t) {
   fill($("#atGpus"), t.running && AT_GPU.rows.length ? AT_GPU.rows.map((g) => {
     const used = (g.mem_used_mb || 0) / 1024, tot = (g.mem_total_mb || 1) / 1024;
     return h("div", { class: `at-gpu${using.has(String(g.gpu)) ? " on" : ""}` },
-      h("div", { class: "lab" }, h("b", {}, g.label), h("span", { class: "muted" }, `GPU${g.gpu}${using.has(String(g.gpu)) ? " · this run" : ""}`)),
+      h("div", { class: "lab" }, h("b", {}, g.label), h("span", { class: "muted" }, `id ${g.gpu}${using.has(String(g.gpu)) ? " · this run" : ""}`)),
       atBar(used / tot * 100, `${used.toFixed(1)} / ${tot.toFixed(0)} GB`),
       h("span", { class: "v" }, g.temp_c != null ? `${Math.round(g.temp_c)}°C` : DASH),
       h("span", { class: "v" }, g.power_w != null ? `${Math.round(g.power_w)} W` : DASH),
@@ -4751,6 +4752,15 @@ function renderDownloads() {
 // One bar per card, so the headroom the pool sees is visible from any page
 // without opening Logs. The query is small and pauses while the tab is hidden.
 let gpuBarsBusy = false;
+// What each card and CPU is called ("RaidLab MI50 #2", "codebox CPU"), from the server (places.py), so every page
+// says the same. Ids stay what configs and the API use; these are only shown.
+let PLACES = { this: "", cards: {}, short: {}, pc: {}, cpu: {} };
+const cardFull = (id) => PLACES.cards[String(id)] || `GPU ${id}`;
+const cardShort = (id) => PLACES.short[String(id)] || `GPU ${id}`;
+const cardsFull = (ids) => ids.map(cardFull).join(" + ");
+const thisPc = () => PLACES.this || "This PC";
+// a process table's "0" or "0,1" (this PC's GPU numbers) as names
+const gpuList = (v) => (v == null || v === "?" || v === "" ? v : String(v).split(",").map((i) => cardFull(i.trim())).join(" + "));
 async function loadGpuBars() {
   const box = $("#gpuBars");
   if (!box || document.hidden || gpuBarsBusy) return;  // a slow answer must not stack up the next ones
@@ -4759,6 +4769,7 @@ async function loadGpuBars() {
   try { d = await api("GET", "/api/gpu/latest"); } catch (e) { return; } finally { gpuBarsBusy = false; }
   const sensors = d.sensors || {};
   const names = d.names || {};
+  if (d.places) PLACES = d.places;
   const rows = (d.latest || []).filter((g) => g && (g.mem_total_mb || 0) > 0)
     .map((g) => { const s = sensors[String(g.gpu)] || {}; return { ...g, power_w: g.power_w ?? s.power_w ?? null, sensors: s }; });
   const gb = (mb) => `${(mb / 1024).toFixed(1)}G`;
@@ -4771,7 +4782,7 @@ async function loadGpuBars() {
   const allW = [...rows, ...others.flatMap((m) => m.gpus)].filter((g) => g.power_w != null);
   const total = others.length && allW.length ? [h("span", { class: "gpu-bar watts", title: `Every PC's GPUs together: ${allW.length} cards` },
     h("span", { class: "gpu-bar-label" }, "Σ all"), h("span", { class: "gpu-bar-num" }, `${Math.round(allW.reduce((a, g) => a + (g.power_w || 0), 0))} W`))] : [];
-  const here = others.length && rows.length ? [h("span", { class: "gpu-pc", title: "The PC this Argos runs on" }, "This PC")] : [];
+  const here = others.length && rows.length ? [h("span", { class: "gpu-pc", title: "The PC this Argos runs on" }, thisPc())] : [];
   box.classList.toggle("many-pcs", others.length > 0);  // tighter, so every PC fits beside the title
   box.replaceChildren(...here, ...rows.map((g) => {
     const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
@@ -4783,12 +4794,12 @@ async function loadGpuBars() {
     const which = temp == null ? "" : temp === s.junction ? "junction" : temp === s.mem ? "memory" : "edge";
     const sensorsText = [["edge", s.edge ?? g.temp_c], ["junction", s.junction], ["memory", s.mem]].filter(([, v]) => v != null)
       .map(([k, v]) => `${k} ${Math.round(v)}°C`).join(" · ");
-    const label = names[String(g.gpu)] || `GPU${g.gpu}`;
-    const title = `${label !== `GPU${g.gpu}` ? label + " · " : ""}GPU${g.gpu} ${g.name || ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+    const label = cardShort(g.gpu);
+    const title = `${cardFull(g.gpu)} (id ${g.gpu}${g.name ? `, ${g.name}` : ""}) — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
       + (sensorsText ? `\n${sensorsText}` : "") + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "")
       + (s.source ? `\n(read with ${s.source})` : "") + "\nClick the name to rename this card.";
     return h("span", { class: "gpu-bar", title },
-      h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(g.gpu, label) }, label),
+      h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(g.gpu, names[String(g.gpu)]) }, label),
       h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
       h("span", { class: "gpu-bar-num" }, gb(used)),
       temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}`, title: `${which} ${Math.round(temp)}°C, the hottest sensor` }, `${Math.round(temp)}°`) : null);
@@ -4801,25 +4812,24 @@ function nodeGpuBar(pc, g, names) {
   const used = g.mem_used_mb || 0, total = g.mem_total_mb || 1;
   const pct = Math.max(0, Math.min(100, (used / total) * 100));
   // a PC can have two nodes (codebox: a ROCm node and a CUDA node), so the card's own node keys its name
-  const key = `${g.machine || pc}:${g.gpu}`, label = names[key] || shortGpu(g.name) || `GPU${g.gpu}`;
-  const title = `${pc} · ${label}${g.name && shortGpu(g.name) !== label ? ` (${g.name})` : ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
+  const key = `${g.machine || pc}:${g.gpu}`, label = PLACES.short[key] || names[key] || shortGpu(g.name) || `GPU${g.gpu}`;
+  const title = `${pc} ${label}${g.name && shortGpu(g.name) !== label ? ` (${g.name})` : ""} — ${gb(used)} / ${gb(total)} used (${pct.toFixed(0)}%)`
     + (g.util != null ? `\n${Math.round(g.util)}% busy` : "") + (g.temp_c != null ? `\n${Math.round(g.temp_c)}°C` : "")
     + (g.power_w != null ? `\n${Math.round(g.power_w)} W` : "") + `\n(read by ${g.source === "peer" ? "its own Argos" : "argos-node"})\nClick the name to rename this card.`;
   const temp = g.temp_c;
   return h("span", { class: "gpu-bar", title },
-    h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(key, label) }, label),
+    h("span", { class: "gpu-bar-label", style: "cursor:pointer", onclick: () => renameGpu(key, names[key]) }, label),
     h("span", { class: "gpu-bar-track" }, h("i", { style: `width:${pct.toFixed(1)}%` })),
     h("span", { class: "gpu-bar-num" }, gb(used)),
     temp != null ? h("span", { class: `gpu-bar-num gpu-temp${temp >= 95 ? " hot" : temp >= 85 ? " warm" : ""}` }, `${Math.round(temp)}°`) : null);
 }
 
-/** Your own name for a card in the header (P4, MI50 A...). Empty goes back to GPU<n>. Another PC's card is "pc2:0". */
-async function renameGpu(gpu, current) {
-  const [pc, id] = String(gpu).includes(":") ? String(gpu).split(/:(.*)/s) : ["", String(gpu)];
-  const plain = `GPU${id}`;
-  const name = prompt(`Name for ${pc ? `${pc}'s ` : ""}${plain} (empty: back to ${plain})`, current === plain ? "" : current);
+/** Your own name for a card ("Left MI50"). Empty goes back to the hardware's name. Another PC's card is "pc2:0". */
+async function renameGpu(gpu, custom) {
+  const id = String(gpu);
+  const name = prompt(`Name for ${cardFull(id)} (empty: back to the card's own name)`, custom || "");
   if (name === null) return;
-  try { await api("PUT", "/api/gpu/names", { names: { [gpu]: name.trim() } }); } catch (e) { alert(e.message || e); return; }
+  try { await api("PUT", "/api/gpu/names", { names: { [id]: name.trim() } }); } catch (e) { alert(e.message || e); return; }
   loadGpuBars();
 }
 
@@ -4829,7 +4839,7 @@ function wattsMeter(gpus, cpu, pc = "") {
   const out = [];
   const gpuW = withW.reduce((a, g) => a + (g.power_w || 0), 0);
   if (withW.length) {
-    out.push(h("span", { class: "gpu-bar watts", title: `${pc ? `${pc}'s ` : ""}GPU power now: ${withW.map((g) => `GPU${g.gpu} ${Math.round(g.power_w)} W`).join(" · ")}${withW.length < gpus.length ? " (some GPUs report none)" : ""}` },
+    out.push(h("span", { class: "gpu-bar watts", title: `${pc ? `${pc}'s ` : ""}GPU power now: ${withW.map((g) => `${PLACES.short[pc ? `${g.machine || pc}:${g.gpu}` : String(g.gpu)] || `GPU${g.gpu}`} ${Math.round(g.power_w)} W`).join(" · ")}${withW.length < gpus.length ? " (some GPUs report none)" : ""}` },
       h("span", { class: "gpu-bar-label" }, "⚡ GPU"), h("span", { class: "gpu-bar-num" }, `${Math.round(gpuW)} W`)));
   }
   if ((cpu.models || []).length) {
@@ -4926,7 +4936,8 @@ const seriesColor = (i) => `var(--series-${(i % 8) + 1})`;
 const cardKey = (r) => `${r.machine || ""}|${r.gpu}`;
 const cardCmp = (a, b) => ((a.machine || "") === (b.machine || "") ? String(a.gpu).localeCompare(String(b.gpu), undefined, { numeric: true })
   : !a.machine ? -1 : !b.machine ? 1 : a.machine.localeCompare(b.machine));
-const pcLabel = (m) => (m ? m : "This PC");
+// another PC's readings are filed by GPU node ("codebox-t400"): keep the node's name, two nodes can share a PC
+const pcLabel = (m) => (m ? m : thisPc());
 // which PC's cards the Usage charts show: "*" every PC, "" this one, else a PC's name; remembered per browser
 const G_PC_KEY = "gpuPc";
 
@@ -5045,7 +5056,8 @@ function renderGpu() {
   $("#gPc").hidden = !many;
   if (pc !== "*") d = { ...d, rows: d.rows.filter((r) => (r.machine || "") === pc), latest: (d.latest || []).filter((r) => (r.machine || "") === pc) };
   const showPc = many && pc === "*";
-  const cardName = (r) => `${showPc ? `${pcLabel(r.machine)} · ` : ""}GPU${r.gpu} ${r.name || ""}`.trim();
+  const cardName = (r) => { const k = r.machine ? `${r.machine}:${r.gpu}` : String(r.gpu);
+    return PLACES.cards[k] || `${pcLabel(r.machine)} GPU ${r.gpu} ${r.name || ""}`.trim(); };
   const gpus = [...new Map(d.rows.map((r) => [cardKey(r), r])).values()].sort(cardCmp).map((r) => [cardKey(r), cardName(r), r.machine || ""]);
   if (!d.rows.length) {
     fill($("#gLegend"));
@@ -5077,7 +5089,7 @@ function renderGpu() {
   const nodeCpu = d.cpu_nodes || [];
   const cpuPcs = [...new Set(nodeCpu.map((r) => r.machine))].sort((a, b) => a.localeCompare(b));
   const cpuShow = [];  // [pc label, rows, says which models run on the CPU]
-  if ((d.cpu || []).length && (pc === "*" || pc === "")) cpuShow.push([many || cpuPcs.length ? "This PC" : "", d.cpu, true]);
+  if ((d.cpu || []).length && (pc === "*" || pc === "")) cpuShow.push([many || cpuPcs.length ? thisPc() : "", d.cpu, true]);
   for (const m of cpuPcs) if (pc === "*" || (pc !== "" && nodePc(pc).toLowerCase() === m.toLowerCase())) cpuShow.push([m, nodeCpu.filter((r) => r.machine === m), false]);
   const cpuBoxes = cpuShow.map(() => [h("div", { class: "chart" }), h("div", { class: "chart" })]);
   const cpuNote = (label, rows, own) => {
@@ -5274,7 +5286,7 @@ const EV_ROUTINE = [/^applied the scheduling plan/, /host facts changed/, /^conv
 const isRoutine = (e) => e.level === "info" && EV_ROUTINE.some((re) => re.test(e.message));
 // "GPU codebox:0" and "GPU 0,1" in old messages read with the cards' names now ("codebox · Radeon Pro VII")
 const evText = (msg) => (!LIVEPC ? msg : msg.replace(/GPU ((?:[a-z0-9_-]+:)?\d+(?:,(?:[a-z0-9_-]+:)?\d+)*)/g, (_, ids) =>
-  ids.split(",").map((id) => `${LIVEPC.cardPc(id).short} · ${LIVEPC.cardName(id)}`).join(" + ")));
+  ids.split(",").map((id) => `${LIVEPC.cardPc(id).short} ${LIVEPC.cardName(id)}`).join(" + ")));
 // the same message with its numbers taken out is the same event ("loaded in 12s" and "loaded in 9s")
 const evKey = (e) => `${e.kind}|${e.level}|${e.message.replace(/\d+(\.\d+)?/g, "#").replace(/“[^”]*”/g, "“…”")}`;
 let EVK = "";  // the kind chip picked
@@ -5514,7 +5526,7 @@ kill ${p.host_pid || p.pid}`;
   renderTable(table, [
     { label: "PID", num: true, cell: (p) => h("td", { class: "num", title: p.local_pid && p.host_pid && p.local_pid !== p.host_pid ? `host PID ${p.host_pid}` : "" }, String(p.host_pid || p.pid)) },
     { label: "Process", cell: (p) => (p.visible === false ? h("span", { class: "muted", title: "outside this container: only its PID and memory are known here" }, "not visible from Argos") : p.name) },
-    { label: "GPU", cell: (p) => p.gpu },
+    { label: "GPU", cell: (p) => gpuList(p.gpu) },
     { label: "VRAM", num: true, cell: (p) => (p.vram_gib != null ? gib(p.vram_gib) : DASH) },
     { label: "Doing anything?", cell: (p) => (p.busy == null ? DASH : p.busy ? h("span", { class: "pill warn", title: `GPU compute units in use: ${p.cu_occupancy || 0}` }, "working") : h("span", { class: "pill", title: "no GPU work and no memory transfers in the last moment: idle, or left behind" }, "idle")) },
     { label: "Command", cell: (p) => h("td", { class: "mono-sm", title: p.cmd || "", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, p.cmd || DASH) },
@@ -5556,7 +5568,7 @@ async function loadGpuProcs() {
     { label: "Process", cell: (p) => (p.visible === false
       ? h("span", { class: "muted", title: "in another container: only its PID, cards and memory are known here" }, p.matched ? "llama-server (other container)" : "not visible from Argos")
       : p.name) },
-    { label: "GPU", cell: (p) => p.gpu },
+    { label: "GPU", cell: (p) => gpuList(p.gpu) },
     { label: "VRAM", num: true, cell: (p) => (p.vram_gib != null ? gib(p.vram_gib) : DASH) },
     { label: "Started by", cell: (p) => (p.self ? "this app" : p.owner
       ? h("span", { class: "pill ok", title: p.matched ? `Argos started it over SSH, in the llama.cpp container: matched ${p.matched}, since its command cannot be read from here` : "" }, p.owner, p.matched ? " · over SSH" : "")
@@ -5599,7 +5611,7 @@ function renderServerLogSources() {
     const sig = pcs.join("|");  // refilled only when the PCs change: a poll must not close the open list
     if (pcPick.dataset.sig !== sig) {
       pcPick.dataset.sig = sig;
-      fill(pcPick, [["*", "Every PC"], ...pcs.map((m) => [m, m ? m : "This PC"])].map(([v, l]) => h("option", { value: v }, l)));
+      fill(pcPick, [["*", "Every PC"], ...pcs.map((m) => [m, m ? m : thisPc()])].map(([v, l]) => h("option", { value: v }, l)));
     }
     pcPick.value = keep;
     pcPick.hidden = pcs.length < 2;
@@ -6375,7 +6387,8 @@ function renderPower() {
         const junction = f.junction_c ?? c.junction_c;
         const hot = junction != null && junction >= ((D.settings || {}).guard_c || 95);
         return h("tr", {},
-          h("td", { class: "mono-sm", title: c.pci }, `${c.card || ""} · ${c.pci}`),
+          // GPU numbers follow the PCI order, so the card's place in that order is its number here
+          h("td", { class: "mono-sm", title: `${c.card || ""} · ${c.pci}` }, cardFull(D.cards.map((x) => x.pci).sort().indexOf(c.pci))),
           h("td", { class: "num" }, c.cap_w != null ? `${num(c.cap_w, 0)} W` : DASH, c.cap_default_w && Math.abs((c.cap_w || 0) - c.cap_default_w) <= 1 ? h("div", { class: "cell-sub" }, "stock") : null),
           h("td", { class: "num muted" }, c.cap_min_w != null ? `${num(c.cap_min_w, 0)}–${num(c.cap_max_w, 0)} W` : DASH),
           h("td", { class: "num" }, (f.power_w ?? c.power_w) != null ? `${num(f.power_w ?? c.power_w, 0)} W` : DASH),
@@ -7414,7 +7427,7 @@ function othersUsage(r) {
   const u = ((LC.usage || {}).runners || {})[r.id];
   const box = h("div", { class: "wide hint", style: "margin:0", "data-usage": r.id });
   if (!u) { box.append("VRAM: measuring… (every 30 s)"); return box; }
-  const cards = Object.entries(u.cards || {}).map(([c, g]) => `GPU ${c} ${gib(g)}`).join(", ");
+  const cards = Object.entries(u.cards || {}).map(([c, g]) => `${cardFull(c)} ${gib(g)}`).join(", ");
   box.append(h("b", {}, "VRAM now: "), u.vram_gib == null ? "unknown" : gib(u.vram_gib), cards ? ` (${cards})` : "",
     u.peak_gib != null ? ` · peak in the last hour ${gib(u.peak_gib)}` : "",
     u.server_total_gib != null ? ` · ${u.server} holds ${gib(u.server_total_gib)} in all` : "",
@@ -7744,7 +7757,7 @@ function ndOfflineCard(d) {
       loose.length ? h("p", { class: "hint", style: "margin:0" }, "Argos can't tell which PC these remote-llama backends use, so being offline does not stop them: "
         + loose.map(([b, ms]) => `${b} (${ms.length} model${ms.length === 1 ? "" : "s"})`).join(", ") + ". If one uses an offline GPU, add it under pool.nodes.launchers.") : null));
 }
-const ndTarget = (t) => (/^\d+$/.test(t) ? `GPU ${t} on this PC` : t.includes(":") ? `GPU ${t.split(":")[1]} on ${t.split(":")[0]}` : t);
+const ndTarget = (t) => (/^\d+$/.test(t) || t.includes(":") ? cardFull(t) : t);
 
 function ndMachine(title, sub, cards, extra, more, action) {
   return h("div", { class: "card" },
@@ -7767,7 +7780,7 @@ function ndDetails(n) {
   if (n.rpc) chips.push(h("span", { class: "chip ok", title: "ggml-rpc-server found: this PC can hold layers of a model split across PCs" }, "lends GPUs over RPC"));
   for (const g of n.gpus || []) {
     const bits = [g.temp_c ? `${num(g.temp_c, 0)}°C` : null, g.power_w ? `${num(g.power_w, 0)} W` : null, g.busy_pct != null && (g.temp_c || g.power_w) ? `${num(g.busy_pct || 0, 0)}% busy` : null].filter(Boolean);
-    if (bits.length) chips.push(h("span", { class: `chip${g.temp_c >= 90 ? " warn" : ""}`, title: g.name || "" }, `GPU ${g.id}: ${bits.join(" · ")}`));
+    if (bits.length) chips.push(h("span", { class: `chip${g.temp_c >= 90 ? " warn" : ""}`, title: g.name || "" }, `${cardShort(`${n.name}:${g.id}`)}: ${bits.join(" · ")}`));
   }
   const files = (ND.files || {})[n.name] || [];
   const total = files.reduce((a, f) => a + (f.bytes || 0), 0);
@@ -7954,7 +7967,7 @@ function renderNodes() {
   const thisName = (ND.names && ND.names["@this"]) || "";
   const pcOf = (n) => (n.host && !/^[0-9a-f]{12}$/.test(n.host) ? n.host : n.name);
   const onThis = (n) => thisName && pcOf(n).toLowerCase() === thisName.toLowerCase();
-  const gpuLabel = (n, g) => (ND.names && ND.names[`${n.name}:${g.id}`]) || shortGpu(g.name) || `GPU ${g.id}`;
+  const gpuLabel = (n, g) => PLACES.short[`${n.name}:${g.id}`] || (ND.names && ND.names[`${n.name}:${g.id}`]) || shortGpu(g.name) || `GPU ${g.id}`;
   out.push(ndMachine(`${thisName || "This PC"} · ${(d.local || []).length} GPU${(d.local || []).length === 1 ? "" : "s"}`, h("span", { class: "pill ok" }, "main: runs Argos"), d.local, null, null,
     d.placement ? (c) => ndOfflineBtn(c.id, ndTarget(c.id), !!c.offline) : null));
   const sorted = [...d.nodes].sort((a, b) => (onThis(b) - onThis(a)) || pcOf(a).localeCompare(pcOf(b)) || a.name.localeCompare(b.name));
@@ -8240,7 +8253,7 @@ function renderInvModels() {
     { key: "name", label: "Model", sort: (m) => m.name.toLowerCase(), cell: (m) => modelCell(m.name,
       [m.open ? "● loaded" : null, m.origin, m.arch, !m.present ? "gone" : null].filter(Boolean).join(" · "), m.model_id) },
     { label: "Settings seen", cell: (m) => chips([...m.quants, ...m.cache.map((c) => `kv ${c}`), ...m.split_modes.map((x) => `sm ${x}`), ...m.spec_types].slice(0, 6)) },
-    { label: "GPUs", cell: (m) => (m.gpus.length ? m.gpus.join(",") : DASH) },
+    { label: "GPUs", cell: (m) => (m.gpus.length ? cardsFull(m.gpus) : DASH) },
     { key: "prefill", label: "Prefill t/s", num: true, sort: (m) => (m.prefill ? m.prefill.max : 0), cell: (m) => {
       const td = speedRange(m.prefill, 0), st = m.prefill_stretch;
       if (!st || !(st.high || st.low)) return td;
@@ -8317,7 +8330,7 @@ function renderInvModelPage() {
   const range3 = (st, d = 1) => (st.median == null ? DASH : h("span", { title: `p10 ${num(st.p10, d)} · p90 ${num(st.p90, d)} · ${st.n} samples` }, h("b", { class: "strong" }, num(st.median, d)), h("span", { class: "muted" }, ` ${num(st.p10, d)}–${num(st.p90, d)}`)));
   renderTable(table, [
     { label: "Launch config", cell: (c) => h("td", { class: "cell-model", title: c.command || c.label }, h("div", { class: "cell-main" }, h("span", { class: "swatch", style: `--c:${cfgColor(c)}` }), c.label),
-      h("div", { class: "cell-sub" }, [c.gpus.length ? `GPU ${c.gpus.join(",")}` : null, c.vram_gib ? `${num(c.vram_gib)} GiB` : null, c.sessions ? `${c.sessions} loads · ${dur(c.loaded_s)}` : null].filter(Boolean).join(" · "))) },
+      h("div", { class: "cell-sub" }, [c.gpus.length ? cardsFull(c.gpus) : null, c.vram_gib ? `${num(c.vram_gib)} GiB` : null, c.sessions ? `${c.sessions} loads · ${dur(c.loaded_s)}` : null].filter(Boolean).join(" · "))) },
     { label: "-np", num: true, cell: (c) => c.parallel_setting ?? (c.id === "untracked" ? DASH : "1") },
     { label: "Requests", num: true, cell: (c) => `${c.requests}${c.benchmarks ? ` +${c.benchmarks}b` : ""}` },
     { label: "Prefill t/s", num: true, cell: (c) => range3(c.prefill, 0) },
@@ -8611,11 +8624,11 @@ function renderInvSessions() {
   const settings = (s) => chips([s.quant, s.ctx ? `ctx ${num(s.ctx, 0)}` : null, s.cache_k || s.cache_v ? `kv ${s.cache_k || "f16"}/${s.cache_v || "f16"}` : null,
     s.parallel ? `np ${s.parallel}` : null, s.split_mode ? `sm ${s.split_mode}` : null, s.spec_type || null].filter(Boolean));
   const gpus = (s) => (s.gpu_stats.length ? h("div", { class: "stack", style: "gap:0" }, s.gpu_stats.map((g) => h("span", { class: "mono-sm" },
-    `GPU${g.gpu} ${num(g.util_avg, 0)}% · ${num((g.mem_max_mb || 0) / 1024, 1)} GiB`))) : DASH);
+    `${cardFull(g.gpu)} ${num(g.util_avg, 0)}% · ${num((g.mem_max_mb || 0) / 1024, 1)} GiB`))) : DASH);
   renderTable(table, [
     { key: "t", label: "Started", sort: (s) => s.started_at, cell: (s) => h("td", { title: new Date(s.started_at * 1000).toLocaleString() }, ago(s.started_at), s.observed_running ? " ≈" : "") },
     { key: "d", label: "For", num: true, sort: (s) => s.duration_s, cell: (s) => (s.open ? h("span", { class: "pill ok" }, dur(s.duration_s)) : dur(s.duration_s)) },
-    { key: "m", label: "Model", sort: (s) => s.model_id, cell: (s) => modelCell(s.model_id, [s.gpus.length ? `GPU ${s.gpus.join(",")}` : null,
+    { key: "m", label: "Model", sort: (s) => s.model_id, cell: (s) => modelCell(s.model_id, [s.gpus.length ? cardsFull(s.gpus) : null,
       s.measured_gib || s.size_gib ? `${num(s.measured_gib || s.size_gib)} GiB` : null].filter(Boolean).join(" · ")) },
     { label: "Settings", cell: settings },
     { label: "GPU busy · VRAM peak", cell: gpus },
@@ -8754,6 +8767,7 @@ const shortGpu = (n) => String(n || "").replace(/^(AMD|NVIDIA)\s+/i, "").replace
 let LIVEPC = null;  // the index for the page now: the request, model and slot cards read it
 function pcIndex(L, P) {
   const M = (L && L.machines) || {}, names = M.names || {};
+  const PL = (L && L.places) || (PLACES.this ? PLACES : null);
   const here = (location.hostname || "").toLowerCase();
   const local = (host) => !host || host === here || host === "localhost" || host.startsWith("127.");
   const thisName = (M.this && M.this.name) || "";
@@ -8797,11 +8811,11 @@ function pcIndex(L, P) {
   // ("MI50 #1", "MI50 #2"); "GPU 0" only for a card with neither. Which node runs it is not part of the name.
   const pcCards = new Map();
   for (const c of (P && P.cards) || []) { const pc = cardPc(c.id); if (!pcCards.has(pc)) pcCards.set(pc, []); pcCards.get(pc).push(String(c.id)); }
-  const baseName = (s) => names[s] || shortGpu(gpuName.get(s)) || `GPU ${s.includes(":") ? s.slice(s.indexOf(":") + 1) : s}`;
+  const baseName = (s) => (PL && PL.short[s]) || names[s] || shortGpu(gpuName.get(s)) || `GPU ${s.includes(":") ? s.slice(s.indexOf(":") + 1) : s}`;
   const cardName = (id) => {
     const s = String(id), base = baseName(s);
     const alike = (pcCards.get(cardPc(s)) || [s]).filter((x) => baseName(x) === base);
-    return alike.length > 1 ? `${base} #${alike.indexOf(s) + 1}` : base;
+    return alike.length > 1 && !(PL && PL.short[s]) ? `${base} #${alike.indexOf(s) + 1}` : base;
   };
   // where a model runs: its cards (or "cpu"), as [{pc, cards: [ids]}] per PC; a peer's model is on that peer
   // the PC whose CPU a model runs on: this one, unless it was started over SSH on another (L.cpu_pcs, by PC name)
@@ -8813,7 +8827,11 @@ function pcIndex(L, P) {
       || pc.nodes.some((n) => (n.pc || "").toLowerCase() === name || n.name.toLowerCase() === name))) || byKey.get("");
   };
   const placeOf = (cards, modelId) => {
-    if (cards === "cpu") return [{ pc: cpuPc(modelId), cpu: true, cards: [] }];
+    if (cards === "cpu") {
+      const pc = cpuPc(modelId), said = PL && (PL.cpu || {})[modelId];
+      // "RaidLab CPU (both)" -> "CPU (both)": the PC's tag says the machine
+      return [{ pc, cpu: true, cpuName: said ? said.slice(said.lastIndexOf("CPU")) : "CPU", cards: [] }];
+    }
     const ids = Array.isArray(cards) ? cards : String(cards || "").split(",").filter(Boolean);
     if (!ids.length) {
       const pre = String(modelId || "").split("/")[0];
@@ -8840,7 +8858,7 @@ function pcTag(pc, extra = "") {
 function placeCell(place, ix, { none = DASH, title = "" } = {}) {
   if (!place.length) return h("span", { class: "muted", title }, none);
   return h("span", { class: "place", title }, place.map((g, i) => h("span", { class: "nowrap" }, i ? " + " : null, ix.many || g.pc.kind !== "this" ? pcTag(g.pc) : null, " ",
-    g.cpu ? "CPU" : g.cards.length ? g.cards.map((c) => ix.cardName(c)).join(" + ") : g.pc.kind === "peer" ? "its own Argos" : "")));
+    g.cpu ? g.cpuName : g.cards.length ? g.cards.map((c) => ix.cardName(c)).join(" + ") : g.pc.kind === "peer" ? "its own Argos" : "")));
 }
 /** By PC / All together, on the status line. */
 function pcViewSwitch() {
@@ -8907,7 +8925,8 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = n
     return h("div", { class: `gpu-card${pc && ix.many ? " pc-tinted" : ""}`, style: pc ? `--c:${pc.color}` : "" },
       showPc && pc ? h("div", { style: "margin-bottom:6px" }, pcTag(pc, `card ${c.id}`)) : null,
       h("div", { class: "head" },
-        h("b", { title: c.id === "pool" ? "" : `the pool's id for this card: ${c.id}` }, c.id === "pool" ? "Pool" : ix ? ix.cardName(c.id) : `GPU ${c.id}`),
+        h("b", c.id === "pool" ? {} : { title: `the pool's id for this card: ${c.id}. Click to rename it.`, style: "cursor:pointer", onclick: () => renameGpu(c.id) },
+          c.id === "pool" ? "Pool" : ix ? `${pc && !(showPc && ix.many) ? `${pc.short} ` : ""}${ix.cardName(c.id)}` : cardFull(c.id)),
         h("span", { class: "spacer" }),
         c.busy_pct != null ? h("span", { class: `pill ${c.busy ? "warn" : ""}`,
           title: c.busy ? `Other work keeps this card ${num(c.other_busy_pct, 0)}% busy while no Argos model on it is working. New models go to another GPU when one has room.`
@@ -9734,7 +9753,7 @@ function simLanes(R) {
   const ix = LIVEPC;
   const cards = (R[0].state && R[0].state.cards) || [];
   const pcName = (id) => (ix ? ix.cardPc(id).short : (String(id).includes(":") ? String(id).split(":")[0] : "This PC"));
-  const cardLabel = (id) => (ix ? ix.cardName(id) : `GPU ${id}`);
+  const cardLabel = (id) => (ix ? ix.cardName(id) : cardShort(id));
   const at = SC.simAt == null ? R.length - 1 : Math.min(SC.simAt, R.length - 1);
   const col = (i) => h("div", { class: `sim-col${i === at ? " sel" : ""}`, title: `${R[i].step}. ${R[i].op === "wait" ? R[i].note : `${R[i].op} ${R[i].model}`}: ${R[i].result}${R[i].note && R[i].op !== "wait" ? ` · ${R[i].note}` : ""}`,
     onclick: () => { SC.simAt = i; renderSim(); } });
@@ -9759,7 +9778,7 @@ function simLanes(R) {
     { label: "#", num: true, cell: (r) => r.step },
     { label: "Step", cell: (r) => (r.op === "wait" ? r.note : h("span", {}, `${r.op} `, h("span", { class: "swatch", style: `--c:${segColor(r.model)}` }), mname(r.model))) },
     { label: "Result", cell: (r) => resultPill(r.result) },
-    { label: "Where", cell: (r) => (r.on_cpu ? "CPU" : r.cards && r.cards.length ? r.cards.map((c) => `${pcName(c)} · ${cardLabel(c)}`).join(" + ") : DASH) },
+    { label: "Where", cell: (r) => (r.on_cpu ? PLACES.cpu[r.id] || "CPU" : r.cards && r.cards.length ? r.cards.map((c) => `${pcName(c)} ${cardLabel(c)}`).join(" + ") : DASH) },
     { label: "What happened", cell: (r) => [r.op === "wait" ? "" : r.note, ...(r.drained || []).map((d) => ` · then ${d}`)].join("") },
   ], R, { key: null }, "", { onRow: (r) => { SC.simAt = R.indexOf(r); renderSim(); }, rowClass: (r) => (r === cur ? "sel" : "") });
   return h("div", { class: "card" },

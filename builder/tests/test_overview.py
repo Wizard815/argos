@@ -161,7 +161,8 @@ def test_Overview_names_what_else_runs_on_a_card(app, client, monkeypatch):
                              {"ts": now, "machine": "pc2", "gpu": "0", "name": "T400", "util": 3, "mem_used_mb": 400,
                               "mem_total_mb": 4096, "source": "node"}])
     pcs = client.get("/api/overview").get_json()["pcs"]
-    here = {g["name"]: g for g in pcs[0]["gpus"]}
+    here = {g["raw_name"]: g for g in pcs[0]["gpus"]}
+    assert here["Tesla P4"]["name"] == "P4", "the card's short hardware name"
     assert here["Tesla P4"]["procs"] == unmanic, "a node on this PC gives this PC's own card what runs on it"
     assert "procs" not in here["MI50"]
     pc2 = next(p for p in pcs if p["name"] == "pc2")

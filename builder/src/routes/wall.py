@@ -16,7 +16,7 @@ import time
 
 from flask import Blueprint, abort, send_from_directory
 
-from .. import callers
+from .. import callers, places
 from ..integrations import engine_api
 from ..telemetry import recent_requests
 from ..web import ctx, ok
@@ -69,12 +69,13 @@ def data(token: str):
     pcs = [{"name": p["name"], "cpu": p["cpu"], "power_w": p["power_w"],
             "gpus": [{k: g.get(k) for k in ("name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w")}
                      for g in p["gpus"]]} for p in _pcs(c, engine["nodes"])]
+    names = places.now(c.store, url)["cards"]
     return ok(at=time.time(), serving=callers.serving(c.store)["on"], connected=engine["connected"],
               models=engine["models"], stopped=engine["stopped"], queue=engine["queue"], loading=engine["loading"], pcs=pcs,
               running=running, recent=recent, last_hour=_requests(c, 1), day=_requests(c, 24),
-              schedule=[{"ts": e["ts"], "level": e["level"], "message": e["message"]}
+              schedule=[{"ts": e["ts"], "level": e["level"], "message": places.rewrite(e["message"], names)}
                         for e in c.store.list_events(kind="schedule", limit=8)],
-              problems=[{"ts": e["ts"], "message": e["message"]} for e in problems[:5]])
+              problems=[{"ts": e["ts"], "message": places.rewrite(e["message"], names)} for e in problems[:5]])
 
 
 @bp.post("/wall/<token>/do/<path:model_id>/<action>")
