@@ -30,10 +30,16 @@ var (
 	flagLog      = flag.String("log", "info", "log level (debug, info, warn, error)")
 	flagTimeout  = flag.Int("timeout", 60, "seconds requests wait for upstream response before failing")
 	flagAPIKey   = flag.String("api-key", "", "API key sent as Bearer token to the upstream SSE endpoint (falls back to ARGOS_API_KEY env var)")
+
+	flagBroadcast = flag.String("broadcast", "255.255.255.255", "IPv4 address the WoL packet is sent to; a directed broadcast such as 192.168.1.255 picks the interface on multi-homed hosts")
 )
 
 func main() {
 	flag.Parse()
+	if _, err := parseBroadcast(*flagBroadcast); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 
 	switch *flagLog {
 	case "debug":
@@ -366,7 +372,20 @@ func (p *proxyServer) takeSSEBody() io.Closer {
 	return c
 }
 
+// parseBroadcast returns the IPv4 address the magic packet is sent to.
+func parseBroadcast(s string) (net.IP, error) {
+	ip := net.ParseIP(s).To4()
+	if ip == nil {
+		return nil, fmt.Errorf("-broadcast %q is not an IPv4 address", s)
+	}
+	return ip, nil
+}
+
 func sendMagicPacket(macAddr string) error {
+	bcast, err := parseBroadcast(*flagBroadcast)
+	if err != nil {
+		return err
+	}
 	hwAddr, err := net.ParseMAC(macAddr)
 	if err != nil {
 		return err
@@ -389,7 +408,7 @@ func sendMagicPacket(macAddr string) error {
 
 	// Send the packet using UDP.
 	addr := net.UDPAddr{
-		IP:   net.IPv4bcast,
+		IP:   bcast,
 		Port: 9,
 	}
 	conn, err := net.DialUDP("udp", nil, &addr)

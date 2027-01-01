@@ -9,14 +9,17 @@
     disabled?: boolean;
     capabilities?: string[];
     matchAny?: boolean;
+    /** Models with one of these are listed, but not as matching. */
+    exclude?: string[];
   }
 
-  let { value = $bindable(), placeholder = "Select a model...", disabled = false, capabilities, matchAny = false }: Props = $props();
+  let { value = $bindable(), placeholder = "Select a model...", disabled = false, capabilities, matchAny = false, exclude = [] }: Props = $props();
 
   let grouped = $derived(groupModels(
     $playgroundModels.filter((model) => model.playgroundType === "model"),
     capabilities,
     matchAny,
+    exclude,
   ));
   let hasMatching = $derived(grouped.localMatching.length > 0);
   let hasModels = $derived(
@@ -35,7 +38,7 @@
     {disabled}
   >
     <Select.Trigger class="min-w-0 flex-1 basis-48">{value || placeholder}</Select.Trigger>
-    <Select.Content class="max-h-[60vh]">
+    <Select.Content>
       <Select.Item value="">{placeholder}</Select.Item>
       {#if $profileModels.length > 0}
         <Select.Group>

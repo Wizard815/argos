@@ -1988,3 +1988,10 @@ routing:
 	assert.Equal(t, float64(PoolDefaultReserveGiB), on.ReserveGiB)
 	assert.Equal(t, 3.0, load("        reserve: true\n        reserveGiB: 3\n").ReserveGiB)
 }
+
+func TestConfig_TimeoutsNotNegative(t *testing.T) {
+	for _, key := range []string{"connect", "tlsHandshake"} {
+		_, err := LoadConfigFromReader(strings.NewReader("models:\n  model1:\n    cmd: test-server --port ${PORT}\n    timeouts:\n      " + key + ": -1\n"))
+		assert.ErrorContains(t, err, "model model1: timeouts."+key+" must be >= 0")
+	}
+}

@@ -164,6 +164,9 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 		}
 
 		// set model unloadTimeout to the global value when left at the default
+		if err := modelConfig.Timeouts.Validate(); err != nil {
+			return Config{}, fmt.Errorf("model %s: %w", modelId, err)
+		}
 		if modelConfig.UnloadTimeout < 0 {
 			return Config{}, fmt.Errorf("model %s: invalid unloadTimeout value %d", modelId, modelConfig.UnloadTimeout)
 		}
@@ -254,6 +257,11 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 
 	if config.Matrix != nil {
+		declarations := macroConfig.Matrix
+		if !hasTopLevel {
+			declarations = macroConfig.Routing.Router.Settings.Matrix
+		}
+		config.Matrix.Sets.restoreOrder(declarations)
 		if err := ValidateMatrix(config.Matrix, config.Models); err != nil {
 			return Config{}, fmt.Errorf("matrix: %w", err)
 		}
