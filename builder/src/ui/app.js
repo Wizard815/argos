@@ -7671,6 +7671,8 @@ async function loadNodes() {
     $("#navNodes").textContent = ND.data.nodes.length ? ` ${on}/${ND.data.nodes.length}` : "";
     renderNodes();
   } catch (e) { fail(e); }
+  // training nodes: asked apart, so a trainer that is slow to answer never holds up the page
+  api("GET", "/api/train").then((r) => { ND.trainers = r.nodes; renderNodes(); }).catch(() => {});
   clearTimeout(ND.timer);
   // keep it live while the tab is open
   if (S.view === "cluster") ND.timer = setTimeout(loadNodes, 5000);
@@ -7917,6 +7919,19 @@ function addPeerBox() {
     } }]);
 }
 
+/** The training nodes of Models -> Train, listed with the other nodes. Added and picked there, not here. */
+function ndTrainCard(nodes) {
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Training nodes"), h("span", { class: "spacer" }),
+      h("p", { class: "hint" }, "They make LoRAs. Add one and start a run in Models → Train.")),
+    h("div", { class: "table-wrap" }, h("table", { class: "dense" }, h("thead", {}, h("tr", {}, ["Node", "State", "Trains with", "PC", "Address"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, nodes.map((n) => h("tr", {}, h("td", {}, n.name),
+        h("td", {}, h("span", { class: `pill ${!n.up ? "bad" : n.busy ? "warn" : "ok"}` }, !n.up ? "not answering" : n.busy ? "training" : "ready")),
+        h("td", {}, n.engine === "unsloth" ? "Unsloth" : n.engine ? "PEFT" : "–"),
+        h("td", {}, n.remote ? "another PC" : "this PC"),
+        h("td", {}, n.url)))))));
+}
+
 function renderNodes() {
   const d = ND.data;
   if (!d) return;
@@ -7963,6 +7978,7 @@ function renderNodes() {
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled && !n.taken_offline).map((n) => n.name);
   if (d.enabled) out.push(ndDefaultCard(d, names));
+  if ((ND.trainers || []).length) out.push(ndTrainCard(ND.trainers));
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
       h("p", { class: "hint" }, `Profiles work on any PC with the model file. Each goes to the first PC in its list with room (Any PC: the best one with room). Split across PCs runs one copy over several PCs' GPUs through llama.cpp RPC; the file only has to be here. A change applies on its next load${d.picks_save ? "" : " and lasts until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`)),

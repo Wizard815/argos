@@ -245,3 +245,49 @@ def test_Train_shows_the_tools_in_the_prompt_and_trains_liquid_layers():
         assert rx.match(name), name
     assert not any(k in "model.vision_tower.layers.0.self_attn.out_proj" for k in []) and any(
         k in "model.vision_tower.layers.0.self_attn.out_proj" for k in tr.NOT_TEXT), "vision stays untouched"
+
+
+def test_Train_sends_a_run_to_the_chosen_node_and_follows_it_there(client, env, trainer):
+    env["SECOND_KEY"] = "k1"
+    s = client.put("/api/train/settings", json={"enabled": True, "free_card": False,
+                                                "trainer_url": "http://127.0.0.1:1",
+                                                "nodes": f"second {trainer['url']} SECOND_KEY"}).get_json()["settings"]
+    assert s["node"] == "argos"
+    nodes = client.get("/api/train").get_json()["nodes"]
+    assert [(n["name"], n["up"]) for n in nodes] == [("argos", False), ("second", True)]
+    r = client.post("/api/train/start", json={"name": "there", "source": "upload", "data": ROWS,
+                                              "node": "second"}).get_json()
+    assert r["ok"], r
+    trainer["gate"].set()
+    assert _wait(client, r["job"]["id"])["state"] == "done"
+    assert client.get("/api/train").get_json()["jobs"][0]["node"] == "second"
+    bad = client.post("/api/train/start", json={"name": "x", "source": "upload", "data": ROWS, "node": "nope"})
+    assert bad.status_code == 400 and "no training node" in bad.get_json()["error"]
+
+
+def test_Train_node_lines_are_checked():
+    for bad in ("argos http://a:1 KEY", "two http://a:1", "two ftp://a KEY", "two http://a:1 sk-secret",
+                "two http://a:1 KEY elsewhere", "a http://a:1 K\na http://b:1 K"):
+        with pytest.raises(T.TrainError):
+            T.clean_settings({"nodes": bad})
+    assert T.parse_nodes("pc http://x:1/ KEY remote") == [
+        {"name": "pc", "url": "http://x:1", "key_env": "KEY", "remote": True}]
+
+
+def test_Train_service_passes_its_engine_to_the_training_script(trainer, monkeypatch):
+    mod = trainer["mod"]
+    mod.ENGINE = "unsloth"
+    seen = {}
+
+    class Proc:
+        stdout = iter(())
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv) or Proc())
+    job = mod.Job({"name": "n", "base_repo": "a/b", "card": "0", "settings": {}})
+    os.makedirs(job.work, exist_ok=True)
+    mod.Trainer()._run_train(job, "folder")
+    assert seen["argv"][seen["argv"].index("--engine") + 1] == "unsloth"
+    assert T.Trainer({"trainer_url": trainer["url"], "key_env": "X"}, env={}).health()["engine"] == "unsloth"

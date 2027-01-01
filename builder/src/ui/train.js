@@ -7,7 +7,7 @@ const TR = { state: null, job: null, timer: null, data: null, filename: "" };
 
 async function loadTrainTab() {
   try { TR.state = await api("GET", "/api/train"); } catch (e) { fill($("#trMain"), h("div", { class: "empty" }, e.message)); return; }
-  const cur = TR.state.trainer && TR.state.trainer.job;
+  const cur = (TR.state.nodes.find((n) => n.busy) || {}).job;
   if (cur && (!TR.job || TR.job.id !== cur.id)) TR.job = cur;
   if (!TR.job && TR.state.jobs.length) TR.job = TR.state.jobs[0];
   renderTrainTab();
@@ -47,8 +47,8 @@ function renderTrainTab() {
   const save = async (patch, msg) => {
     try { TR.state.settings = (await api("PUT", "/api/train/settings", patch)).settings; if (msg) toast(msg, "ok"); renderTrainTab(); } catch (e) { fail(e); }
   };
-  const status = !t.up ? h("span", { class: "pill bad" }, "argos-train not answering")
-    : t.busy ? h("span", { class: "pill warn" }, "training now") : h("span", { class: "pill ok" }, "argos-train ready");
+  const status = !t.up ? h("span", { class: "pill bad" }, `${t.name} not answering`)
+    : t.busy ? h("span", { class: "pill warn" }, "training now") : h("span", { class: "pill ok" }, `${t.name} ready`);
   const allowed = h("div", { class: "row nowrap", style: "gap:10px" },
     trainSwitch(s.enabled, "Training allowed", (on) => save({ enabled: on }, on ? "Training allowed." : "Training switched off.")),
     h("div", {}, h("b", {}, s.enabled ? "Training allowed" : "Training is off"),
@@ -93,8 +93,10 @@ function renderTrainTab() {
     } catch (err) { fail(err); e.target.disabled = false; }
   }, "primary", "play");
   go.disabled = !s.enabled || !t.up || !!t.busy;
-  const why = !s.enabled ? "Turn on Training allowed first." : !t.up ? (t.error || "argos-train isn't answering.")
-    : t.busy ? "argos-train is busy with another run." : !st.key_set ? `Set ${s.key_env} in the Argos container to argos-train's TRAIN_KEY.` : "";
+  const node = h("select", { "aria-label": "Training node" }, st.nodes.map((n) => h("option", { value: n.name, selected: s.node === n.name }, `${n.name}${n.engine === "unsloth" ? " (Unsloth)" : ""}${!n.up ? " (not answering)" : n.busy ? " (busy)" : ""}`)));
+  node.addEventListener("change", () => save({ node: node.value }).then(loadTrainTab));
+  const why = !s.enabled ? "Turn on Training allowed first." : !t.up ? (t.error || "The trainer isn't answering.")
+    : t.busy ? "That training node is busy with another run." : !st.key_set ? `Set ${t.key_env} in the Argos container to that trainer's TRAIN_KEY.` : "";
 
   fill($("#trMain"),
     h("div", { class: "grid2" },
@@ -108,6 +110,7 @@ function renderTrainTab() {
               (TR.src === "upload" && TR.data) ? h("span", { class: "pill ok" }, `using ${TR.filename}`) : null), count),
             h("label", { class: "field" }, h("span", {}, "Name"), name),
             h("label", { class: "field" }, h("span", {}, "Card"), card),
+            h("label", { class: "field" }, h("span", {}, "Training node"), node),
             h("label", { class: "field wide" }, h("span", {}, "Base model"), attachCombo(base, () => st.suggested.map((b) => ({ value: b.repo, label: b.label, sub: b.repo }))), baseHint)),
           h("p", { class: "hint" }, (TR.src || "overseer") === "overseer"
             ? `Overseer's training set (${s.overseer_url || "address not set"}${s.overseer_source ? `, only ${s.overseer_source}` : ""}): personal data taken out, one conversation per line. Only the answers marked to learn from are learned; prompts and tool output are context.`
@@ -131,6 +134,8 @@ function trainSettingsCard(s, save) {
   };
   const freeIn = h("input", { type: "checkbox", checked: s.free_card, "aria-label": "Unload the models on that card first" });
   const dtype = h("select", { "aria-label": "Number format" }, ["fp16", "fp32", "bf16"].map((v) => h("option", { value: v, selected: s.dtype === v }, v)));
+  f.nodes = h("textarea", { rows: 3, spellcheck: "false", placeholder: "unsloth http://argos-train-unsloth:8196 ARGOS_TRAIN_KEY", "aria-label": "More training nodes" });
+  f.nodes.value = s.nodes || "";
   return h("details", { class: "card" },
     h("summary", {}, h("b", {}, "Settings"), h("span", { class: "hint", style: "margin:0 0 0 8px" }, `rank ${s.rank}, ${s.epochs} passes, context ${s.ctx}, pause above ${s.max_temp} °C`)),
     h("div", { class: "fields", style: "margin-top:10px" },
@@ -144,6 +149,7 @@ function trainSettingsCard(s, save) {
       h("label", { class: "field row nowrap", style: "flex-direction:row;align-items:center;gap:8px" }, freeIn, h("span", {}, "Unload the models on that card first")),
       txtIn("trainer_url", "argos-train address", "", "http://argos-train:8196"),
       txtIn("key_env", "Trainer key (env name)", "The name of an environment variable in Argos, never the key."),
+      h("label", { class: "field wide" }, h("span", {}, "More training nodes"), f.nodes, h("span", { class: "hint", style: "margin:0" }, "One per line: name, address, key env name. Add remote if it is on another PC.")),
       txtIn("overseer_url", "Overseer address", "", "http://overseer:8099"),
       txtIn("overseer_token_env", "Overseer token (env name)", "A read token: docker exec overseer /overseer token add argos read"),
       txtIn("overseer_source", "Only this source", "faith, argos, hermes… Blank = everything.", "faith")),

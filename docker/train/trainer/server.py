@@ -5,7 +5,7 @@ Argos sends the conversations and the settings; this fetches the base model from
 /models/hf/<repo>), runs train.py on the card it was given, and writes the LoRA to /models/loras/house/<name>.gguf,
 where Models -> LoRAs finds it. Nothing here decides when to train: Argos does (its Training allowed switch).
 
-    GET  /health                 {"ok", "busy", "job"}
+    GET  /health                 {"ok", "busy", "engine", "job"}
     GET  /jobs                   the last jobs, newest first (no logs)
     POST /jobs                   {"name", "base_repo", "card", "data" (JSONL text), "settings": {...}} -> the job
     GET  /jobs/<id>              the job with its steps and the end of its log
@@ -35,6 +35,8 @@ OUT_SUBDIR = os.environ.get("TRAIN_OUT_SUBDIR", "loras/house")
 MAX_BODY = int(os.environ.get("TRAIN_MAX_BODY_MB", "512")) * 2 ** 20
 KEEP_JOBS = 30
 LOG_TAIL = 200
+# what train.py trains with: "peft" (argos-train) or "unsloth" (argos-train-unsloth)
+ENGINE = os.environ.get("TRAIN_ENGINE", "peft")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -205,7 +207,8 @@ class Trainer:
         s = job.spec["settings"]
         argv = [sys.executable, os.path.join(HERE, "train.py"), "--base", folder, "--base-repo", job.spec["base_repo"],
                 "--data", os.path.join(job.work, "sft.jsonl"), "--out", out_path(job.spec["name"]),
-                "--work", job.work, "--stop-file", job.stop_file, "--dtype", s.get("dtype", "fp16")]
+                "--work", job.work, "--stop-file", job.stop_file, "--dtype", s.get("dtype", "fp16"),
+                "--engine", ENGINE]
         for k in SETTINGS:
             if k in s:
                 argv += ["--" + k.replace("_", "-"), str(s[k])]
@@ -289,7 +292,8 @@ def make_handler(trainer: Trainer):
             if p == "/health":
                 cur = trainer.current
                 busy = bool(cur and cur.state in ("queued", "downloading", "running"))
-                return self._send(200, {"ok": True, "busy": busy, "job": cur.view() if busy else None})
+                return self._send(200, {"ok": True, "busy": busy, "engine": ENGINE,
+                                        "job": cur.view() if busy else None})
             if not self._authed():
                 return self._send(401, {"error": "send the trainer key (TRAIN_KEY)"})
             if p == "/jobs":

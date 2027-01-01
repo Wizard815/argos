@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
     "base_repo": "google/gemma-4-12B-it",
     "card": "0",               # the GPU number (rocm-smi / HIP numbering) training uses
     "free_card": True,         # unload the models on that card before training
+    "nodes": "",               # more training nodes, one per line: name url KEY_ENV [remote]
+    "node": "argos",           # the node a run goes to when none is named
     "max_temp": 85,            # pause between steps above this (deg C); the MI50 is fine to 85-90
     "rank": 16,
     "epochs": 2,
@@ -62,6 +64,48 @@ NUMS = {"max_temp": (0, 110), "rank": (1, 256), "epochs": (0.05, 20), "lr": (1e-
 
 class TrainError(ValueError):
     """Something the person can fix; the message says what."""
+
+
+MAIN_NODE = "argos"  # the trainer in trainer_url / key_env
+NODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def parse_nodes(text: str) -> list[dict]:
+    """The extra training nodes: ``name url KEY_ENV [remote]`` per line. ``remote``: on another PC, so this
+    machine's card is left alone when a run goes there."""
+    out, seen = [], {MAIN_NODE}
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) not in (3, 4) or (len(parts) == 4 and parts[3] != "remote"):
+            raise TrainError(f"training node “{line.strip()}”: write name, address, key env name, and "
+                             "remote if it is on another PC")
+        name, url, key_env = parts[0], parts[1].rstrip("/"), parts[2]
+        if not NODE_RE.match(name) or name in seen:
+            raise TrainError(f"training node name “{name}”: small letters, digits, - and _, each used once "
+                             f"({MAIN_NODE} is the built-in one)")
+        if not URL_RE.match(url):
+            raise TrainError(f"training node {name}: an http:// or https:// address")
+        if not ENV_RE.match(key_env):
+            raise TrainError(f"training node {name}: the NAME of an environment variable, not the key")
+        seen.add(name)
+        out.append({"name": name, "url": url, "key_env": key_env, "remote": len(parts) == 4})
+    return out
+
+
+def trainer_nodes(s: dict) -> list[dict]:
+    """Every training node, the built-in one first."""
+    main = {"name": MAIN_NODE, "url": s["trainer_url"], "key_env": s["key_env"], "remote": False}
+    return [main] + parse_nodes(s.get("nodes") or "")
+
+
+def node_settings(s: dict, name: str) -> dict:
+    """The settings pointed at one training node."""
+    for n in trainer_nodes(s):
+        if n["name"] == name:
+            return {**s, "trainer_url": n["url"], "key_env": n["key_env"]}
+    raise TrainError(f"no training node called {name}")
 
 
 def clean_settings(d: dict, old: Optional[dict] = None) -> dict:
@@ -104,6 +148,14 @@ def clean_settings(d: dict, old: Optional[dict] = None) -> dict:
             v = str(v).strip()
             if v and not ENV_RE.match(v):
                 raise TrainError(f"{k}: the NAME of an environment variable (capitals, digits, _), not the key")
+            out[k] = v
+        elif k == "nodes":
+            parse_nodes(v)
+            out[k] = str(v or "").strip()
+        elif k == "node":
+            v = str(v or "").strip() or MAIN_NODE
+            if not NODE_RE.match(v):
+                raise TrainError("training node: one of the node names")
             out[k] = v
         elif k == "overseer_source":
             v = str(v).strip()
@@ -177,8 +229,8 @@ class Trainer:
             h = self.http("GET", self.url + "/health", timeout=3.0)
             return {"up": True, **(h if isinstance(h, dict) else {})}
         except (TrainError, OSError, ValueError) as e:
-            return {"up": False, "error": f"argos-train isn't answering at {self.url} ({e}). Start it: "
-                                          "docker compose -f docker/train/docker-compose.yml up -d"}
+            return {"up": False, "error": f"the trainer isn't answering at {self.url} ({e}). "
+                                          "Start its container."}
 
     def job(self, jid: str) -> dict:
         return self.http("GET", f"{self.url}/jobs/{urllib.parse.quote(jid)}", token=self.key(), timeout=5.0)
