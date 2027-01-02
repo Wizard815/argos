@@ -260,7 +260,7 @@ def main(argv=None) -> int:
                     help="fp16 on the MI50 (it has no bf16 hardware); fp32 for small models or the CPU")
     ap.add_argument("--val-share", type=float, default=0.05)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--max-temp", type=float, default=85, help="pause above this (deg C); 0 = never")
+    ap.add_argument("--max-temp", type=float, default=90, help="pause above this (deg C); 0 = never")
     ap.add_argument("--resume-temp", type=float, default=0, help="go on below this; default max-temp - 10")
     ap.add_argument("--stop-file", default="")
     ap.add_argument("--convert", default=os.environ.get("CONVERT_LORA", "/opt/llama.cpp/convert_lora_to_gguf.py"))
