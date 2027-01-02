@@ -50,7 +50,10 @@ def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
                 "util": r.get("util"), "mem_used_mb": r.get("mem_used_mb"), "mem_total_mb": r.get("mem_total_mb"),
                 "temp_c": r.get("temp_c"), "power_w": r.get("power_w")}
 
-    this = {"name": this_name, "this": True, "gpus": [card(r, True) for r in c.store.gpu_latest()],
+    from .. import training_live
+    training = training_live.on_cards(c.store)
+    this = {"name": this_name, "this": True,
+            "gpus": [{**card(r, True), "training": training.get(str(r.get("gpu")))} for r in c.store.gpu_latest()],
             "cpu": {k: cpu.get(k) for k in ("util", "cores", "mem_used_mb", "mem_total_mb", "power_w")} if fresh else None}
     out = [this]
     try:

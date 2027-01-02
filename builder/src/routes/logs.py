@@ -310,7 +310,8 @@ def gpu_listing_for(c) -> dict:
             pass
     launches = [{"port": r.port, "running": r.running, "profile_name": r.profile_name, "base_model": r.base_model,
                  "launch_id": r.launch_id} for r in c.runner.list()]
-    return gpu_procs.listing(running, launches, pool)
+    from .. import training_live
+    return training_live.claim(gpu_procs.listing(running, launches, pool), training_live.on_cards(c.store))
 
 
 @bp.get("/api/gpu/processes")
