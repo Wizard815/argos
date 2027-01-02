@@ -255,6 +255,9 @@ def profiles_machines(profile_id):
     out["machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled")]
     out["model"] = next((m for m in data.get("models") or [] if m.get("id") == variant), None)
     out["default_pick"] = data.get("default_pick") or []
+    # copy missing models (Nodes page): these PCs can be sent a profile's files, so they are choices too
+    out["copy_machines"] = [n["name"] for n in data.get("nodes") or []
+                            if data.get("copy") and n.get("online") and not n.get("disabled") and n.get("copy")]
     out["rpc_machines"] = [n["name"] for n in data.get("nodes") or [] if n.get("online") and not n.get("disabled") and n.get("rpc")]
     # each machine's cards, for a placement that names one card (or several, split): {"local": [...], "pc2": [...]}
     cards = {"local": [{"id": str(c.get("id")), "gib": c.get("cap_gib")} for c in data.get("local") or []]}

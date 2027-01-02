@@ -45,6 +45,8 @@ type settings struct {
 	bind      string   // where llama-server listens, 127.0.0.1
 	pc        string   // the PC's name (ARGOS_NODE_PC), sent as the host; "" sends the host name
 	gpuNames  []string // ARGOS_NODE_GPU_NAMES: names for cards the driver does not name
+	noCopy    bool     // ARGOS_NODE_COPY=off: no model files in or out
+	copyURL   string   // ARGOS_NODE_COPY_URL: where Argos sends files, when not advertise
 
 	// RPC: lending this PC's GPUs to a model split across PCs
 	rpcBin   string // ggml-rpc-server; "" when not found or switched off
@@ -76,6 +78,8 @@ func loadSettings() (settings, error) {
 		advertise: strings.TrimRight(env("ARGOS_NODE_ADVERTISE", ""), "/"),
 		bind:      "127.0.0.1",
 		pc:        env("ARGOS_NODE_PC", ""),
+		noCopy:    strings.EqualFold(env("ARGOS_NODE_COPY", ""), "off"),
+		copyURL:   strings.TrimRight(env("ARGOS_NODE_COPY_URL", ""), "/"),
 	}
 	for _, n := range strings.Split(env("ARGOS_NODE_GPU_NAMES", ""), ",") {
 		s.gpuNames = append(s.gpuNames, strings.TrimSpace(n))
@@ -262,7 +266,7 @@ func (a *agent) info() nodes.Info {
 	}
 	info := nodes.Info{Name: a.s.name, URL: a.s.advertise, Version: version, Host: host,
 		ReserveGiB: a.s.reserve, GPUs: a.gpus(), Backend: backend(), System: a.readSystem(),
-		RPC: a.s.rpcBin != "" && a.s.rpcHost != ""}
+		RPC: a.s.rpcBin != "" && a.s.rpcHost != "", Copy: a.canReceive(), CopyURL: a.s.copyURL}
 	if _, err := os.Stat(a.s.llama); err != nil {
 		info.Problem = "llama-server not found at " + a.s.llama + ": set ARGOS_NODE_LLAMA_SERVER"
 	}
@@ -329,6 +333,8 @@ func (a *agent) handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /node/run", a.guard(a.handleRun))
 	mux.HandleFunc("POST /node/rpc", a.guard(a.handleRPC))
+	mux.HandleFunc("PUT /node/file", a.guard(a.handlePutFile))
+	mux.HandleFunc("GET /node/file", a.guard(a.handleGetFile))
 	mux.HandleFunc("/node/proxy/{port}/{rest...}", a.guard(a.handleProxy))
 	return mux
 }

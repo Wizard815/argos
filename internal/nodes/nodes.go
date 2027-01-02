@@ -115,6 +115,11 @@ type Info struct {
 	// RPC: the node can lend its GPUs to a model split across PCs (it has
 	// llama.cpp's ggml-rpc-server); Argos asks it to start one per split run.
 	RPC bool `json:"rpc,omitempty"`
+	// Copy: Argos may write model files into the node's models folder (it is
+	// writable and ARGOS_NODE_COPY is not off). CopyURL is where to send them,
+	// when that differs from URL (a direct link between the PCs).
+	Copy    bool   `json:"copy,omitempty"`
+	CopyURL string `json:"copy_url,omitempty"`
 }
 
 // Node is a node as the registry knows it.
@@ -210,6 +215,12 @@ type Registry struct {
 	split     map[string]bool     // models run as one copy over every machine in their pick (RPC)
 	priority  map[string]int      // machine -> rank for "auto": higher is tried first; 0 is neutral
 	offline   map[string]string   // nodes and cards nothing may use -> why (offline.go)
+	copyOn    bool                // copy a model's missing files to the PC it is placed on (copy.go)
+	// perPC is what differs in a model's launch on one machine (pcsettings.go).
+	perPC map[string]map[string]PCSettings
+
+	copyMu    sync.Mutex
+	copyLocks map[string]*sync.Mutex // one copy at a time per node and file
 
 	token func() string
 }
@@ -225,6 +236,7 @@ func NewRegistry() *Registry {
 		split:    map[string]bool{},
 		priority: map[string]int{},
 		offline:  map[string]string{},
+		perPC:    map[string]map[string]PCSettings{},
 		now:      time.Now,
 		token:    func() string { return strings.TrimSpace(os.Getenv(TokenEnv)) },
 	}
@@ -447,6 +459,8 @@ func (r *Registry) LoadPrefs(path string) error {
 	r.split = map[string]bool{}
 	r.priority = map[string]int{}
 	r.offline = map[string]string{}
+	r.perPC = map[string]map[string]PCSettings{}
+	r.copyOn = false
 	r.def = nil
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -463,6 +477,9 @@ func (r *Registry) LoadPrefs(path string) error {
 		Split  []string            `json:"split"`
 		Prio   map[string]int      `json:"priority"`
 		Gone   map[string]string   `json:"offline"`
+		Copy   bool                `json:"copy"`
+
+		PerPC map[string]map[string]PCSettings `json:"per_pc"`
 	}
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
@@ -483,6 +500,17 @@ func (r *Registry) LoadPrefs(path string) error {
 		}
 	}
 	r.def = CleanMachines(saved.Def)
+	r.copyOn = saved.Copy
+	for m, by := range saved.PerPC {
+		for pc, s := range by {
+			if (pc == Local || ValidName(pc)) && s.check() == nil && !s.empty() {
+				if r.perPC[m] == nil {
+					r.perPC[m] = map[string]PCSettings{}
+				}
+				r.perPC[m][pc] = s
+			}
+		}
+	}
 	for m, v := range saved.Prio {
 		if (m == Local || ValidName(m)) && v != 0 && v >= -PriorityMax && v <= PriorityMax {
 			r.priority[m] = v
@@ -627,6 +655,12 @@ func (r *Registry) saveLocked() error {
 	}
 	if len(r.offline) > 0 {
 		saved["offline"] = r.offline
+	}
+	if r.copyOn {
+		saved["copy"] = true
+	}
+	if len(r.perPC) > 0 {
+		saved["per_pc"] = r.perPC
 	}
 	data, _ := json.MarshalIndent(saved, "", "  ")
 	tmp := r.prefsPath + ".tmp"

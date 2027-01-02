@@ -124,6 +124,7 @@ def test_NodeModels_profile_lists_cards_and_picks_one(app, client, monkeypatch):
     monkeypatch.setattr(workspace.engine_api, "set_model_machines", put)
 
     got = client.get(f"/api/profiles/{pid}/machines").get_json()
+    assert got["copy_machines"] == [], "copying is off"
     assert got["cards"] == {"local": [{"id": "0", "gib": 23.5}],
                             "pc2": [{"id": "0", "name": "T400", "gib": 4}, {"id": "1", "name": "MI50", "gib": 32}]}, "offline pc3 is left out"
     r = client.put(f"/api/profiles/{pid}/machines", json={"machines": ["pc2:1", "local:0", "pc2"]}).get_json()
@@ -184,3 +185,12 @@ def test_NodeModels_mode_switch_turns_nodes_off_and_back(app, client, monkeypatc
     assert r["nodes"] == ["pc2"] and calls == [("pc2", False)], "pc3 was already off by hand: left alone"
     r = client.put("/api/cluster/mode", json={"mode": "pool"}).get_json()
     assert calls[-1] == ("pc2", True) and r["nodes"] == ["pc2"], "only the nodes peers switched off come back"
+
+
+def test_NodeModels_copy_makes_a_pc_without_the_file_a_choice(app, client, monkeypatch):
+    client.put("/api/settings/integrations", json={"engine_url": "http://engine.test"})
+    pid = client.post("/api/profiles", json={"name": "fast", "base_model": "Tiel", "launch_command": CMD}).get_json()["profile"]["profile_id"]
+    monkeypatch.setattr(workspace.engine_api, "nodes", lambda url, timeout=3.0: {
+        "enabled": True, "placement": True, "copy": True, "models": [],
+        "nodes": [{"name": "pc2", "online": True, "copy": True}, {"name": "pc3", "online": True}]})
+    assert client.get(f"/api/profiles/{pid}/machines").get_json()["copy_machines"] == ["pc2"]

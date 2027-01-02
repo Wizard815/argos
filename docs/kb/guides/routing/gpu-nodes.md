@@ -4,7 +4,7 @@ summary: Run argos-node on a second PC and the pool plans with its GPUs too, pla
 category: guides
 tags: [nodes, multi-machine, gpu, remote, placement, pool, mi50, cluster, argos-node]
 config_keys: [routing.router.settings.pool.nodes, routing.router.settings.pool.nodes.default, routing.router.settings.pool.nodes.models, routing.router.settings.pool.nodes.prefsFile, routing.router.settings.pool.nodes.launchers]
-updated: 2026-12-22
+updated: 2027-01-02
 ---
 
 # GPU nodes
@@ -145,6 +145,49 @@ tried. Speeds show in the Nodes table's **Speed** column. What goes wrong:
 speeds live in memory, so a restart learns them again; a loaded model stays
 where it is until it unloads, so a faster PC freeing up does not move it; and
 it never evicts a model on one PC while another PC has room.
+
+## Copy a missing model to the PC that needs it
+
+Turn on **Copy missing models** on the Nodes page (off by default). When a
+profile is placed on a node that lacks its model, vision (mmproj), draft or
+LoRA file, Argos sends the file there, then starts the model. It comes from
+this machine's models folder, or is passed on from a node that has it and
+takes files itself.
+
+Each node that should take files needs, in its `.env`:
+
+```sh
+MODELS_MODE=rw                                  # Docker mounts /models read-only otherwise
+ARGOS_NODE_COPY_URL=http://10.0.0.2:8089        # optional: this PC's direct-link address
+```
+
+Rebuild argos-node after changing it. Without `ARGOS_NODE_COPY_URL` files go
+to `ARGOS_NODE_ADVERTISE`, so set it when a faster direct link has its own
+address. A node you don't want written to keeps `MODELS_MODE=ro` or sets
+`ARGOS_NODE_COPY=off`.
+
+- The node must still be in the profile's list (**Runs on**), or the profile
+  set to Any PC. Any PC copies only when no PC that has the file has room.
+- The first request waits for the copy. The model's log shows how far it is.
+  Unloading the model cancels it.
+- A file is copied only when the node keeps 2 GiB free after it. Nothing is
+  deleted to make room, and no file is overwritten.
+- Files are copied to nodes only, not back to this machine.
+
+API: `PUT /api/nodes/copy` with `{"enabled": true}`.
+
+## Different settings on one PC
+
+One profile can run with other flags on a smaller card. In the Builder, open
+**Settings per PC** under Runs on. Write only what differs, for example
+`--n-cpu-moe 23 --no-mmproj-offload`, and the GiB it needs with those flags
+(Argos uses that number to decide whether it fits there). A flag replaces the
+profile's own; `!--mlock` takes one out. Model files and the port cannot
+differ. It applies on the next load, and not to a model split across PCs.
+
+API: `PUT /api/nodes/settings` with
+`{"model": "...", "machine": "pc2", "flags": "--n-cpu-moe 23", "vram_gib": 14.9}`
+(empty `flags` and `0` remove it; `machine` may be `local`).
 
 ## Split one model across PCs (RPC)
 

@@ -857,6 +857,7 @@ async function renderRunsOn(force = false) {
       try { RUN.data = await api("GET", `/api/profiles/${encodeURIComponent(key)}/machines`); } catch (e) { RUN.data = null; }
       if (RUN.for !== key) return; // another preset was opened meanwhile
     }
+    renderPcSettings();
   }
   const m = builderModel();
   const libOn = (m && m.on) || [];
@@ -870,7 +871,7 @@ async function renderRunsOn(force = false) {
     return;
   }
   const row = RUN.data && RUN.data.model;
-  const has = new Set([...libOn, ...((row && row.file_on) || [])]);
+  const has = new Set([...libOn, ...((row && row.file_on) || []), ...((RUN.data && RUN.data.copy_machines) || [])]);
   const withFile = nodesNow.filter((n) => has.has(n));
   const remote = !!(m && m.remote);
   const def = (RUN.data && RUN.data.default_pick) || [];
@@ -929,6 +930,33 @@ async function setRunsOn() {
   renderRunsOn(true);
 }
 
+// ── Settings per PC: one preset, leaner flags on a smaller card ──
+function renderPcSettings() {
+  const box = $("#bPcSet");
+  if (!box) return;
+  const d = RUN.data, row = d && d.model;
+  if (!row || !(d.machines || []).length) { box.hidden = true; return; }
+  box.hidden = false;
+  const saved = row.pc_settings || {};
+  const rows = [...new Set(["local", ...d.machines, ...Object.keys(saved)])].map((pc) => {
+    const s = saved[pc] || {};
+    const flags = h("input", { type: "text", value: s.flags || "", placeholder: "--n-cpu-moe 23 --no-mmproj-offload", spellcheck: "false", style: "flex:1;min-width:16em", "aria-label": `Flags that differ on ${machineName(pc)}` });
+    const vram = h("input", { type: "number", min: "0", step: "0.1", value: s.vram_gib || "", placeholder: "GiB", style: "width:6em", "aria-label": `VRAM needed on ${machineName(pc)}, GiB` });
+    const save = btn("Save", async () => {
+      try {
+        const r = await api("PUT", "/api/nodes/settings", { model: d.variant_id, machine: pc, flags: flags.value, vram_gib: Number(vram.value) || 0 });
+        row.pc_settings = r.pc_settings || {};
+        toast(`${machineName(pc)}: saved. It ${r.note}.`, "ok");
+      } catch (e) { fail(e); }
+    }, "sm");
+    return h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, h("span", { style: "min-width:8em" }, machineName(pc)), flags, vram, save);
+  });
+  fill(box, [h("summary", {}, `Settings per PC${Object.keys(saved).length ? ` (${Object.keys(saved).map(machineName).join(", ")})` : ""}`),
+    h("p", { class: "hint" }, "Only what differs from this preset on that PC. A flag here replaces the preset's; !--mlock takes one out. "
+      + "GiB is the video memory it needs with these flags, so Argos knows it fits there."),
+    h("div", { class: "stack", style: "gap:8px" }, rows)]);
+}
+
 // ── Placement: a primary PC or GPU, then spillover ───────────
 // Each row is one place the model may load: a whole PC, one of its GPUs, or several GPUs of one PC (one copy
 // split across them, like --split-mode tensor). The first row is tried first; when it has no room the next
@@ -938,7 +966,7 @@ const PL = { rows: [], auto: false };
 function placeMachines() {
   const d = RUN.data || {};
   const row = d.model || {};
-  const has = new Set([...((builderModel() || {}).on || []), ...(row.file_on || [])]);
+  const has = new Set([...((builderModel() || {}).on || []), ...(row.file_on || []), ...(d.copy_machines || [])]);
   const remote = !!(builderModel() || {}).remote;
   return [...(remote ? [] : ["local"]), ...((d.machines || []).filter((n) => has.has(n)))];
 }
@@ -7921,6 +7949,27 @@ function ndSpeeds(m) {
     h("span", { class: `chip${i === 0 && sp.length > 1 ? " ok" : ""}`, title: "tokens a second, a running average of its answers there" }, `${machineName(pc)} ${num(v, 1)} t/s`)));
 }
 
+/** Send a model's files to the PC it is placed on, when that PC lacks them. */
+function ndCopyCard(d) {
+  const box = h("input", { type: "checkbox", id: "ndCopy" });
+  box.checked = !!d.copy;
+  box.addEventListener("change", async () => {
+    try {
+      const r = await api("PUT", "/api/nodes/copy", { enabled: box.checked });
+      toast(`Copying missing models is ${r.enabled ? "on" : "off"}${r.saved ? "" : " until Argos restarts (set pool.nodes.prefsFile to keep it)"}.`, "ok");
+      loadNodes();
+    } catch (e) { fail(e); }
+  });
+  const online = d.nodes.filter((n) => n.online && !n.disabled);
+  const yes = online.filter((n) => n.copy).map((n) => n.name), no = online.filter((n) => !n.copy).map((n) => n.name);
+  return h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", {}, "Copy missing models"), h("span", { class: "spacer" }), h("label", { class: "row", style: "gap:8px" }, box, h("span", {}, "Copy them when needed"))),
+    h("p", { class: "hint", style: "margin-bottom:0" }, "When a profile goes to a PC that lacks its model, vision or LoRA file, Argos sends the file there first, then starts it. "
+      + "That PC has to be in the profile's list (or Any PC) and have the disk space. Nothing is deleted or overwritten. "
+      + (yes.length ? `Can take files: ${yes.join(", ")}. ` : "No PC can take files yet. ")
+      + (no.length ? `${no.join(", ")}: update argos-node and set MODELS_MODE=rw.` : "")));
+}
+
 /** Where profiles with no pick of their own run: this machine (the config), or Any PC for the whole cluster. */
 function ndDefaultCard(d, names) {
   const sel = h("select", { id: "ndDefault", "aria-label": "Where profiles with no pick run" });
@@ -8080,7 +8129,7 @@ function renderNodes() {
   }
   if (!d.nodes.length && d.enabled) out.push(h("p", { class: "hint" }, "No node has connected yet. Start argos-node on the other PC; it shows up here within 5 seconds."));
   const names = d.nodes.filter((n) => n.online && !n.disabled && !n.taken_offline).map((n) => n.name);
-  if (d.enabled) out.push(ndDefaultCard(d, names));
+  if (d.enabled) out.push(ndCopyCard(d), ndDefaultCard(d, names));
   if ((ND.trainers || []).length) out.push(ndTrainCard(ND.trainers));
   out.push(h("div", { class: "card" },
     h("div", { class: "card-head" }, h("h2", {}, "Where each profile runs"), h("span", { class: "spacer" }),
