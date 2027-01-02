@@ -57,8 +57,9 @@ func ModelFiles(argv []string) []string {
 		list := []string{p}
 		if m := shardName.FindStringSubmatch(filepath.Base(p)); m != nil {
 			n, _ := strconv.Atoi(m[3])
+			dir := p[:len(p)-len(filepath.Base(p))] // as written, whatever the separator
 			for i := 1; i <= min(n, 999); i++ {
-				s := filepath.Join(filepath.Dir(p), fmt.Sprintf("%s-%05d-of-%s.gguf", m[1], i, m[3]))
+				s := dir + fmt.Sprintf("%s-%05d-of-%s.gguf", m[1], i, m[3])
 				if s != p {
 					list = append(list, s)
 				}
