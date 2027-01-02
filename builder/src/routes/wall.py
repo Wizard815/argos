@@ -67,7 +67,7 @@ def data(token: str):
     problems = [e for lvl in PROBLEM_LEVELS for e in c.store.list_events(level=lvl, since=since, limit=5)]
     problems.sort(key=lambda e: -(e["ts"] or 0))
     pcs = [{"name": p["name"], "cpu": p["cpu"], "power_w": p["power_w"],
-            "gpus": [{k: g.get(k) for k in ("name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w")}
+            "gpus": [{k: g.get(k) for k in ("name", "util", "mem_used_mb", "mem_total_mb", "temp_c", "power_w", "training")}
                      for g in p["gpus"]]} for p in _pcs(c, engine["nodes"])]
     names = places.now(c.store, url)["cards"]
     return ok(at=time.time(), serving=callers.serving(c.store)["on"], connected=engine["connected"],

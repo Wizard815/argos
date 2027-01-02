@@ -7,6 +7,7 @@ from typing import Optional
 
 from flask import Blueprint, request
 
+from .. import training_live
 from ..telemetry import recent_requests
 from ..always import apply_always
 from ..command import parse_command
@@ -401,7 +402,7 @@ def schedule_live():
         return ok(connected=True, error="", pool=pool, at=time.time(), real_gib=real, activity=activity, machines=pcs,
                   cpu=ctx().store.cpu_latest(), procs=procs, proc_errors=proc_errors, embedder=_embedder_now(),
                   runners=runners, requests=requests, running=running_now, gone=gone, took=took, cpu_pcs=cpu_pcs,
-                  blocked=engine_api.blocked_models(url))
+                  blocked=engine_api.blocked_models(url), training=training_live.on_cards(ctx().store))
     except Exception as exc:  # noqa: BLE001
         return ok(connected=False, error=str(exc), pool=None, took={"total": round(time.monotonic() - t0, 3)})
 

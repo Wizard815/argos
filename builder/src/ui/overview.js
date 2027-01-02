@@ -60,6 +60,7 @@ function ovGpu(g) {
     h("div", { class: "vbar ov-vbar", role: "meter", "aria-label": `${g.name} VRAM`, "aria-valuemin": "0", "aria-valuemax": "100",
       "aria-valuenow": String(Math.round(pct)), "aria-valuetext": `${Math.round(pct)}% of VRAM in use` },
       h("i", { style: `width:${pct}%; background:${pct > 92 ? "var(--warn)" : "var(--red)"}` })),
+    g.training ? h("div", { class: "hint ov-procs" }, `Training ${g.training.name}${g.training.steps ? ` · step ${g.training.step} of ${g.training.steps}` : ""}`) : null,
     (g.procs || []).length ? h("div", { class: "hint ov-procs", title: "Other programs on this card, outside Argos" },
       "Also on it: ", g.procs.map((p) => `${p.container ? `${p.container}: ` : ""}${p.name}${p.count > 1 ? ` ×${p.count}` : ""}${p.used_gib ? ` · ${num(p.used_gib, 1)} GiB` : ""}`).join(", ")) : null);
 }
