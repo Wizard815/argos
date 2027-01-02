@@ -8,12 +8,14 @@ from flask import Blueprint, request
 
 from ..downloader import DownloadError, fit
 from ..integrations import engine_api
+from .. import origins
 from ..library import forget_scans, helper_files, library_with_profiles, read_helpers_file, write_helpers_file, prefab_command, prefab_with_launcher, scan_media, scan_models, NAMES_KEY, with_names, with_node_files
 from ..telemetry import read_amd_sysfs, read_engine, read_nvidia_smi
 from ..web import body, check_id, ctx, err, ok
 from .core import _render
 
 bp = Blueprint("models", __name__)
+_seen_repos: dict = {}  # repo -> its files, so ten quants of one model ask Hugging Face once
 
 
 def models_dir() -> str:
@@ -36,7 +38,61 @@ def library():
         if m["id"] in status:
             m["runner_status"] = status[m["id"]]
     machines = [n["name"] for n in node_list if n.get("online") and not n.get("disabled")]
+    models = _with_origins(c, models, d)
+    media = _with_origins(c, media, d)
     return ok(models_dir=d, exists=os.path.isdir(d), models=models, media=media, machines=machines, nodes_error=nodes_error)
+
+
+def _with_origins(c, models: list[dict], models_dir_: str) -> list[dict]:
+    """Each model with who published its file, its page and what sort of version it is."""
+    saved = c.store.get_settings().get(origins.ORIGINS_KEY) or {}
+    done = c.store.list_downloads(1000)
+    endpoint = (c.settings.get("downloads") or {}).get("hf_endpoint") or ""
+    return [origins.describe(m, models_dir_, done, saved, endpoint) for m in models]
+
+
+def _model_by_path(c, path: str):
+    d = models_dir()
+    node_list, _ = _node_files(c)
+    return next((m for m in with_node_files(scan_models(d), node_list, d) if m["path"] == path), None)
+
+
+@bp.put("/api/library/origin/<path:model_id>")
+def library_set_origin(model_id):
+    """Say where a model came from (a Hugging Face link, owner/name, or only the owner); empty forgets it."""
+    c = ctx()
+    text = str(body().get("value") or "").strip()[:300]
+    saved = dict(c.store.get_settings().get(origins.ORIGINS_KEY) or {})
+    if not text:
+        saved.pop(model_id, None)
+    else:
+        entry = origins.parse_entry(text)
+        if not entry:
+            return err("give a Hugging Face link, owner/name, or an owner's name")
+        saved[model_id] = entry
+    c.store.set_setting(origins.ORIGINS_KEY, saved)
+    return ok()
+
+
+@bp.post("/api/library/origin/find")
+def library_find_origin():
+    """Look one model's file up on Hugging Face (its name goes there as a search) and keep the repo that has it."""
+    c = ctx()
+    if body().get("fresh"):
+        _seen_repos.clear()  # a new check: repos may have changed since the last one
+    m = _model_by_path(c, str(body().get("path") or ""))
+    if not m:
+        return err("no such model", 404)
+    try:
+        found = origins.look_up(c.downloads.client(), m, models_dir(), _seen_repos)
+    except DownloadError as exc:
+        return err(str(exc), 502)
+    if found:
+        saved = dict(c.store.get_settings().get(origins.ORIGINS_KEY) or {})
+        if (saved.get(m["id"]) or {}).get("how") != "hand":
+            saved[m["id"]] = found
+            c.store.set_setting(origins.ORIGINS_KEY, saved)
+    return ok(found=bool(found))
 
 
 def _node_files(c) -> tuple[list[dict], str]:

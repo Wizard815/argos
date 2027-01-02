@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Optional
 
+from . import places
 from .integrations import engine_api
 from .inventory import params_from_name
 
@@ -107,7 +108,12 @@ def loaded_now(ctx: dict, q: str) -> list[str]:
         gib = (plan.get(mid) or {}).get("gib") or p.get("size_gib")
         kind = "measured" if (plan.get(mid) or {}).get("gib") else "estimated"
         cards = p.get("cards") or []
-        where = "on the CPU" if p.get("on_cpu") else f"on GPU {','.join(cards)}" if cards else ""
+        names = ctx.get("places") or {}
+        if names.get("cards"):  # "on RaidLab MI50 #1"; without names, the ids
+            where = places.where({**p, "id": mid}, names)
+            where = f"on {where}" if where else ""
+        else:
+            where = "on the CPU" if p.get("on_cpu") else f"on GPU {','.join(cards)}" if cards else ""
         total += 0 if p.get("on_cpu") else (gib or 0)
         doing = []
         for sl in p.get("slots") or []:  # what each busy slot does right now

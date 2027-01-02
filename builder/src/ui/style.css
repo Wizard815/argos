@@ -285,6 +285,10 @@ th.num { text-align: right; }
 td.actions { white-space: nowrap; text-align: right; width: 1%; }
 td.actions .icon-btn { width: 26px; height: 26px; margin-left: 2px; }
 td.trunc { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.model-cell { min-width: 260px; max-width: 460px; overflow-wrap: anywhere; white-space: normal; }
+.origin-link { font-size: 11px; font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.origin-link .muted { margin-right: 2px; }
+.origin-guess { color: var(--warn); }
 td .strong { color: var(--strong); }
 .bar-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .bar-cell .bar { width: 54px; height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; flex: none; }

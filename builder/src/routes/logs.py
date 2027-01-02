@@ -105,7 +105,9 @@ def gpu_latest():
             group = {"name": pc, "gpus": []}
             machines.append(group)
         group["gpus"].append(r)
+    from .. import places
     return ok(latest=latest, sensors=sensors, names=names, machines=machines,
+              places=places.now(c.store, c.settings.get("integrations").get("engine_url") or ""),
               cpu={"power_w": cpu.get("power_w") if fresh else None, "util": cpu.get("util") if fresh else None,
                    "models": list(c.schedule_state.get("cpu_models") or [])})
 
@@ -168,6 +170,8 @@ def gpu_names_set():
         else:
             names.pop(k, None)
     c.store.set_setting(GPU_NAMES_KEY, names)
+    from .. import places
+    places.forget()
     return ok(names=names)
 
 

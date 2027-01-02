@@ -550,7 +550,8 @@ def create_app(config: dict | None = None) -> Flask:
         # host also connects from 127.0.0.1, but says who it is forwarding for, so that does not count
         inside = (request.remote_addr or "") in ("127.0.0.1", "::1") and not (
             request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP") or request.headers.get("Forwarded"))
-        if path in OPEN_PATHS or path.startswith("/static/") or inside:
+        # /wall/<token>: look-only, checks its own token (routes/wall.py)
+        if path in OPEN_PATHS or path.startswith(("/static/", "/wall/")) or inside:
             return None
         # a page on another web site must not drive this browser's Argos (cross-site request forgery)
         why = cross_site_refusal(request.method, path, request.headers, request.host, _is_model_api(path))
@@ -598,9 +599,9 @@ def create_app(config: dict | None = None) -> Flask:
                                       status=401, mimetype="application/json")
         return redirect("/login?next=" + urllib.parse.quote(request.full_path.rstrip("?")))
 
-    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes, images as images_routes, addons as addons_routes, loras as loras_routes, convert as convert_routes, train as train_routes, overview as overview_routes
+    from .routes import sysmon as sysmon_routes, temps as temps_routes, callers as callers_routes, checklists as checklists_routes, autotune as autotune_routes, images as images_routes, addons as addons_routes, loras as loras_routes, convert as convert_routes, train as train_routes, overview as overview_routes, wall as wall_routes
     for bp in (bench_routes.bp, core.bp, models.bp, logs.bp, assistant_routes.bp, schedule.bp, inventory_routes.bp, workspace.bp, odysseus_hub.bp, servers_routes.bp,
-               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp, images_routes.bp, addons_routes.bp, loras_routes.bp, convert_routes.bp, train_routes.bp, overview_routes.bp):
+               runners_routes.bp, mcp_routes.bp, power_routes.bp, temps_routes.bp, sysmon_routes.bp, callers_routes.bp, checklists_routes.bp, autotune_routes.bp, images_routes.bp, addons_routes.bp, loras_routes.bp, convert_routes.bp, train_routes.bp, overview_routes.bp, wall_routes.bp):
         app.register_blueprint(bp)
     # last: anything the builder does not own goes to the engine (one port for both)
     app.register_blueprint(engine_proxy.bp)

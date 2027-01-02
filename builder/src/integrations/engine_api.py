@@ -131,6 +131,24 @@ def unload_model(base_url: str, model_id: str, timeout: float = 60.0) -> None:
     _post(base_url.rstrip("/") + f"/api/models/unload/{urllib.parse.quote(model_id, safe='')}", timeout)
 
 
+def blocked_models(base_url: str, timeout: float = 2.0) -> list[str]:
+    """The models nothing may load. An engine without blocking has none."""
+    try:
+        data = _get(base_url.rstrip("/") + "/api/blocked", timeout)
+    except (OSError, ValueError):
+        return []
+    return [str(x) for x in data.get("blocked") or []] if isinstance(data, dict) else []
+
+
+def set_blocked(base_url: str, model_id: str, on: bool, timeout: float = 60.0) -> None:
+    """Block a model (the engine unloads it and refuses every load) or unblock it."""
+    req = urllib.request.Request(base_url.rstrip("/") + f"/api/blocked/{urllib.parse.quote(model_id, safe='')}",
+                                 data=json.dumps({"blocked": on}).encode(), method="PUT",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        resp.read()
+
+
 def rescan(base_url: str, timeout: float = 60.0) -> dict:
     """Make the engine scan its models folder now. ``{"ok", "models", "changed"}``; raises when unreachable."""
     req = urllib.request.Request(base_url.rstrip("/") + "/api/models/rescan", data=b"", method="POST")

@@ -36,14 +36,17 @@ def _pcs(c, nodes: list[dict] = ()) -> list[dict]:
     """This PC first, then each other PC with the cards it reported in the last 30 s, and each PC's CPU and RAM:
     this PC's from its own readings, a node's from its last heartbeat (an online node only)."""
     from .logs import gpu_names, node_pcs
+    from .. import places
     names = gpu_names(c)
     this_name = (names.get("@this") or "").strip() or "This PC"
+    called = places.now(c.store, c.settings.get("integrations").get("engine_url") or "")["short"]
     cpu = c.store.cpu_latest() or {}
     fresh = bool(cpu.get("ts")) and time.time() - cpu["ts"] < 60
 
     def card(r: dict, own: bool) -> dict:
         gid = str(r.get("gpu"))
-        return {"id": gid, "name": (names.get(gid) if own else "") or r.get("name") or f"GPU {gid}", "raw_name": r.get("name") or "",
+        key = gid if own else f"{r.get('machine')}:{gid}"
+        return {"id": gid, "name": called.get(key) or r.get("name") or f"GPU {gid}", "raw_name": r.get("name") or "",
                 "util": r.get("util"), "mem_used_mb": r.get("mem_used_mb"), "mem_total_mb": r.get("mem_total_mb"),
                 "temp_c": r.get("temp_c"), "power_w": r.get("power_w")}
 
@@ -144,6 +147,13 @@ def _engine(c) -> dict:
     except Exception:  # noqa: BLE001 - no nodes, or an engine without them
         pass
     out["models"].sort(key=lambda m: (-m["busy"], m["id"] or ""))
+    blocked = set(engine_api.blocked_models(url))
+    for m in [*out["models"], *out["stopped"]]:
+        m["blocked"] = m["id"] in blocked
+    from .. import places
+    names = places.now(c.store, url)
+    for m in out["models"]:
+        m["where"] = places.where(m, names)
     out["stopped"].sort(key=lambda m: m["id"] or "")
     return out
 
@@ -229,7 +239,10 @@ def overview():
     problems = [e for lvl in PROBLEM_LEVELS for e in c.store.list_events(level=lvl, since=since, limit=8)]
     problems.sort(key=lambda e: -(e["ts"] or 0))
     engine = _engine(c)
+    from .. import places
+    url = c.settings.get("integrations").get("engine_url") or ""
+    called = places.now(c.store, url)["cards"]
     return ok(at=time.time(), hours=hours, serving=callers.state(c.store), engine=engine, pcs=_pcs(c, engine["nodes"]),
               tests=_tests(c), last_hour=_requests(c, 1), traffic=_traffic(c), period=_requests(c, hours), callers=_callers(c, hours),
-              problems=[{"ts": e["ts"], "kind": e["kind"], "level": e["level"], "message": e["message"]}
+              problems=[{"ts": e["ts"], "kind": e["kind"], "level": e["level"], "message": places.rewrite(e["message"], called)}
                         for e in problems[:8]])
