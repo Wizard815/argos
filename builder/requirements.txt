@@ -3,3 +3,4 @@ waitress>=3.0  # the real server: Flask's own is a development server
 PyYAML>=6.0
 numpy>=1.24  # optional: faster memory search; works without it
 psycopg[binary]>=3.2  # the Postgres driver, used when ARGOS_DATABASE_URL is set
+tzdata>=2026.4  # time zone names for the schedule rules: the ubuntu base image has none

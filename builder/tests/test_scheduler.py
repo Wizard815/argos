@@ -1,6 +1,7 @@
 """Plan, estimate, the engine's copy, and the pool rules. The engine tests repeat the Go tests
 in Argos's internal/router/pool_test.go with the same numbers."""
 import os
+import zoneinfo
 
 import pytest
 import yaml
@@ -24,6 +25,17 @@ def engine(sizes, cards=(31, 31), **kw):
 
 
 # ----- plan -----------------------------------------------------------------------
+def test_Scheduler_time_zone_names_work_without_system_zone_files():
+    # the default image has no /usr/share/zoneinfo: the names come from the tzdata package
+    old = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath([])
+    zoneinfo.ZoneInfo.clear_cache()
+    try:
+        assert clean_plan({"timezone": "America/Detroit"}) == {"timezone": "America/Detroit"}
+    finally:
+        zoneinfo.reset_tzpath(old)
+
+
 def test_clean_plan_normalises_and_rejects():
     got = clean_plan({"cards": "32, 32", "persistent": "whisper, embeds\nwhisper", "sizes": {"a": "26.5"},
                       "protect_seconds": "90", "enabled": "yes"})
