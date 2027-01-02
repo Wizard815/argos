@@ -10541,6 +10541,7 @@ function initTabs() {
     if (bar.dataset.tabs === "logs") loadLogs();
     else if (bar.dataset.tabs === "models" && b.dataset.pane === "loras") loadLoraTab();
     else if (bar.dataset.tabs === "models" && b.dataset.pane === "convert") loadConvertTab();
+    else if (bar.dataset.tabs === "models" && b.dataset.pane === "train") loadTrainTab();
     else if (bar.dataset.tabs === "inventory") renderInvPane();
     else if (bar.dataset.tabs === "odysseus") loadOdyArea(b.dataset.pane);
     else if (bar.dataset.tabs === "schedule") { SC.pane = b.dataset.pane; if (SC.pane === "live") loadLive(); else loadSchedule(); }
