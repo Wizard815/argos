@@ -92,7 +92,7 @@ train LFM3-VL on `argos-train`. It trains in 16-bit: 4-bit needs
   Argos unloads what the scheduler placed there (needs the VRAM pool). While
   training, the pool sees the card's memory and compute as taken by someone
   else and places models on other cards first.
-- **Heat:** the run pauses between steps above **Pause above** (90 °C by
+- **Heat:** the run pauses between steps above **Pause above** (91 °C by
   default) and goes on 10 °C lower.
 - **Stop** ends the run after the current step. Nothing is saved.
 
