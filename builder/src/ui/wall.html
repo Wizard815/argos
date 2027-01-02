@@ -158,7 +158,7 @@ function overview(d) {
   d.pcs.forEach(function (p) {
     pcs.push(el("div", "row pc", el("span", "", p.name), el("span", "muted", p.power_w ? n(p.power_w) + " W" : "")));
     if (p.cpu) {
-      pcs.push(el("div", "pair", meter("CPU", n(p.cpu.util) + "%", p.cpu.util), p.cpu.mem_total_mb ?
+      pcs.push(el("div", "pair", meter(p.name + " · CPU", n(p.cpu.util) + "%", p.cpu.util), p.cpu.mem_total_mb ?
         meter("RAM", gib(p.cpu.mem_used_mb) + " / " + n(p.cpu.mem_total_mb / 1024) + " GiB", p.cpu.mem_used_mb / p.cpu.mem_total_mb * 100) : null));
     }
     p.gpus.forEach(function (g) {

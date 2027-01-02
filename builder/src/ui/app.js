@@ -1251,7 +1251,7 @@ function syncGpuField() {
     h("button", { type: "button", class: `chip${cpu ? " on" : ""}`, title: "Run it on the CPU only: no GPU visible to it and -ngl 0. Slower, holds no VRAM, and never unloads another model to fit.", onclick: setCpuOnly }, "CPU only"),
     every.length > 1 ? h("button", { type: "button", class: `chip${isAll ? " on" : ""}`, title: `Every card: ${every.join(",")}. The model is spread across all of them.`, onclick: () => setGpus(every) }, "All") : null,
     BG.cards.map((g) => h("button", { type: "button", class: `chip${ids.includes(String(g.gpu)) ? " on" : ""}`,
-      title: `GPU${g.gpu}${g.name ? ` · ${g.name}` : ""}${g.mem_total_mb ? ` · ${(g.mem_total_mb / 1024).toFixed(0)} GiB` : ""}`, onclick: () => toggle(String(g.gpu)) }, cardShort(g.gpu))),
+      title: `GPU${g.gpu}${g.name ? ` · ${g.name}` : ""}${g.mem_total_mb ? ` · ${(g.mem_total_mb / 1024).toFixed(0)} GiB` : ""}`, onclick: () => toggle(String(g.gpu)) }, cardFull(g.gpu))),
     ids.filter((x) => !known.has(x) && x !== "-1").map((x) => h("button", { type: "button", class: "chip on", title: "Not seen on this machine", onclick: () => toggle(x) }, `GPU${x}`)));
   const vars = (B.parsed && B.parsed.gpu_vars) || [];
   const names = [...new Set(BG.cards.filter((g) => ids.includes(String(g.gpu))).map((g) => g.name).filter(Boolean))];
@@ -5623,7 +5623,7 @@ kill ${p.host_pid || p.pid}`;
   renderTable(table, [
     { label: "PID", num: true, cell: (p) => h("td", { class: "num", title: p.local_pid && p.host_pid && p.local_pid !== p.host_pid ? `host PID ${p.host_pid}` : "" }, String(p.host_pid || p.pid)) },
     { label: "Process", cell: (p) => (p.visible === false ? h("span", { class: "muted", title: "outside this container: only its PID and memory are known here" }, "not visible from Argos") : p.name) },
-    { label: "GPU", cell: (p) => gpuList(p.gpu) },
+    { label: "GPU", cell: (p) => p.where || gpuList(p.gpu) },
     { label: "VRAM", num: true, cell: (p) => (p.vram_gib != null ? gib(p.vram_gib) : DASH) },
     { label: "Doing anything?", cell: (p) => (p.busy == null ? DASH : p.busy ? h("span", { class: "pill warn", title: `GPU compute units in use: ${p.cu_occupancy || 0}` }, "working") : h("span", { class: "pill", title: "no GPU work and no memory transfers in the last moment: idle, or left behind" }, "idle")) },
     { label: "Command", cell: (p) => h("td", { class: "mono-sm", title: p.cmd || "", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, p.cmd || DASH) },
@@ -5665,7 +5665,7 @@ async function loadGpuProcs() {
     { label: "Process", cell: (p) => (p.visible === false
       ? h("span", { class: "muted", title: "in another container: only its PID, cards and memory are known here" }, p.matched ? "llama-server (other container)" : "not visible from Argos")
       : p.name) },
-    { label: "GPU", cell: (p) => gpuList(p.gpu) },
+    { label: "GPU", cell: (p) => p.where || gpuList(p.gpu) },
     { label: "VRAM", num: true, cell: (p) => (p.vram_gib != null ? gib(p.vram_gib) : DASH) },
     { label: "Started by", cell: (p) => (p.self ? "this app" : p.owner
       ? h("span", { class: "pill ok", title: p.matched ? `Argos started it over SSH, in the llama.cpp container: matched ${p.matched}, since its command cannot be read from here` : "" }, p.owner, p.matched ? " · over SSH" : "")
@@ -8962,11 +8962,11 @@ function pcIndex(L, P) {
   // ("MI50 #1", "MI50 #2"); "GPU 0" only for a card with neither. Which node runs it is not part of the name.
   const pcCards = new Map();
   for (const c of (P && P.cards) || []) { const pc = cardPc(c.id); if (!pcCards.has(pc)) pcCards.set(pc, []); pcCards.get(pc).push(String(c.id)); }
-  const baseName = (s) => (PL && PL.short[s]) || names[s] || shortGpu(gpuName.get(s)) || `GPU ${s.includes(":") ? s.slice(s.indexOf(":") + 1) : s}`;
+  const baseName = (s) => (PL && PL.short[s]) || names[s] || shortGpu(gpuName.get(s)) || `GPU ${s.includes(":") ? s.slice(s.indexOf(":") + 1) : s}`;  // numbered below
   const cardName = (id) => {
     const s = String(id), base = baseName(s);
     const alike = (pcCards.get(cardPc(s)) || [s]).filter((x) => baseName(x) === base);
-    return alike.length > 1 && !(PL && PL.short[s]) ? `${base} #${alike.indexOf(s) + 1}` : base;
+    return alike.length > 1 && !(PL && PL.short[s]) ? `${base} ${alike.indexOf(s) + 1}` : base;
   };
   // where a model runs: its cards (or "cpu"), as [{pc, cards: [ids]}] per PC; a peer's model is on that peer
   // the PC whose CPU a model runs on: this one, unless it was started over SSH on another (L.cpu_pcs, by PC name)
@@ -9049,7 +9049,7 @@ async function renameThisPc() {
 function peerBars(pc) {
   if (!pc.gpus.length) return h("p", { class: "hint", style: "margin:4px 0 0" }, "No readings from its Argos in the last 30 s. Is it on, and is its key right on the Nodes page?");
   return h("div", { class: "gpu-cards" }, pc.gpus.map((g) => h("div", { class: "gpu-card", style: `--c:${pc.color}` },
-    h("div", { class: "head" }, h("b", {}, `GPU ${g.id}`), h("span", { class: "muted" }, shortGpu(g.name)), h("span", { class: "spacer" }),
+    h("div", { class: "head" }, h("b", {}, `${pc.short} · ${shortGpu(g.name) || "GPU"}`), h("span", { class: "muted" }, `id ${g.id}`), h("span", { class: "spacer" }),
       g.util != null ? h("span", { class: "pill" }, `${num(g.util, 0)}% busy`) : null),
     h("div", { class: "vbar", title: `${num(g.used_gib)} of ${num(g.total_gib)} GiB in use` },
       h("i", { style: `width:${g.total_gib ? Math.min(100, (g.used_gib / g.total_gib) * 100) : 0}%; background:${pc.color}` })),
@@ -9081,7 +9081,7 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = n
       showPc && pc ? h("div", { style: "margin-bottom:6px" }, pcTag(pc, `card ${c.id}`)) : null,
       h("div", { class: "head" },
         h("b", c.id === "pool" ? {} : { title: `the pool's id for this card: ${c.id}. Click to rename it.`, style: "cursor:pointer", onclick: () => renameGpu(c.id) },
-          c.id === "pool" ? "Pool" : ix ? `${pc && !(showPc && ix.many) ? `${pc.short} ` : ""}${ix.cardName(c.id)}` : cardFull(c.id)),
+          c.id === "pool" ? "Pool" : ix ? `${pc && !(showPc && ix.many) ? `${pc.short} · ` : ""}${ix.cardName(c.id)}` : cardFull(c.id)),
         h("span", { class: "spacer" }),
         c.busy_pct != null ? h("span", { class: `pill ${c.busy ? "warn" : ""}`,
           title: c.busy ? `Other work keeps this card ${num(c.other_busy_pct, 0)}% busy while no Argos model on it is working. New models go to another GPU when one has room.`
@@ -9937,7 +9937,7 @@ function simLanes(R) {
     { label: "#", num: true, cell: (r) => r.step },
     { label: "Step", cell: (r) => (r.op === "wait" ? r.note : h("span", {}, `${r.op} `, h("span", { class: "swatch", style: `--c:${segColor(r.model)}` }), mname(r.model))) },
     { label: "Result", cell: (r) => resultPill(r.result) },
-    { label: "Where", cell: (r) => (r.on_cpu ? PLACES.cpu[r.id] || "CPU" : r.cards && r.cards.length ? r.cards.map((c) => `${pcName(c)} ${cardLabel(c)}`).join(" + ") : DASH) },
+    { label: "Where", cell: (r) => (r.on_cpu ? PLACES.cpu[r.id] || "CPU" : r.cards && r.cards.length ? r.cards.map((c) => `${pcName(c)} · ${cardLabel(c)}`).join(" + ") : DASH) },
     { label: "What happened", cell: (r) => [r.op === "wait" ? "" : r.note, ...(r.drained || []).map((d) => ` · then ${d}`)].join("") },
   ], R, { key: null }, "", { onRow: (r) => { SC.simAt = R.indexOf(r); renderSim(); }, rowClass: (r) => (r === cur ? "sel" : "") });
   return h("div", { class: "card" },
