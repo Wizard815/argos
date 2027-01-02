@@ -11,6 +11,7 @@ import (
 	"github.com/Wizard815/Argos/internal/chain"
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router"
 	"github.com/Wizard815/Argos/internal/swaputil"
 )
 
@@ -43,6 +44,10 @@ type selectorSpilloverTracker struct {
 	// skip leaves out a copy that cannot run now (one whose machine is off
 	// or gone, for a model spread over several machines); nil skips none.
 	skip func(modelID string) bool
+	// last marks a copy that would only refuse the request (stopped after
+	// crashes, or blocked): it is picked when there is no other, so the caller
+	// still gets the reason. nil marks none.
+	last func(modelID string) bool
 }
 
 func newSelectorSpilloverTracker(cfg config.Config) *selectorSpilloverTracker {
@@ -86,11 +91,68 @@ func (t *selectorSpilloverTracker) release(selectorID, target string) {
 	state.mu.Unlock()
 }
 
+// take counts one more request on target, for a retry that moves there.
+func (t *selectorSpilloverTracker) take(selectorID, target string) {
+	state := t.states[selectorID]
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for _, candidate := range state.targets {
+		if candidate.target == target {
+			state.reserve(candidate)
+			return
+		}
+	}
+}
+
+// refusedWhy says why a request for id would be turned away without starting
+// it, "" when it would not: it is blocked by hand, or stopped after crashes.
+func (s *Server) refusedWhy(id string) string {
+	if why := s.blockedWhy(id); why != "" {
+		return why
+	}
+	if cr, blocked := router.Crashes.Blocked(id); blocked {
+		return fmt.Sprintf("%s crashed %d times", id, cr.Recent)
+	}
+	return ""
+}
+
+// withoutRefusedTargets drops the targets that would turn a request away,
+// unless that leaves none.
+func (s *Server) withoutRefusedTargets(sel config.SelectorConfig) config.SelectorConfig {
+	var left []string
+	for _, t := range sel.Targets {
+		if s.refusedWhy(s.modelID(t)) == "" {
+			left = append(left, t)
+		}
+	}
+	if len(left) > 0 {
+		sel.Targets = left
+	}
+	return sel
+}
+
+// retryOrder is first, then the other copies that could take its request if it
+// fails: not ones that would refuse it, and recent failures last.
+func (s *Server) retryOrder(f *failoverTracker, first string, targets []string) []string {
+	order := []string{first}
+	for _, t := range s.failoverOrder(f, targets) {
+		id := s.modelID(t)
+		if id != s.modelID(first) && s.refusedWhy(id) == "" && !s.spreadCopyDown(id) {
+			order = append(order, t)
+		}
+	}
+	return order
+}
+
 // CreateSelectorMiddleware resolves selector model IDs after profile rewrites
 // and before the normal request context, filters, routing, and metrics pipeline.
 func CreateSelectorMiddleware(s *Server) chain.Middleware {
 	spillovers := newSelectorSpilloverTracker(s.cfg)
 	spillovers.skip = func(id string) bool { return s.spreadCopyDown(id) || s.offlineWhy(id) != "" }
+	spillovers.last = func(id string) bool { return s.refusedWhy(id) != "" }
 	failovers := newFailoverTracker()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,14 +174,21 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 
 			// a target that what is offline leaves nowhere to run is passed over
 			selector = s.withoutOfflineTargets(selector)
+			if selector.Strategy == config.SelectorStrategyWarm {
+				selector = s.withoutRefusedTargets(selector)
+			}
 
 			var target string
-			var order []string // failover: the targets to try, in turn
+			var moved func(to string)
+			var order []string // the targets to try, in turn
 			switch selector.Strategy {
 			case config.SelectorStrategyPin:
 				target, err = strategyPin(selector)
 			case config.SelectorStrategyWarm:
 				target, err = strategyWarm(s.cfg, selector, s.local.RunningModels())
+				if err == nil {
+					order = s.retryOrder(failovers, target, selector.Targets)
+				}
 			case config.SelectorStrategySpillover:
 				// a conversation goes back to the copy that has its turns cached
 				var key uint64
@@ -134,9 +203,20 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 					prefer = s.affinity.copyFor(model, key)
 				}
 				target, err = strategySpillover(model, spillovers, s.local.RunningModels(), prefer)
-				if err == nil && key != 0 {
-					if id, ok := s.cfg.RealModelName(target); ok {
-						s.affinity.rememberCopy(model, key, id)
+				if err == nil {
+					order = s.retryOrder(failovers, target, selector.Targets)
+					if key != 0 {
+						s.affinity.rememberCopy(model, key, s.modelID(target))
+					}
+				}
+				// a retry moves the request's place, and its conversation, to
+				// the copy that takes it
+				moved = func(to string) {
+					spillovers.release(model, target)
+					spillovers.take(model, to)
+					target = to
+					if key != 0 {
+						s.affinity.rememberCopy(model, key, s.modelID(to))
 					}
 				}
 			case config.SelectorStrategyFailover:
@@ -172,11 +252,11 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 					// so a long-lived ignored websocket does not affect later choices.
 					spillovers.release(model, target)
 				} else {
-					defer spillovers.release(model, target)
+					defer func() { spillovers.release(model, target) }() // the copy it ended on
 				}
 			}
 			if len(order) > 1 && !swaputil.IsWebSocketUpgrade(updated) {
-				s.serveFailover(failovers, next, w, updated, model, order)
+				s.serveFailover(failovers, next, w, updated, model, order, moved)
 				return
 			}
 			next.ServeHTTP(w, withSelectorContext(updated, model))
@@ -223,8 +303,13 @@ func strategySpillover(selectorID string, tracker *selectorSpilloverTracker, run
 
 	active := make([]spilloverTarget, 0, len(state.targets))
 	cold := make([]spilloverTarget, 0, len(state.targets))
+	var refusing []spilloverTarget
 	for _, target := range state.targets {
 		if tracker.skip != nil && tracker.skip(target.modelID) {
+			continue
+		}
+		if tracker.last != nil && tracker.last(target.modelID) && running[target.modelID] != process.StateReady {
+			refusing = append(refusing, target)
 			continue
 		}
 		processState, runningNow := running[target.modelID]
@@ -250,6 +335,9 @@ func strategySpillover(selectorID string, tracker *selectorSpilloverTracker, run
 
 	if len(active) == 0 {
 		if len(cold) == 0 {
+			if len(refusing) > 0 {
+				return state.reserve(refusing[0]), nil
+			}
 			return "", fmt.Errorf("selector %q has no available spillover targets", selectorID)
 		}
 		return state.reserve(cold[0]), nil

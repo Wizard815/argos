@@ -4,7 +4,7 @@ summary: Switch model sets at runtime with profiles, or resolve a virtual model 
 category: guides
 tags: [profiles, selectors, aliases, routing, virtual-models]
 config_keys: [profiles, profiles.*.pins, selectors, selectors.*.strategy, selectors.*.targets, hooks.on_startup.profile, profileStateFile]
-updated: 2026-09-30
+updated: 2027-01-02
 ---
 
 # Profiles and selectors
@@ -140,6 +140,11 @@ The node is found from `routing.router.settings.pool.nodes.launchers` (or a node
 with the same name as the `remote-llama` backend). Without a node, only the
 failure rule applies, so the first request after the PC goes down waits for the
 start to fail. A node that is stopped counts as down even if the PC is up.
+
+`warm` and `spillover` also leave a target that cannot take a request: one
+Argos stopped after three crashes in ten minutes, or one you blocked. A
+request that fails on one target (it did not start or did not answer) is sent
+to the next. When every target is blocked or stopped, the error says why.
 
 Rules worth knowing:
 

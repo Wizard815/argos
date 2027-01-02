@@ -78,8 +78,9 @@ func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
 }
 
 // serveFailover sends r (which names targets[0]) down the chain, and on to the
-// next target while one fails before answering.
-func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.ResponseWriter, r *http.Request, selectorID string, targets []string) {
+// next target while one fails before answering. moved, when set, is told each
+// target the request moves on to.
+func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.ResponseWriter, r *http.Request, selectorID string, targets []string, moved func(string)) {
 	var body []byte
 	if r.Body != nil {
 		var err error
@@ -97,6 +98,9 @@ func (s *Server) serveFailover(f *failoverTracker, next http.Handler, w http.Res
 			if req, err = swaputil.ReplaceRequestModel(req, targets[0], target); err != nil {
 				swaputil.SendResponse(w, r, http.StatusBadRequest, err.Error())
 				return
+			}
+			if moved != nil {
+				moved(target)
 			}
 		}
 		id := s.modelID(target)
