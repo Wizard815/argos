@@ -4,7 +4,7 @@ summary: Stop Argos answering model requests from the sidebar without stopping t
 category: guides
 tags: [serving, pause, kill switch, stop, callers, clients, block, endpoints, log, who, machines]
 config_keys: []
-updated: 2026-12-06
+updated: 2026-12-30
 ---
 
 # Serving switch and callers
@@ -12,21 +12,27 @@ updated: 2026-12-06
 ## Stop serving without stopping the container
 
 The switch at the top of the sidebar turns model serving off. While it is
-off, every model request on Argos's port gets this answer instead of a
-model's:
+off, no model request on Argos's port reaches a model. Requests already
+running finish. You pick what new ones get:
+
+- **Hold them:** each request waits. When you switch serving on, the waiting
+  requests go to the engine and its queue orders them. A request waits at
+  most 30 minutes (you can set 1 to 720).
+- **Turn them away:** each request gets this answer at once, with status 503:
 
 ```json
 {"error": {"code": "argos_paused", "type": "invalid_request_error",
   "message": "Argos is not serving models right now: model serving is switched off in Argos ..."}}
 ```
 
-with status 503. Nothing reaches a model. Requests already running finish.
 Switching off can also unload every loaded model, to free the GPUs. The
 page, its API, `/v1/models` and GPU node heartbeats keep working. The switch
-is kept in Argos's database, so it stays off across a restart.
+and your pick are kept in Argos's database, so they stay across a restart.
 
-API: `PUT /api/serving` with `{"on": false, "unload": true}`; `GET
-/api/serving` reads it.
+API: `PUT /api/serving` with `{"on": false, "mode": "hold",
+"hold_minutes": 30, "unload": true}`. Without `mode`, Argos keeps the last
+pick, and turns requests away if none was ever made. `GET /api/serving`
+reads it, with `held`: the number of requests waiting.
 
 ## Switch off one endpoint or one machine
 
@@ -62,6 +68,13 @@ apps that plan around the scheduler (`GET /api/schedule/status`).
 - **Every app shares one address:** they call through a proxy (LiteLLM,
   Traefik) or the Docker network gateway. Give each app its own API key or
   an `X-Argos-App` header; the log shows both.
+- **A held request fails anyway:** the app has its own timeout, often much
+  shorter than the hold. Argos sees the app hang up and drops the request.
+  Raise the app's timeout.
+- **A restart drops held requests:** the apps must send them again.
+- **Only some requests are held:** each held request uses a web server
+  thread. Argos holds at most half of `ARGOS_THREADS` (16 by default) and
+  turns the rest away.
 - **Argos's own Assistant still answers:** the switches are for requests
   on Argos's port. The Assistant, temperature tests and benchmarks talk to
   the engine inside the container.

@@ -472,7 +472,7 @@ def create_app(config: dict | None = None) -> Flask:
 
         def _moe_holds():
             """Every 5 s while a MoE setting waits for its model to be quiet: hand it to the engine once it is."""
-            from . import moe
+            from . import callers, moe
             from .routes import core as core_routes
             while True:
                 time.sleep(5)
@@ -490,6 +490,8 @@ def create_app(config: dict | None = None) -> Flask:
                             again = [variants[p] for p, was in released.items() if was and variants.get(p)]
                             event("profile", "MoE offload: a model that was busy is quiet now and reloads with its new setting"
                                   + (f": {', '.join(again)}" if again else ""))
+                            if not callers.serving(app.extensions["pb"].store)["on"]:
+                                again = []  # serving is off: nothing is loaded until a request after it is on
                             for vid in again:  # it was in use a moment ago: load it again now, with the new setting
                                 threading.Thread(target=lambda v=vid: _reload(url, v), name="moe-reload", daemon=True).start()
                 except Exception:  # noqa: BLE001 - tried again in 5 s

@@ -1,11 +1,12 @@
 """The serving switch, endpoint switches, blocked machines and the caller log (callers.py)."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from src import callers
+from src import callers, engine_proxy
 
 CALLER = {"REMOTE_ADDR": "192.168.20.40"}
 
@@ -162,3 +163,82 @@ def test_Callers_endpoint_groups():
     assert not callers.is_model_call("GET", "/v1/models")
     assert not callers.is_model_call("GET", "/running")
     assert callers.is_model_call("GET", "/upstream/qwen/props")
+
+
+# ----- hold mode -------------------------------------------------------------------------------------------------
+def _background_chat(c, **kw):
+    out = {}
+    th = threading.Thread(target=lambda: out.setdefault("r", chat(c.app.test_client(), **kw)), daemon=True)
+    th.start()
+    return th, out
+
+
+def _wait_held(c, n):
+    for _ in range(200):
+        if c.get("/api/serving").get_json()["held"] == n:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"never held {n}")
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(engine_proxy, "HOLD_POLL_S", 0.02)
+
+
+def test_Callers_hold_waits_then_answers_when_switched_on(client, quick):
+    r = client.put("/api/serving", json={"on": False, "mode": "hold"})
+    assert r.get_json()["serving"]["mode"] == "hold"
+    th, out = _background_chat(client)
+    _wait_held(client, 1)
+    assert not out and not FakeEngine.hits, "a held request must not reach the engine"
+    client.put("/api/serving", json={"on": True})
+    th.join(5)
+    assert out["r"].status_code == 200 and len(FakeEngine.hits) == 1
+    assert client.get("/api/serving").get_json()["held"] == 0
+    # the pick is remembered for the next time the switch goes off
+    assert client.put("/api/serving", json={"on": False}).get_json()["serving"]["mode"] == "hold"
+
+
+def test_Callers_hold_changed_to_refuse_turns_waiting_requests_away(client, quick):
+    client.put("/api/serving", json={"on": False, "mode": "hold"})
+    th, out = _background_chat(client)
+    _wait_held(client, 1)
+    client.put("/api/serving", json={"on": False, "mode": "refuse"})
+    th.join(5)
+    assert out["r"].status_code == 503 and out["r"].get_json()["error"]["code"] == "argos_paused"
+    assert not FakeEngine.hits
+
+
+def test_Callers_hold_gives_up_after_the_time_limit_and_when_full(client, quick, monkeypatch):
+    client.put("/api/serving", json={"on": False, "mode": "hold", "hold_minutes": 1})
+    monkeypatch.setattr(engine_proxy, "HOLD_MINUTE_S", 0.1)
+    r = chat(client)
+    assert r.status_code == 503 and "held for 1 minutes" in r.get_json()["error"]["message"]
+    client.app.extensions["serving_holds"] = engine_proxy.Holds(0)
+    r = chat(client)
+    assert r.status_code == 503 and "already being held" in r.get_json()["error"]["message"]
+    assert not FakeEngine.hits
+
+
+def test_Callers_hold_never_holds_a_blocked_machine_or_an_endpoint_that_is_off(client, quick):
+    client.put("/api/serving", json={"on": False, "mode": "hold"})
+    client.put("/api/callers/192.168.20.40", json={"blocked": True})
+    assert chat(client).get_json()["error"]["code"] == "caller_blocked"
+    client.put("/api/serving/endpoints/embeddings", json={"on": False})
+    r = client.post("/v1/embeddings", json={"model": "e"}, environ_base={"REMOTE_ADDR": "10.0.0.2"})
+    assert r.get_json()["error"]["code"] == "endpoint_off"
+
+
+def test_Callers_hold_drops_a_request_whose_app_hung_up(client, quick):
+    client.put("/api/serving", json={"on": False, "mode": "hold"})
+    r = chat(client, env={**CALLER, "waitress.client_disconnected": lambda: True})
+    assert r.status_code == 499 and not FakeEngine.hits
+    assert client.get("/api/callers").get_json()["requests"][0]["outcome"] == "gave_up"
+
+
+def test_Callers_serving_bad_settings_are_refused(client):
+    assert client.put("/api/serving", json={"on": False, "mode": "drop"}).status_code == 400
+    for bad in (0, 721, "soon"):
+        assert client.put("/api/serving", json={"on": False, "hold_minutes": bad}).status_code == 400
+    assert chat(client).status_code == 200, "a refused change leaves serving on"

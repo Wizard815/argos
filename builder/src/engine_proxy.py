@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import socket
 import threading
@@ -36,6 +37,63 @@ def limiter(app=None) -> gateway.Limiter:
     if "gateway_limiter" not in ext:
         ext["gateway_limiter"] = gateway.Limiter()
     return ext["gateway_limiter"]
+
+
+class Holds:
+    """How many requests are waiting for the serving switch. Each one occupies a web server thread, so there is a
+    limit: the rest of the threads keep the page (and the switch) answering."""
+
+    def __init__(self, limit: int):
+        self.limit, self.count, self._lock = limit, 0, threading.Lock()
+
+    def enter(self) -> bool:
+        with self._lock:
+            if self.count >= self.limit:
+                return False
+            self.count += 1
+            return True
+
+    def leave(self) -> None:
+        with self._lock:
+            self.count -= 1
+
+
+def holds(app=None) -> Holds:
+    ext = (app or current_app).extensions
+    if "serving_holds" not in ext:
+        ext["serving_holds"] = Holds(max(1, int(os.environ.get("ARGOS_THREADS", "32")) // 2))
+    return ext["serving_holds"]
+
+
+HOLD_POLL_S = 0.5  # how often a held request looks at the switch
+HOLD_MINUTE_S = 60.0  # seconds in a hold_minutes minute (tests shorten it)
+
+
+def _hold(store, engine_path: str, addr: str) -> "tuple[int, str, str] | None":
+    """Keep a model request waiting while serving is off in "hold" mode. None: go on to the model. Otherwise
+    the refusal it gets after all (waited too long, too many waiting, hung up, or the switches changed)."""
+    queue = holds()
+    if not queue.enter():
+        return (503, "argos_paused",
+                f"model serving is switched off in Argos and {queue.limit} requests are already being held. "
+                "Nothing was sent to a model. Try again once it is switched back on.")
+    try:
+        gone = _client_gone()
+        minutes = callers.serving(store)["hold_minutes"]
+        deadline = time.monotonic() + minutes * HOLD_MINUTE_S
+        while True:
+            no = callers.refusal(store, engine_path, addr)
+            if not no or no[1] != "argos_paused" or callers.serving(store)["mode"] != "hold":
+                return no
+            if gone is not None and gone():
+                return (499, "gave_up", "the app hung up while its request was being held")
+            if time.monotonic() >= deadline:
+                return (503, "argos_paused",
+                        f"model serving is still switched off in Argos: this request was held for {minutes} minutes "
+                        "and nothing was sent to a model. Try again once it is switched back on.")
+            time.sleep(HOLD_POLL_S)
+    finally:
+        queue.leave()
 
 
 def health(app=None) -> gateway.Health:
@@ -347,9 +405,12 @@ def _forward(engine_path: str) -> Response:
     """Forward a request (``_forward_inner``), and trace the model requests answered here rather than streamed."""
     t0 = time.time()
     if current_app.config.get("ENGINE_URL") and callers.is_model_call(request.method, engine_path):
-        # the serving switch, the endpoint switches and blocked machines (callers.py): refused before anything runs
+        # the serving switch, the endpoint switches and blocked machines (callers.py): refused or held before anything runs
         pb = current_app.extensions.get("pb")
-        no = callers.refusal(pb.store if pb is not None else None, engine_path, request.remote_addr or "")
+        store, addr = pb.store if pb is not None else None, request.remote_addr or ""
+        no = callers.refusal(store, engine_path, addr)
+        if no and no[1] == "argos_paused" and callers.serving(store)["mode"] == "hold":
+            no = _hold(store, engine_path, addr)
         if no:
             g.argos_refused = no[1]
             return _api_error(no[2], no[0], no[1])

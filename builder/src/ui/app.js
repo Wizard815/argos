@@ -7982,8 +7982,8 @@ function renderNodes() {
 }
 
 // ── Serving switch and Callers ───────────────────────────────
-// The sidebar switch stops Argos answering model requests without stopping the container: apps get a clear
-// refusal (503 argos_paused) until it is switched back on. The Callers page lists every machine that asked for a
+// The sidebar switch stops Argos answering model requests without stopping the container: until it is switched back
+// on, apps' requests are held in line or get a clear refusal (503 argos_paused). The Callers page lists every machine that asked for a
 // model, with endpoint and per-machine switches (callers.py).
 const CL = { state: null, data: null, busy: false };
 
@@ -7998,7 +7998,7 @@ function renderServing() {
   const offEps = st.endpoints.filter((e) => !e.on).length;
   $("#serveSub").textContent = on
     ? (offEps ? `${offEps} endpoint${offEps > 1 ? "s" : ""} off` : st.blocked.length ? `${st.blocked.length} machine${st.blocked.length > 1 ? "s" : ""} blocked` : "apps get answers")
-    : `requests refused · ${ago(st.serving.since)}`;
+    : `${st.serving.mode === "hold" ? `holding ${st.held || 0} request${st.held === 1 ? "" : "s"}` : "requests refused"} · ${ago(st.serving.since)}`;
   if (S.view === "callers") renderCallerBanner();
 }
 
@@ -8008,17 +8008,34 @@ async function loadServing() {
 
 async function setServing(on) {
   if (CL.busy) return;
-  let unload = false;
+  let unload = false, mode, hold_minutes;
   if (!on) {
     const box = h("input", { type: "checkbox", id: "serveUnload" });
     const yes = await new Promise((resolve) => {
       let ok = false;
+      const sv = CL.state?.serving || {};
+      const pick = (value, label, help) => {
+        const radio = h("input", { type: "radio", name: "serveMode", value });
+        radio.checked = value === (sv.mode_set ? sv.mode : "hold");
+        return h("label", { class: "row", style: "gap:8px;margin:0 0 8px" }, radio, h("span", {}, h("b", {}, label), h("span", { class: "muted" }, ` ${help}`)));
+      };
+      const minutes = h("input", { type: "number", min: "1", max: "720", value: sv.hold_minutes || 30, style: "width:6em" });
+      const modes = h("fieldset", { style: "border:0;padding:0;margin:0 0 10px" }, h("legend", { class: "sr-only" }, "What requests get while serving is off"),
+        pick("hold", "Hold them.", "Each request waits in line and is answered when you switch serving on."),
+        pick("refuse", "Turn them away.", "Each request gets a clear refusal (503, argos_paused) at once."),
+        h("label", { class: "row", style: "gap:8px" }, "Hold each request for at most", minutes, "minutes"));
       modal("Switch off model serving?", h("div", {},
-        h("p", { style: "margin:0 0 10px" }, "Every model request on Argos's port gets a clear refusal (503, argos_paused) until you switch it back on. "
+        h("p", { style: "margin:0 0 10px" }, "No model request on Argos's port reaches a model until you switch it back on. "
           + "Requests already running finish. This page, the API and GPU nodes keep working."),
+        modes,
         h("label", { class: "row", style: "gap:8px" }, box, "Also unload the loaded models (frees the GPUs; the next request after switching on loads them again)")), [
         { label: "Cancel", run: (close) => close() },
-        { label: "Switch off", cls: "danger", icon: "power", run: (close) => { ok = true; unload = box.checked; close(); } },
+        { label: "Switch off", cls: "danger", icon: "power", run: (close) => {
+          ok = true; unload = box.checked;
+          mode = modes.querySelector("input[name=serveMode]:checked").value;
+          hold_minutes = Math.min(720, Math.max(1, Math.round(Number(minutes.value) || 30)));
+          close();
+        } },
       ], () => resolve(ok));
     });
     if (!yes) return;
@@ -8026,11 +8043,11 @@ async function setServing(on) {
   CL.busy = true;
   $("#serveToggle").disabled = true;
   try {
-    const r = await api("PUT", "/api/serving", { on, unload }, 150000);
+    const r = await api("PUT", "/api/serving", { on, unload, mode, hold_minutes }, 150000);
     CL.state = r;
     renderServing();
     if (r.unload_problem) toast(`Serving is off, but unloading failed: ${r.unload_problem}`, "err");
-    else toast(on ? "Serving models again." : `Model serving is off${unload ? " and models are unloaded" : ""}. Requests are refused.`, on ? "ok" : "");
+    else toast(on ? "Serving models again." : `Model serving is off${unload ? " and models are unloaded" : ""}. Requests are ${mode === "hold" ? "held" : "refused"}.`, on ? "ok" : "");
     if (S.view === "callers") loadCallers();
   } catch (e) { fail(e); }
   CL.busy = false;
@@ -8042,7 +8059,7 @@ function renderCallerBanner() {
   fill($("#clBanner"), st && !st.serving.on
     ? h("div", { class: "card cl-banner", role: "status" }, h("div", { class: "card-head" },
       h("span", { class: "pill bad" }, "serving off"),
-      h("span", {}, `Model requests have been refused since ${new Date(st.serving.since * 1000).toLocaleString()}.`),
+      h("span", {}, `Model requests have been ${st.serving.mode === "hold" ? "held" : "refused"} since ${new Date(st.serving.since * 1000).toLocaleString()}.`),
       h("span", { class: "spacer" }), btn("Switch serving on", () => setServing(true), "primary sm", "power")))
     : null);
 }
@@ -8051,14 +8068,14 @@ async function loadCallers() {
   try {
     const days = $("#clDays").value || 7;
     CL.data = await api("GET", `/api/callers?days=${encodeURIComponent(days)}&limit=300`);
-    CL.state = { serving: CL.data.serving, endpoints: CL.data.endpoints, blocked: CL.data.blocked };
+    CL.state = { serving: CL.data.serving, endpoints: CL.data.endpoints, blocked: CL.data.blocked, held: CL.data.held };
     renderServing();
     $("#navCallers").textContent = CL.data.machines.length ? String(CL.data.machines.length) : "";
     renderCallers();
   } catch (e) { fail(e); }
 }
 
-const clWhy = { argos_paused: "serving off", endpoint_off: "endpoint off", caller_blocked: "machine blocked", bad_key: "wrong key" };
+const clWhy = { argos_paused: "serving off", gave_up: "gave up waiting", endpoint_off: "endpoint off", caller_blocked: "machine blocked", bad_key: "wrong key" };
 function clWho(addr, name, host) {
   return h("span", {}, name ? h("b", {}, name) : null, name ? " " : null, h("span", { class: name ? "muted" : "" }, addr),
     host && host !== name ? h("span", { class: "muted" }, ` · ${host}`) : null);
