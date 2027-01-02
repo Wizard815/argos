@@ -412,6 +412,8 @@ func New(cfg config.Config, muxlog *logmon.Monitor, proxylog *logmon.Monitor, up
 	// consulted just before an upstream starts, so a mode change takes effect
 	// on the next launch without touching the configured command.
 	process.SetLaunchEnvPolicy(s.launchEnv)
+	process.SetLaunchArgsPolicy(s.launchArgs)
+	process.SetLaunchPrepare(s.copyModelFiles)
 	process.SetLaunchGuard(s.launchGuard)
 
 	s.routes()
@@ -570,6 +572,8 @@ func (s *Server) routes() {
 	mux.Handle("PUT /api/nodes/models/{model...}", apiChain.ThenFunc(s.handleAPINodeModel))
 	mux.Handle("PUT /api/nodes/default", apiChain.ThenFunc(s.handleAPINodeDefault))
 	mux.Handle("PUT /api/nodes/offline", apiChain.ThenFunc(s.handleAPINodeOffline))
+	mux.Handle("PUT /api/nodes/copy", apiChain.ThenFunc(s.handleAPINodeCopy))
+	mux.Handle("PUT /api/nodes/settings", apiChain.ThenFunc(s.handleAPINodeSettings))
 	mux.Handle("PUT /api/nodes/priority", apiChain.ThenFunc(s.handleAPINodePriority))
 	mux.Handle("DELETE /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeForget))
 	mux.Handle("PUT /api/nodes/{name}", apiChain.ThenFunc(s.handleAPINodeEnabled))

@@ -167,6 +167,8 @@ type poolSwapper struct {
 	machines    map[string][]string
 	defMachines []string
 	modelFile   map[string]string
+	// argv is each model's command, for the files a copy to a node needs.
+	argv map[string][]string
 	// nodeOnly models have no -m file on this machine: their file is only on
 	// a node, so they never run here (see machinesFor).
 	nodeOnly map[string]bool
@@ -289,6 +291,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		now:         time.Now,
 		machines:    make(map[string][]string),
 		modelFile:   make(map[string]string),
+		argv:        make(map[string][]string),
 		nodeOnly:    make(map[string]bool),
 		defMachines: pc.MachinesFor(""),
 		nodeReserve: pc.Reserve,
@@ -340,6 +343,7 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 		}
 		if argv, err := mc.SanitizedCommand(); err == nil {
 			p.modelFile[id] = modelFileArg(argv)
+			p.argv[id] = argv
 			if f := p.modelFile[id]; strings.HasSuffix(strings.ToLower(f), ".gguf") {
 				if _, err := os.Stat(f); errors.Is(err, os.ErrNotExist) {
 					p.nodeOnly[id] = true
@@ -549,7 +553,7 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 		m, only := nodes.SplitMachine(entry)
 		if len(only) > 0 {
 			// cards picked on one machine: only those, and a tensor split when there are several
-			need := p.sizes[target]
+			need := p.sizeHere(target)
 			if m != nodes.Local {
 				need = p.sizeOn(target, m)
 			}
@@ -598,6 +602,10 @@ func (p *poolSwapper) fits(target string, others []string) (bool, []string) {
 			}
 			options = append(options, p.option(m, ids, others, cards, free, hot))
 		}
+	}
+	// "Any PC" copies a model only when no PC that already has it has room
+	if ready := slices.DeleteFunc(slices.Clone(options), func(o autoOption) bool { return p.needsCopy(target, o.machine) }); len(ready) > 0 {
+		options = ready
 	}
 	if len(options) == 0 {
 		return false, nil
@@ -656,7 +664,7 @@ func (p *poolSwapper) fitsLocal(target string, others []string, free func(poolCa
 		}
 		return true, cardIDs(allowed)
 	}
-	return fitsOnCards(allowed, p.sizes[target], p.spread[target], p.even[target], free, models, hot)
+	return fitsOnCards(allowed, p.sizeHere(target), p.spread[target], p.even[target], free, models, hot)
 }
 
 // fitsOnCards picks the cards of one machine for a model of need GiB. Cards
@@ -946,11 +954,34 @@ func (p *poolSwapper) sizeOn(target, m string) float64 {
 		return 0
 	}
 	bytes, ok := p.nodes.HasFile(m, file)
-	if !ok {
+	var copying []nodes.CopyItem
+	if p.nodes.CopyOn() && len(p.argv[target]) > 0 {
+		// the file, or its projector or LoRA, can be copied there first
+		items, can := p.nodes.CopyPlan(m, p.argv[target])
+		if !ok && !can {
+			return 0
+		}
+		copying = items
+	} else if !ok {
 		return 0
+	}
+	if s := p.nodes.PC(target, m).VRAMGiB; s > 0 {
+		return s
 	}
 	if s := p.sizes[target]; s > 0 {
 		return s
+	}
+	if !ok {
+		bytes = 0
+		for _, it := range copying {
+			if it.Path == file || shardPattern.MatchString(filepath.Base(it.Path)) {
+				bytes += it.Bytes
+			}
+		}
+		if bytes <= 0 {
+			return 0
+		}
+		return float64(bytes)/(1<<30)*1.2 + 1
 	}
 	// a split GGUF: the node's copy of every shard counts, not just the first
 	if sm := shardPattern.FindStringSubmatch(filepath.Base(file)); sm != nil {
@@ -966,6 +997,26 @@ func (p *poolSwapper) sizeOn(target, m string) float64 {
 		return 0
 	}
 	return float64(bytes)/(1<<30)*1.2 + 1
+}
+
+// sizeHere is the GiB target needs on this machine: its per-PC setting, else
+// its size.
+func (p *poolSwapper) sizeHere(target string) float64 {
+	if p.nodes != nil {
+		if s := p.nodes.PC(target, nodes.Local).VRAMGiB; s > 0 {
+			return s
+		}
+	}
+	return p.sizes[target]
+}
+
+// needsCopy reports whether node m lacks target's model file.
+func (p *poolSwapper) needsCopy(target, m string) bool {
+	if m == nodes.Local || p.nodes == nil {
+		return false
+	}
+	_, ok := p.nodes.HasFile(m, p.modelFile[target])
+	return !ok
 }
 
 // tryAnywayCards is where target loads when it fits nowhere even after the
@@ -1044,7 +1095,7 @@ func (p *poolSwapper) usage(id string, c poolCard) float64 {
 		if p.sizes[id] == 0 {
 			return c.cap
 		}
-		return p.sizes[id] / float64(len(p.cards))
+		return p.sizeHere(id) / float64(len(p.cards))
 	}
 	if !slices.Contains(cards, c.id) {
 		return 0
@@ -1052,7 +1103,7 @@ func (p *poolSwapper) usage(id string, c poolCard) float64 {
 	if sh, ok := p.shares[id]; ok {
 		return sh[c.id]
 	}
-	size := p.sizes[id]
+	size := p.sizeHere(id)
 	if c.node != "" {
 		size = p.sizeOn(id, c.node)
 	}
@@ -1493,7 +1544,7 @@ func machineLabel(m string) string {
 // with nothing else loaded: an "auto" model is never sent to a PC that is
 // too small for it, even to retry after a failed load. Called with p.mu held.
 func (p *poolSwapper) canHold(target, m string) bool {
-	need := p.sizes[target]
+	need := p.sizeHere(target)
 	if m != nodes.Local {
 		need = p.sizeOn(target, m)
 	}

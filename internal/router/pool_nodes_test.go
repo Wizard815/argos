@@ -1,6 +1,8 @@
 package router
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -239,4 +241,54 @@ func TestPool_NodeSizeCountsEverySplitShard(t *testing.T) {
 		Files: []nodes.File{{Path: "q/split-00001-of-00002.gguf", Bytes: 5 << 30}, {Path: "q/split-00002-of-00002.gguf", Bytes: 5 << 30}}}))
 
 	assert.InDelta(t, 10*1.2+1, p.sizeOn("split", "pc2"), 0.01, "both 5 GiB shards, not only the first")
+}
+
+// copyNode makes pc2 one that takes files, and gives "other" a file on this
+// machine that pc2 lacks.
+func copyNode(t *testing.T, p *poolSwapper, reg *nodes.Registry, model string) {
+	t.Helper()
+	n, _ := reg.Get("pc2")
+	info := n.Info
+	info.Copy, info.System = true, &nodes.System{DiskFreeGiB: 100}
+	require.NoError(t, reg.Update(info))
+	file := filepath.Join(t.TempDir(), model+".gguf")
+	require.NoError(t, os.WriteFile(file, []byte("gguf"), 0o644))
+	p.modelFile[model] = file
+	p.argv = map[string][]string{model: {"llama-server", "-m", file}}
+}
+
+func TestPool_CopyLetsANodeWithoutTheFileTakeIt(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"a": 30, "b": 30, "other": 6},
+		map[string]string{}, map[string][]string{"other": {"local", "pc2"}})
+	copyNode(t, p, reg, "other")
+	start(p, "a")
+	start(p, "b", "a")
+
+	assert.NotEmpty(t, p.EvictionFor("other", []string{"a", "b"}), "switched off: as before")
+	require.NoError(t, reg.SetCopy(true))
+	assert.Empty(t, p.EvictionFor("other", []string{"a", "b"}))
+	assert.Equal(t, []string{"pc2:0"}, start(p, "other", "a", "b"))
+}
+
+func TestPool_AnyPCCopiesOnlyWhenItMust(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"a": 30, "b": 30, "other": 6},
+		map[string]string{}, map[string][]string{"other": {"auto"}})
+	copyNode(t, p, reg, "other")
+	require.NoError(t, reg.SetCopy(true))
+
+	assert.Equal(t, []string{"0"}, start(p, "other"), "this machine has the file and room")
+	start(p, "a")
+	start(p, "b", "a")
+	assert.Equal(t, []string{"pc2:0"}, start(p, "other", "a", "b"), "full here: copy it over")
+}
+
+func TestPool_PerPCSizeFitsASmallerCard(t *testing.T) {
+	p, reg := newNodePool(t, map[string]float64{"small": 17},
+		map[string]string{"small": "/app/models/small.gguf"},
+		map[string][]string{"small": {"pc2", "local"}})
+
+	assert.Equal(t, []string{"0"}, start(p, "small"), "17 GiB is more than pc2's card")
+	require.NoError(t, reg.SetPC("small", "pc2", nodes.PCSettings{Flags: "--n-cpu-moe 23", VRAMGiB: 14.9}))
+	delete(p.placed, "small")
+	assert.Equal(t, []string{"pc2:0"}, start(p, "small"))
 }

@@ -1,6 +1,8 @@
 package process
 
 import (
+	"context"
+	"io"
 	"strings"
 	"sync/atomic"
 )
@@ -78,4 +80,36 @@ func checkLaunchGuard(modelID string, argv, env []string) error {
 		return nil
 	}
 	return (*g)(modelID, argv, env)
+}
+
+// LaunchArgsPolicy, when set, may rewrite a model's command for where it is
+// about to run (per-PC settings). env is the launch environment.
+type LaunchArgsPolicy func(modelID string, argv, env []string) []string
+
+// LaunchPrepare, when set, runs before the command starts and may take a
+// while (copying model files to the PC it runs on). ctx ends when the start
+// is cancelled; out is the model's log. An error fails the start.
+type LaunchPrepare func(ctx context.Context, modelID string, argv, env []string, out io.Writer) error
+
+var (
+	launchArgsPolicy atomic.Pointer[LaunchArgsPolicy]
+	launchPrepare    atomic.Pointer[LaunchPrepare]
+)
+
+// SetLaunchArgsPolicy installs the policy; nil leaves commands as they are.
+func SetLaunchArgsPolicy(fn LaunchArgsPolicy) {
+	if fn == nil {
+		launchArgsPolicy.Store(nil)
+		return
+	}
+	launchArgsPolicy.Store(&fn)
+}
+
+// SetLaunchPrepare installs the step; nil removes it.
+func SetLaunchPrepare(fn LaunchPrepare) {
+	if fn == nil {
+		launchPrepare.Store(nil)
+		return
+	}
+	launchPrepare.Store(&fn)
 }

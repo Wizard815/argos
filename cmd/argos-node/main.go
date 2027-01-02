@@ -46,6 +46,10 @@ Settings (environment):
   ARGOS_NODE_LLAMA_SERVER llama-server to run (default: on PATH, else /app/llama-server)
   ARGOS_NODE_MODELS       model folders, comma separated (default /models)
   ARGOS_NODE_RESERVE_GIB  VRAM kept free on each card (default 1)
+  ARGOS_NODE_COPY         off: Argos may not copy model files to or from this PC (default on;
+                          the models folder must be writable, and copying on in Argos)
+  ARGOS_NODE_COPY_URL     where Argos sends those files, e.g. this PC's direct-link address
+                          http://10.0.0.2:8089 (default: ADVERTISE)
   ARGOS_NODE_RPC          off: never lend GPUs to a model split across PCs (default on)
   ARGOS_NODE_RPC_SERVER   ggml-rpc-server to run (default: on PATH or next to llama-server)
   ARGOS_NODE_RPC_HOST     address it listens on: the fast link's IP (default: ADVERTISE's host).
