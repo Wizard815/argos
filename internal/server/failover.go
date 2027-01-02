@@ -58,10 +58,11 @@ func (s *Server) modelID(target string) string {
 
 // failoverOrder is targets with the usable ones first, each part in the
 // configured order.
-func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
+func (s *Server) failoverOrder(f *failoverTracker, targets []string, client string, low bool) []string {
 	reach, _ := s.local.(router.ReachGuard)
+	guard, _ := s.local.(router.WaitGuard)
 	usable := make([]string, 0, len(targets))
-	var rest []string
+	var waits, rest []string
 	for _, t := range targets {
 		id := s.modelID(t)
 		switch {
@@ -70,11 +71,13 @@ func (s *Server) failoverOrder(f *failoverTracker, targets []string) []string {
 			rest = append(rest, t)
 		case f.cooling(id):
 			rest = append(rest, t)
+		case guard != nil && guard.WouldWait(id, client, low):
+			waits = append(waits, t) // a schedule rule would make it wait
 		default:
 			usable = append(usable, t)
 		}
 	}
-	return append(usable, rest...)
+	return append(append(usable, waits...), rest...)
 }
 
 // serveFailover sends r (which names targets[0]) down the chain, and on to the

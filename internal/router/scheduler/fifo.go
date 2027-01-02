@@ -24,6 +24,12 @@ const defaultConcurrencyLimit = 10
 // line is refused.
 const defaultConcurrencyQueue = 200
 
+// maxRuleWaits is how many requests may wait because of a schedule rule. Each
+// one keeps a web server thread of the builder in front of Argos busy, for as
+// long as hours: without a limit, one app's waiting work stops every other
+// request and the page.
+const maxRuleWaits = 8
+
 // activeSwap tracks one in-flight swap and the callers waiting on it.
 type activeSwap struct {
 	modelID string
@@ -181,9 +187,15 @@ func (s *FIFO) OnRequest(req HandlerReq) {
 		return
 	}
 
-	// (3b) Held from Schedule -> Live, or would unload a model used a moment ago:
-	// wait, rechecked every second (OnTick).
-	if why := s.waitReason(req, evict); why != "" {
+	// (3b) Held from Schedule -> Live, outside a rule's hours, or would unload a
+	// model a rule keeps or one used a moment ago: wait, rechecked every second
+	// (OnTick).
+	if why := s.waitReason(req, state, evict); why != "" {
+		if s.ruleHold(req, state, evict) != "" && s.ruleWaits() >= maxRuleWaits {
+			s.grantError(req, swaputil.ConcurrencyLimitError{RetryAfter: 60, Message: fmt.Sprintf(
+				"%d requests are already waiting for a busy model or a schedule rule, the most Argos holds. This one %s. Try again later.", maxRuleWaits, why)})
+			return
+		}
 		s.logger.Debugf("%s: queuing request for model %s (%s)", s.name, req.Model, why)
 		s.enqueue(req)
 		Marks.say(RequestID(req.Ctx), why)
@@ -327,6 +339,9 @@ func (s *FIFO) OnServeDone(ev ServeDoneEvent) {
 	if s.usage != nil {
 		s.usage.OnServeDone(ev.ModelID)
 	}
+	if o, ok := s.planner.(ClientObserver); ok {
+		o.OnClientDone(ev.ModelID, ev.Client)
+	}
 	s.nextInLine(ev.ModelID)
 	if s.inFlight[ev.ModelID] <= 0 {
 		delete(s.inFlight, ev.ModelID)
@@ -444,6 +459,9 @@ func (s *FIFO) grantHandler(req HandlerReq, modelID string) {
 		}
 		if s.usage != nil {
 			s.usage.OnServeStart(modelID)
+		}
+		if o, ok := s.planner.(ClientObserver); ok {
+			o.OnClientStart(modelID, req.Client, Marks.Low(RequestID(req.Ctx)))
 		}
 	} else {
 		s.release(modelID)
@@ -649,7 +667,12 @@ func (s *FIFO) drainQueue() {
 			s.grantHandler(req, req.Model)
 			continue
 		}
-		if why := s.waitReason(req, evict); why != "" {
+		if why := s.waitReason(req, state, evict); why != "" {
+			if s.tooLong(req) && s.ruleHold(req, state, evict) != "" {
+				s.grantError(req, swaputil.ConcurrencyLimitError{RetryAfter: 60, Message: fmt.Sprintf(
+					"busy, try later: this request waited %.0f s and %s", time.Since(req.Arrived).Seconds(), why)})
+				continue
+			}
 			Marks.say(RequestID(req.Ctx), why)
 			remaining = append(remaining, req)
 			continue
@@ -672,16 +695,20 @@ func (s *FIFO) drainQueue() {
 // waitReason says why req must wait rather than unload evict, or "": a person
 // held it, or a model it would unload was used a moment ago and stays loaded
 // for the next prompt of its chat (unless the request was sent on).
-func (s *FIFO) waitReason(req HandlerReq, evict []string) string {
+func (s *FIFO) waitReason(req HandlerReq, state process.ProcessState, evict []string) string {
+	id := RequestID(req.Ctx)
+	forced := id != "" && Marks.Forced(id)
+	if why := s.ruleHold(req, state, evict); why != "" {
+		return why
+	}
 	if len(evict) == 0 {
 		return ""
 	}
-	id := RequestID(req.Ctx)
 	if id != "" && Marks.Held(id) {
 		return fmt.Sprintf("held: it would unload %s; Release or Go next lets it", strings.Join(evict, ", "))
 	}
 	sl, ok := s.planner.(StaysLoaded)
-	if !ok || (id != "" && Marks.Forced(id)) || s.overdue(req) {
+	if !ok || forced || (id != "" && Marks.Urged(id)) || s.overdue(req) {
 		return ""
 	}
 	for _, m := range evict {
@@ -690,6 +717,51 @@ func (s *FIFO) waitReason(req HandlerReq, evict []string) string {
 		}
 	}
 	return ""
+}
+
+// tooLong: req has waited as long as the planner lets a request wait.
+func (s *FIFO) tooLong(req HandlerReq) bool {
+	g, ok := s.planner.(GiveUpLimit)
+	if !ok {
+		return false
+	}
+	limit := g.GiveUp()
+	return limit > 0 && !req.Arrived.IsZero() && time.Since(req.Arrived) >= limit
+}
+
+// ruleHold says which schedule rule makes req wait, or "": outside its hours,
+// or it would unload a model a rule keeps. Go next passes both.
+func (s *FIFO) ruleHold(req HandlerReq, state process.ProcessState, evict []string) string {
+	id := RequestID(req.Ctx)
+	if id != "" && Marks.Forced(id) {
+		return ""
+	}
+	if g, ok := s.planner.(HoursGate); ok && state != process.StateReady {
+		if why := g.HoursHold(req.Model, req.Client, id != "" && Marks.Low(id)); why != "" {
+			return why
+		}
+	}
+	if len(evict) == 0 || (id != "" && Marks.Held(id)) {
+		return ""
+	}
+	if k, ok := s.planner.(Keeper); ok {
+		if kept := k.KeptFrom(req.Model, req.Client, evict); len(kept) > 0 {
+			return fmt.Sprintf("waits for %s: it is busy or a schedule rule keeps it on its GPU (Go next unloads it now)", strings.Join(kept, ", "))
+		}
+	}
+	return ""
+}
+
+// ruleWaits counts the queued requests a schedule rule makes wait now.
+func (s *FIFO) ruleWaits() int {
+	n := 0
+	for _, q := range s.queued {
+		state, _ := s.effects.ModelState(q.Model)
+		if s.ruleHold(q, state, s.planner.EvictionFor(q.Model, s.runningSet(q.Model))) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // maxWait is how long a request waits for a model that stays loaded, at most
@@ -732,7 +804,16 @@ func (s *FIFO) overdueFor(model string, self HandlerReq) (HandlerReq, bool) {
 		if id := RequestID(q.Ctx); id != "" && Marks.Held(id) {
 			continue // held by a person: it does not push anything out
 		}
-		if containsString(s.planner.EvictionFor(q.Model, s.runningSet(q.Model)), model) {
+		if g, ok := s.planner.(HoursGate); ok && !Marks.Forced(RequestID(q.Ctx)) {
+			if st, _ := s.effects.ModelState(q.Model); st != process.StateReady && g.HoursHold(q.Model, q.Client, false) != "" {
+				continue // it waits for its hours: nothing is held up for it
+			}
+		}
+		evict := s.planner.EvictionFor(q.Model, s.runningSet(q.Model))
+		if k, ok := s.planner.(Keeper); ok && (q.Ctx == nil || !Marks.Forced(RequestID(q.Ctx))) && len(k.KeptFrom(q.Model, q.Client, evict)) > 0 {
+			continue // it waits for a kept model: that one is not held up for it
+		}
+		if containsString(evict, model) {
 			return q, true
 		}
 	}

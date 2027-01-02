@@ -8840,7 +8840,7 @@ function renderInvHost() {
 // The plan is made here and applied to the engine's pool router; Live shows what the router is doing.
 const SC = {
   pane: "live", data: null, live: null,
-  plan: null, sizes: {}, persistent: new Set(), answerFirst: new Set(), oneAtATime: new Set(), dirty: false,   // the Plan form, kept until Save
+  plan: null, sizes: {}, persistent: new Set(), answerFirst: new Set(), oneAtATime: new Set(), rules: [], dirty: false,   // the Plan form, kept until Save
   filter: "", onlyProfiles: false, sort: { key: null, asc: true },
   steps: [{ op: "request", model: "" }], sim: null, simAt: 0,
 };
@@ -9068,13 +9068,17 @@ function syncPlanForm() {
     dip_guard: p.dip_guard !== false, dip_guard_percent: p.dip_guard_percent ?? 50, dip_guard_min_chats: p.dip_guard_min_chats ?? 1,
     dip_guard_max_wait_s: p.dip_guard_max_wait_s ?? 60,
     hold_back: p.hold_back !== false, hold_back_temp_c: p.hold_back_temp_c ?? 80, hold_back_cpu_percent: p.hold_back_cpu_percent ?? 90,
-    hold_back_ram_percent: p.hold_back_ram_percent ?? 92 };
+    hold_back_ram_percent: p.hold_back_ram_percent ?? 92,
+    auto_hold: !!p.auto_hold, auto_hot_requests: p.auto_hot_requests ?? 5, auto_hot_minutes: p.auto_hot_minutes ?? 10,
+    auto_idle_s: p.auto_idle_s ?? 60, auto_give_up_s: p.auto_give_up_s ?? 300,
+    timezone: p.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "" };
+  SC.rules = (p.rules || []).map((r) => ({ ...r, models: [...r.models], apps: r.apps.join(", ") }));
   SC.sizes = { ...p.sizes };
   SC.persistent = new Set(p.persistent);
   SC.answerFirst = new Set(p.answer_first || []);
   SC.oneAtATime = new Set(p.one_at_a_time || []);
 }
-const planBody = () => ({ ...SC.plan, persistent: [...SC.persistent], answer_first: [...SC.answerFirst], one_at_a_time: [...SC.oneAtATime], sizes: SC.sizes });
+const planBody = () => ({ ...SC.plan, persistent: [...SC.persistent], answer_first: [...SC.answerFirst], one_at_a_time: [...SC.oneAtATime], rules: SC.rules, sizes: SC.sizes });
 
 let liveBusy = null;  // the refresh in flight: a slow one is not joined by another every tick
 async function loadLive(force = false) {
@@ -9638,6 +9642,49 @@ function renderPlan() {
     more(toggle("protect_waits", "A request for another model waits instead of unloading a model used a moment ago",
       "Off: a just-used model is only the last one unloaded, and goes as soon as it is idle", true)));
 
+  // 4a. auto mode
+  const auto = section("Auto hold", "Argos decides by itself from how much each model is used. A busy model stays on its GPU: other work uses another GPU with room, or waits, and is told to try later if it waits too long. A quiet model is unloaded when something else needs the room, and its chats are saved first (needs --slot-save-path). Go next on Live overrides it.",
+    toggle("auto_hold", "Hold busy models, swap out quiet ones", "", true),
+    P.auto_hold ? h("div", { class: "fields" },
+      field("Busy from", "auto_hot_requests", "requests", "low priority ones do not count", { step: "1", min: "1" }),
+      field("…within", "auto_hot_minutes", "min", "", { step: "1", min: "1" }),
+      field("A quiet model stays at least", "auto_idle_s", "s", "after its last request, or twice its load time (up to 5 min); replaces the wait above", { step: "15", min: "0" }),
+      field("Turn a waiting request away after", "auto_give_up_s", "s", "it gets a 429; 0 = no limit, at most 540", { step: "30", min: "0", max: "540" })) : null);
+
+  // 4b. schedule rules
+  const bind = (rule, key, attrs) => {
+    const check = attrs.type === "checkbox";
+    const input = h("input", { spellcheck: "false", ...attrs, ...(check ? { checked: !!rule[key] } : { value: rule[key] || "" }) });
+    input.addEventListener(check ? "change" : "input", () => { rule[key] = check ? input.checked : input.value; touch(); });
+    return input;
+  };
+  const labelled = (label, input, hint) => h("label", { class: "field" }, h("span", {}, label), input, hint ? h("span", { class: "muted mono-sm" }, hint) : null);
+  const ruleBox = (rule, i) => {
+    const summary = h("summary", {});
+    const count = () => fill(summary, rule.models.length ? `Models: ${rule.models.map(mname).join(", ")}` : "Models: any");
+    count();
+    const known = [...new Set([...D.rows.map((r) => r.id), ...rule.models])];
+    return h("div", { class: "guard" },
+      h("div", { class: "fields" }, labelled("Rule name", bind(rule, "name", { type: "text", placeholder: "e.g. long sessions" })),
+        labelled("Apps", bind(rule, "apps", { type: "text", placeholder: "any" }), "API key or app names, comma separated")),
+      h("details", { class: "plan-more" }, summary, h("div", { class: "stack" }, known.map((id) => {
+        const c = h("input", { type: "checkbox", checked: rule.models.includes(id) });
+        c.addEventListener("change", () => { rule.models = c.checked ? [...rule.models, id] : rule.models.filter((x) => x !== id); count(); touch(); });
+        return h("label", { class: "check wide", title: id }, c, mname(id));
+      }))),
+      h("div", { class: "fields" },
+        labelled("Stay on the GPU while in use (min)", bind(rule, "keep_minutes", { type: "number", min: "0", step: "5" }), "after the last request; 0 or blank = off"),
+        h("label", { class: "check wide", title: "Needs --slot-save-path on the model" }, bind(rule, "save_context", { type: "checkbox" }), "Save chats around a swap"),
+        labelled("Load only from", bind(rule, "from", { type: "text", placeholder: "any hour" }), "HH:MM"),
+        labelled("to", bind(rule, "to", { type: "text", placeholder: "any hour" }), "HH:MM"),
+        h("label", { class: "check wide" }, bind(rule, "low_priority_only", { type: "checkbox" }), "Hours hold only low-priority requests")),
+      btn("Remove rule", () => { SC.rules.splice(i, 1); touch(); renderPlan(); }, "sm ghost", "x"));
+  };
+  const rulesCard = section("Schedule rules", "A rule picks models, apps or both, and says how their requests are treated. A model that stays on its GPU is not swapped out by a request no such rule covers: that request uses another GPU with room, or waits. Go next on Live overrides a rule.",
+    ...SC.rules.map(ruleBox),
+    SC.rules.length ? h("div", { class: "fields" }, labelled("Time zone for the hours", (() => { const i = h("input", { type: "text", value: P.timezone, spellcheck: "false" }); i.addEventListener("input", () => { P.timezone = i.value; touch(); }); return i; })(), "blank: the engine's clock, usually UTC")) : null,
+    btn("Add rule", () => { SC.rules.push({ name: "", models: [], apps: "", keep_minutes: 30, save_context: false, from: "", to: "", low_priority_only: false }); touch(); renderPlan(); }, "sm ghost"));
+
   // 5. sharing a GPU: the guards, one switch and one number each
   const guard = (key, label, title, mainField, rest) => h("div", { class: "guard" }, toggle(key, label, title, true),
     P[key] ? h("div", { class: "fields" }, mainField) : null, P[key] && rest.length ? more(...rest) : null);
@@ -9671,7 +9718,7 @@ function renderPlan() {
   const where = (r) => { const m = pool.find((x) => x.id === r.id);
     if (!m || m.state === "stopped" || !LIVEPC) return h("span", { class: "muted" }, DASH);
     return placeCell(LIVEPC.modelPlace(r.id), LIVEPC, { none: DASH }); };
-  const flags = (r) => [SC.persistent.has(r.id) && "kept loaded", SC.oneAtATime.has(r.id) && "one at a time", SC.answerFirst.has(r.id) && "answer first"].filter(Boolean);
+  const flags = (r) => [...SC.rules.filter((x) => x.models.includes(r.id)).map((x) => `rule: ${x.name || "unnamed"}`), SC.persistent.has(r.id) && "kept loaded", SC.oneAtATime.has(r.id) && "one at a time", SC.answerFirst.has(r.id) && "answer first"].filter(Boolean);
   renderTable(table, [
     { key: "name", label: "Model", sort: (r) => r.id, cell: (r) => h("td", { class: "cell-model", "data-model": r.id, title: `${r.id}\nRight-click: keep loaded, one at a time, answer first and the rest` },
       h("span", { class: "swatch", style: `--c:${segColor(r.id)}` }), mname(r.id),
@@ -9704,7 +9751,7 @@ function renderPlan() {
   bindLiveContextMenu(el);
   fill(el,
     h("div", { class: "plan-bar" }, h("h2", { style: "margin:0" }, "Plan"), h("span", { class: "muted" }, "how models share your GPUs"), h("span", { class: "spacer" }), headBox),
-    off, pick, room, heat, keep, share, sizes,
+    off, pick, room, heat, keep, auto, rulesCard, share, sizes,
     h("details", { class: "card" }, h("summary", { class: "strong" }, "Advanced: the engine's settings file"),
       P.enabled ? toggle("enabled", "Use the pool router (off: the engine keeps its own router)") : null,
       h("div", { class: "row", style: "margin:8px 0" }, h("span", { class: "hint", style: "flex:1;margin:0" }, D.known_from

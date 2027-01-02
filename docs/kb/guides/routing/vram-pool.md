@@ -2,9 +2,9 @@
 title: VRAM-aware pool router
 summary: Put every model in one pool so models load side by side while VRAM fits, and only the cheapest idle model is evicted when it does not.
 category: guides
-tags: [routing, pool, vram, dip guard, parallel, tokens per second, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
-config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.dipGuard, routing.router.settings.pool.cpuFallback, savedContextsFile, slotSavePath]
-updated: 2026-12-13
+tags: [routing, pool, vram, schedule rules, keep in use, hours, dip guard, parallel, tokens per second, eviction, swap, gpu, memory, persistent, slot cache, saved context, ctx]
+config_keys: [routing, models.*.vram, routing.router.settings.pool.protectWaits, routing.router.settings.pool.protectWaitSeconds, routing.router.settings.pool.maxWaitSeconds, routing.router.settings.pool.answerFirst, routing.router.settings.pool.oneAtATime, routing.router.settings.pool.shareGuard, routing.router.settings.pool.busyGuard, routing.router.settings.pool.dipGuard, routing.router.settings.pool.cpuFallback, routing.router.settings.pool.rules, routing.router.settings.pool.timezone, savedContextsFile, slotSavePath]
+updated: 2026-12-30
 ---
 
 # VRAM-aware pool router
@@ -523,3 +523,82 @@ messages, so it is not held. What goes wrong:
   `minBusyPercent`. Check `other_busy_pct` in `GET /api/pool`.
 - **A model unloads after a few minutes:** that is its `ttl`, not the pool.
   See `guides/model-runtime/ttl-and-unloading`.
+
+## Auto hold
+
+`pool.autoHold.enabled: true` (Schedule -> Plan -> **Auto hold**, off by
+default) lets the pool decide from use.
+
+- **Busy:** `hotRequests` (5) requests in the last `hotMinutes` (10). Low
+  priority requests do not count. A busy model is treated like one a rule
+  keeps: other work loads on another GPU with room, else waits.
+- **Quiet:** unloaded when another request needs its room, once it was idle
+  `idleSeconds` (60) or twice its measured load time, whichever is longer (at
+  most 5 minutes). Its chats are saved first when it has `--slot-save-path`.
+  This replaces `protectWaitSeconds`.
+- **Turned away:** a request that has waited `giveUpSeconds` (300) for a busy
+  or kept model, or for a rule's hours, gets a 429 `busy, try later`. Go next
+  and low priority holds are not affected.
+
+A model that is called every couple of minutes stays busy for as long as that
+goes on, so other work for its GPU is turned away until it stops.
+
+## Schedule rules
+
+A rule picks requests and says how they are scheduled. It matches a request
+when the model is in `models` and the app (API key name or `X-Argos-App`) is
+in `apps`. An empty list matches any; one of the two must be set.
+
+```yaml
+routing:
+  router:
+    use: pool
+    settings:
+      pool:
+        timezone: America/Detroit   # for from/to
+        rules:
+          - name: long sessions
+            models: [writer-70b]
+            keepMinutes: 30
+            saveContext: true
+          - name: overnight jobs
+            apps: [indexer]
+            from: "23:00"
+            to: "07:00"
+            lowPriorityOnly: true
+```
+
+**keepMinutes: stay on the GPU while in use.**
+
+- A model that served a matching request is not unloaded, until that long after
+  the last one, for a request no `keepMinutes` rule covers. The pool first
+  tries every machine in that request's model's list; when none has room it
+  waits. `maxWaitSeconds` does not apply.
+- Schedule -> Live -> **Go next** overrides it. `X-Argos-Priority: high` does
+  not.
+- Requests a keep rule covers can still unload each other's models.
+- A `failover` selector passes over a target that a rule would make wait.
+- Unload by hand, a `ttl` and the schedule's idle unload after that time still
+  work.
+
+**saveContext: save chats around a swap.** Before the model is swapped out,
+each used slot is saved; it is loaded back before the model's first request
+next time. It needs `--slot-save-path DIR` in the model's command, with a folder
+that exists where llama-server runs. When Argos sees the same folder, it deletes
+each file after loading it; on another PC the file stays and the next save
+writes over it. A failed save or load is logged and the swap goes ahead.
+Restarting Argos forgets a waiting save.
+
+**from / to: hours.** Outside them, a matching request that would have to load a
+model waits until `from`. A model already loaded answers at any hour. With
+`lowPriorityOnly`, only requests sent with `X-Argos-Priority: low` are held.
+The client may give up long before then and has to retry. Without `timezone`
+the hours are in Argos's clock, which is UTC in most containers.
+
+**What waiting costs.** A waiting request keeps a web server thread busy, so at
+most 8 requests wait for a rule at once. More get a 429 that says why. Through
+Argos's port a request also gets a 503 (`wait_timeout`) after 10 minutes without
+an answer. So a job held for night hours has to be retried: Argos does not keep
+it until the hours open.
+
+The Schedule page's Plan tab edits these under **Schedule rules**.

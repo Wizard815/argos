@@ -427,3 +427,13 @@ def test_Flow_features_off_traces_and_mcp_tools(gw):
     assert sorted(t["name"] for t in _rpc(c, "/mcp", "tools/list")["result"]["tools"]) == ["files__read", "files__rm"]
     assert not _rpc(c, "/mcp", "tools/call", {"name": "files__rm", "arguments": {}})["result"].get("isError")
     assert admin.get("/api/mcp/calls").get_json()["calls"] == [], "off: no call log"
+
+
+def test_Flow_a_request_that_waits_too_long_says_so(gw, monkeypatch):
+    from src import engine_proxy
+
+    def waits(*_a, **_k):
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(engine_proxy, "_open", waits)
+    r = _chat(gw.test_client(), "down")
+    assert r.status_code == 503 and r.get_json()["error"]["code"] == "wait_timeout"

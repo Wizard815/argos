@@ -11,6 +11,7 @@ import (
 	"github.com/Wizard815/Argos/internal/chain"
 	"github.com/Wizard815/Argos/internal/config"
 	"github.com/Wizard815/Argos/internal/process"
+	"github.com/Wizard815/Argos/internal/router"
 	"github.com/Wizard815/Argos/internal/swaputil"
 )
 
@@ -143,7 +144,7 @@ func CreateSelectorMiddleware(s *Server) chain.Middleware {
 				if len(selector.Targets) == 0 {
 					err = fmt.Errorf("selector has no targets")
 				} else {
-					order = s.failoverOrder(failovers, selector.Targets)
+					order = s.failoverOrder(failovers, selector.Targets, router.ClientOf(r), swaputil.PriorityOf(r) == swaputil.PriorityLow)
 					target = order[0]
 				}
 			default:

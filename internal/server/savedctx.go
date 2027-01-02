@@ -37,7 +37,9 @@ import (
 type slotSeen struct {
 	key   uint64
 	first string // the first user message, cut to firstKeep
-	at    time.Time
+	// order says which slot was used last: the clock can give two requests
+	// the same time (Windows)
+	order uint64
 }
 
 const firstKeep = 2000
@@ -92,7 +94,8 @@ func (a *affinityState) noteSlot(model string, slot int, key uint64, first strin
 	if a.seen[model] == nil {
 		a.seen[model] = map[int]slotSeen{}
 	}
-	a.seen[model][slot] = slotSeen{key: key, first: first, at: time.Now()}
+	a.tick++
+	a.seen[model][slot] = slotSeen{key: key, first: first, order: a.tick}
 }
 
 // pointAt makes slot the one a conversation goes to next.
@@ -132,7 +135,7 @@ func (a *affinityState) findSeen(models []string, match string) (model string, s
 					continue
 				}
 			}
-			if !ok || sn.at.After(seen.at) {
+			if !ok || sn.order > seen.order {
 				model, slot, seen, ok = id, sl, sn, true
 			}
 		}

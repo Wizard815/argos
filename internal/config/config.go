@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -424,6 +426,17 @@ type PoolConfig struct {
 	// should.
 	DipGuard DipGuardConfig `yaml:"dipGuard"`
 
+	// Rules are scheduling rules for chosen models and apps (ScheduleRule).
+	Rules []ScheduleRule `yaml:"rules"`
+
+	// AutoHold lets the pool decide by itself whether to hold a model.
+	AutoHold AutoHoldConfig `yaml:"autoHold"`
+
+	// Timezone is the IANA name the rules' hours are in, such as
+	// America/Detroit. Empty is Argos's own clock, which is UTC in most
+	// containers.
+	Timezone string `yaml:"timezone"`
+
 	// CPUFallback lists models that run on the CPU when they do not fit on
 	// the GPUs beside what is loaded, instead of unloading it: small helpers
 	// such as the assistant's chat and embedding models. They are started
@@ -435,6 +448,104 @@ type PoolConfig struct {
 	// runs on the first machine in its list where it fits, never split
 	// across machines. Default: every model on this machine only.
 	Nodes PoolNodesConfig `yaml:"nodes"`
+}
+
+// AutoHoldConfig is auto mode. A model that is in heavy use (HotRequests
+// requests in the last HotMinutes) is held on its GPUs: other work uses
+// another GPU with room, else waits, and is turned away after GiveUpSeconds.
+// A quiet model is unloaded when another request needs its room, after it has
+// been idle IdleSeconds or twice its load time (the longer, at most 5
+// minutes), and its chats are saved first when it has --slot-save-path.
+type AutoHoldConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// HotRequests in HotMinutes make a model busy. Low priority requests do
+	// not count. Defaults 5 and 10.
+	HotRequests int `yaml:"hotRequests"`
+	HotMinutes  int `yaml:"hotMinutes"`
+
+	// IdleSeconds is the shortest a quiet model stays loaded after its last
+	// request while another request wants its room. Default 60.
+	IdleSeconds *int `yaml:"idleSeconds"`
+
+	// GiveUpSeconds is how long a request waits for a held model before it is
+	// answered 429. Default 300; 0 waits without limit.
+	GiveUpSeconds *int `yaml:"giveUpSeconds"`
+}
+
+// ScheduleRule says how the pool treats some requests. A request matches when
+// its model is in Models and its app is in Apps; an empty list matches any,
+// and at least one of the two is set.
+type ScheduleRule struct {
+	Name string `yaml:"name"`
+
+	// Models by ID or alias.
+	Models []string `yaml:"models"`
+
+	// Apps by API key name or X-Argos-App.
+	Apps []string `yaml:"apps"`
+
+	// KeepMinutes keeps a model that served a matching request on its GPUs
+	// for this long after the last one: a request that matches no keep rule
+	// does not unload it. It loads elsewhere when a GPU has room, else waits.
+	// 0 keeps nothing.
+	KeepMinutes int `yaml:"keepMinutes"`
+
+	// SaveContext saves the model's chats (llama-server slots) when it is
+	// unloaded for another model, and loads them back at its next start.
+	// Needs --slot-save-path.
+	SaveContext bool `yaml:"saveContext"`
+
+	// From and To, as HH:MM, are the only hours a matching request may load a
+	// model; they may cross midnight. Empty is any hour. A model already
+	// loaded serves it at any hour.
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
+
+	// LowPriorityOnly holds only low priority requests to From and To.
+	LowPriorityOnly bool `yaml:"lowPriorityOnly"`
+}
+
+// Matches reports whether a request for model from client ("key:NAME|APP" or
+// "ip:ADDR|APP", see router.ClientOf) falls under the rule.
+func (r ScheduleRule) Matches(model, client string) bool {
+	if len(r.Models) == 0 && len(r.Apps) == 0 {
+		return false
+	}
+	if len(r.Models) > 0 && !slices.Contains(r.Models, model) {
+		return false
+	}
+	if len(r.Apps) == 0 {
+		return true
+	}
+	head, app, _ := strings.Cut(client, "|")
+	key, isKey := strings.CutPrefix(head, "key:")
+	for _, a := range r.Apps {
+		if a = strings.TrimSpace(a); a != "" && (strings.EqualFold(a, app) || (isKey && strings.EqualFold(a, key))) {
+			return true
+		}
+	}
+	return false
+}
+
+// Open reports whether the rule lets a model load at t.
+func (r ScheduleRule) Open(t time.Time, timezone string) bool {
+	from, err1 := time.Parse("15:04", r.From)
+	to, err2 := time.Parse("15:04", r.To)
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	if timezone != "" {
+		if loc, err := time.LoadLocation(timezone); err == nil {
+			t = t.In(loc)
+		}
+	}
+	now := t.Hour()*60 + t.Minute()
+	a, b := from.Hour()*60+from.Minute(), to.Hour()*60+to.Minute()
+	if a <= b {
+		return now >= a && now < b
+	}
+	return now >= a || now < b
 }
 
 // PoolNodesConfig is the pool's machine lists.

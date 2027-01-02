@@ -78,6 +78,10 @@ type baseRouter struct {
 	// procCtx, so Shutdown must leave that context alone.
 	carriedCtx bool
 
+	// savesOnSwap says which models have their chats saved when swapped out
+	// (the pool's schedule rules); nil for other routers.
+	savesOnSwap func(id string) bool
+
 	// testProcessed, when non-nil, receives one event after each handlerReq
 	// or swapDone has been fully processed by run(). Tests use it to wait
 	// for run() to reach a deterministic state without sleeping. serveDone
@@ -328,6 +332,7 @@ func (b *baseRouter) doSwap(modelID string, toStop []string) {
 		wg.Add(1)
 		go func(p process.Process, id string) {
 			defer wg.Done()
+			b.beforeEvict(id)
 			if err := p.Stop(timeout); err != nil {
 				b.logger.Warnf("%s: stopping %s failed: %v", b.name, id, err)
 			}

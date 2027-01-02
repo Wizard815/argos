@@ -59,6 +59,7 @@ func NewPool(conf config.Config, proxylog, upstreamlog *logmon.Monitor) (*Pool, 
 		processes[mid] = p
 	}
 
+	base.savesOnSwap = swapper.savesOnSwap
 	r := &Pool{baseRouter: base, swapper: swapper}
 	go base.run()
 	go r.watchOutside(base.shutdownCtx)
@@ -212,6 +213,13 @@ type poolSwapper struct {
 	holdBack                   bool
 	holdTemp, holdCPU, holdRAM float64
 
+	auto autoHold // auto mode (autohold.go)
+
+	// schedule rules (rules.go)
+	rules    []config.ScheduleRule
+	timezone string
+	uses     map[string]ruleUse
+
 	busy     map[string]int
 	lastUsed map[string]time.Time
 	// protectWaits: a model used within protect is not unloaded for another
@@ -326,6 +334,8 @@ func newPoolSwapper(conf config.Config, logger *logmon.Monitor, detect func() ([
 	for _, id := range pc.Persistent {
 		p.persistent[id] = true
 	}
+	p.initRules(pc)
+	p.initAutoHold(conf, pc.AutoHold)
 	for _, id := range pc.CPUFallback {
 		p.cpuFallback[id] = true
 	}
@@ -499,8 +509,9 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	}
 	if ok, _ := p.fits(target, remaining); !ok {
 		// Even evicting every candidate is not enough. Free all we can and
-		// let the load try.
-		return candidates
+		// let the load try, but only where target can run: unloading a model
+		// on another machine frees nothing for it.
+		return slices.DeleteFunc(candidates, func(id string) bool { return !p.sharesMachine(target, id) })
 	}
 
 	// Put back anything taken early that the later, larger picks made
@@ -516,6 +527,35 @@ func (p *poolSwapper) evictionForLocked(target string, running []string) []strin
 	}
 	sort.Strings(kept)
 	return kept
+}
+
+// sharesMachine reports whether model id holds memory on a machine target can
+// run on.
+func (p *poolSwapper) sharesMachine(target, id string) bool {
+	if p.nodes == nil || len(p.cards) == 0 {
+		return true
+	}
+	can := map[string]bool{}
+	for _, entry := range p.machinesFor(target) {
+		m, _ := nodes.SplitMachine(entry)
+		if m == nodes.Local {
+			m = ""
+		}
+		can[m] = true
+	}
+	for _, c := range p.splitCards(target, p.allCards()) {
+		can[c.node] = true
+	}
+	placed := p.placed[id]
+	if len(placed) == 0 {
+		return can[""] // no recorded placement: it runs here
+	}
+	for _, c := range placed {
+		if node, _ := nodes.SplitCard(c); can[node] {
+			return true
+		}
+	}
+	return false
 }
 
 // fits reports whether target can run next to the others, and on which cards.
@@ -1127,6 +1167,8 @@ func (p *poolSwapper) rank(ids []string) {
 	now := p.now()
 	tier := func(id string) int {
 		switch {
+		case p.inUse(id):
+			return 3 // kept by a rule: only when nothing else makes room
 		case p.busy[id] > 0:
 			return 2
 		case now.Sub(p.lastUsed[id]) < p.protect:
@@ -1267,7 +1309,7 @@ func (p *poolSwapper) OnServeStart(id string) {
 func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if !p.protectWaits || p.protect <= 0 {
+	if !p.auto.on && (!p.protectWaits || p.protect <= 0) {
 		return false, 0
 	}
 	t, ok := p.lastUsed[id]
@@ -1278,6 +1320,9 @@ func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 	if p.protectWait > 0 && p.protectWait < window {
 		window = p.protectWait
 	}
+	if p.auto.on {
+		window = p.quiet(id)
+	}
 	left := window - p.now().Sub(t)
 	if left <= 0 {
 		return false, 0
@@ -1287,7 +1332,19 @@ func (p *poolSwapper) StaysLoaded(id string) (bool, float64) {
 
 // MaxWait implements scheduler.WaitLimit: a request that has waited this long
 // is no longer held by StaysLoaded.
-func (p *poolSwapper) MaxWait() time.Duration { return p.maxWait }
+func (p *poolSwapper) MaxWait() time.Duration {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	limit := p.maxWait
+	if p.auto.on && limit > 0 {
+		// never shorter than a quiet model's own idle time, or it would be cut off
+		limit = max(limit, p.auto.idle)
+		for id := range p.loadTime {
+			limit = max(limit, p.quiet(id))
+		}
+	}
+	return limit
+}
 
 // OnServeDone implements scheduler.UsageObserver.
 func (p *poolSwapper) OnServeDone(id string) {
@@ -1420,7 +1477,7 @@ func (p *poolSwapper) homeward(node string, running []string) []string {
 	defer p.mu.RUnlock()
 	var out []string
 	for _, id := range running {
-		if p.persistent[id] || p.busy[id] > 0 || p.cpuOnly[id] || p.isAuto(id) {
+		if p.persistent[id] || p.busy[id] > 0 || p.inUse(id) || p.cpuOnly[id] || p.isAuto(id) {
 			continue // an "auto" model has no home: Argos chose where it runs
 		}
 		cards := p.placed[id]

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+	_ "time/tzdata" // pool.timezone works in a container with no zone files
 )
 
 // validatePool checks routing.router.settings.pool, fills in its defaults and
@@ -114,6 +116,38 @@ func validatePool(config *Config) error {
 	}
 	pool.CPUFallback = cpu
 
+	if a := &pool.AutoHold; a.HotRequests < 0 || a.HotMinutes < 0 || (a.IdleSeconds != nil && *a.IdleSeconds < 0) || (a.GiveUpSeconds != nil && *a.GiveUpSeconds < 0) {
+		return fmt.Errorf("routing.router.settings.pool.autoHold: hotRequests, hotMinutes, idleSeconds and giveUpSeconds must be >= 0")
+	}
+	for i := range pool.Rules {
+		r := &pool.Rules[i]
+		where := fmt.Sprintf("routing.router.settings.pool.rules[%d]", i)
+		if len(r.Models) == 0 && len(r.Apps) == 0 {
+			return fmt.Errorf("%s: set models, apps or both", where)
+		}
+		models, err := realModels(config, where+".models", r.Models)
+		if err != nil {
+			return err
+		}
+		r.Models = models
+		if r.KeepMinutes < 0 {
+			return fmt.Errorf("%s.keepMinutes must be >= 0", where)
+		}
+		if (r.From == "") != (r.To == "") {
+			return fmt.Errorf("%s: set both from and to, or neither", where)
+		}
+		for _, v := range []string{r.From, r.To} {
+			if _, err := time.Parse("15:04", v); v != "" && err != nil {
+				return fmt.Errorf("%s: %q is not a time as HH:MM", where, v)
+			}
+		}
+	}
+	if pool.Timezone != "" {
+		if _, err := time.LoadLocation(pool.Timezone); err != nil {
+			return fmt.Errorf("routing.router.settings.pool.timezone: unknown time zone %q", pool.Timezone)
+		}
+	}
+
 	if err := validatePoolNodes(&pool.Nodes, config); err != nil {
 		return err
 	}
@@ -151,6 +185,19 @@ func validatePool(config *Config) error {
 		bg.MinBusyPercent = BusyGuardDefaultMinBusyPercent
 	}
 	return nil
+}
+
+// realModels resolves aliases to model IDs, refusing unknown ones.
+func realModels(config *Config, where string, ids []string) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		real, found := config.RealModelName(id)
+		if !found {
+			return nil, fmt.Errorf("%s references unknown model %q", where, id)
+		}
+		out = append(out, real)
+	}
+	return out, nil
 }
 
 // machineName matches a node name as argos-node accepts it.

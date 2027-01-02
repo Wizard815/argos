@@ -1,6 +1,7 @@
 """Plan, estimate, the engine's copy, and the pool rules. The engine tests repeat the Go tests
 in Argos's internal/router/pool_test.go with the same numbers."""
 import os
+import zoneinfo
 
 import pytest
 import yaml
@@ -24,6 +25,17 @@ def engine(sizes, cards=(31, 31), **kw):
 
 
 # ----- plan -----------------------------------------------------------------------
+def test_Scheduler_time_zone_names_work_without_system_zone_files():
+    # the default image has no /usr/share/zoneinfo: the names come from the tzdata package
+    old = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath([])
+    zoneinfo.ZoneInfo.clear_cache()
+    try:
+        assert clean_plan({"timezone": "America/Detroit"}) == {"timezone": "America/Detroit"}
+    finally:
+        zoneinfo.reset_tzpath(old)
+
+
 def test_clean_plan_normalises_and_rejects():
     got = clean_plan({"cards": "32, 32", "persistent": "whisper, embeds\nwhisper", "sizes": {"a": "26.5"},
                       "protect_seconds": "90", "enabled": "yes"})
@@ -386,3 +398,41 @@ def test_reserve_is_off_unless_turned_on():
     assert off.budget == 64 and [c for _, c in off.cards] == [32, 32]
     on = Engine(plan(cards=[32, 32], reserve=True, reserve_gib=4), {})
     assert on.budget == 60 and [c for _, c in on.cards] == [30, 30]
+
+
+def test_schedule_rules_reach_the_engine():
+    got = clean_plan({"rules": [{"name": "long sessions", "models": ["a", "gone"], "keep_minutes": "45", "save_context": True},
+                                {"apps": "indexer, trainer", "from": "1:00", "to": "07:00", "low_priority_only": True},
+                                {"models": ["gone"], "keep_minutes": 5}],
+                      "timezone": "America/Detroit"})
+    text, skipped = render_fragment({**DEFAULT_PLAN, **got, "enabled": True}, known={"a"})
+    pool = yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]
+    assert pool["rules"] == [
+        {"name": "long sessions", "models": ["a"], "apps": [], "keepMinutes": 45, "saveContext": True},
+        {"name": "", "models": [], "apps": ["indexer", "trainer"], "from": "01:00", "to": "07:00", "lowPriorityOnly": True},
+    ]  # a rule whose models are all gone is left out, not widened to every model
+    assert pool["timezone"] == "America/Detroit"
+    assert skipped == ["gone"]
+
+
+def test_no_rules_writes_nothing():
+    text, _ = render_fragment({**DEFAULT_PLAN, "enabled": True})
+    assert "rules" not in text and "timezone" not in text
+
+
+@pytest.mark.parametrize("bad", [
+    {"rules": [{"keep_minutes": 5}]}, {"rules": [{"models": ["a"]}]}, {"rules": [{"models": ["a"], "from": "23:00"}]},
+    {"rules": [{"models": ["a"], "from": "25:00", "to": "07:00"}]}, {"timezone": "Mars/Base"}])
+def test_bad_rules_are_refused(bad):
+    with pytest.raises(PlanError):
+        clean_plan(bad)
+
+
+def test_auto_hold_is_off_unless_switched_on():
+    assert "autoHold" not in render_fragment(plan(enabled=True), {})[0]
+    got = clean_plan({"auto_hold": True, "auto_hot_requests": 3, "auto_idle_s": 0})
+    text, _ = render_fragment({**DEFAULT_PLAN, **got, "enabled": True}, {})
+    assert yaml.safe_load(text)["routing"]["router"]["settings"]["pool"]["autoHold"] == {
+        "enabled": True, "hotRequests": 3, "hotMinutes": 10, "idleSeconds": 0, "giveUpSeconds": 300}
+    with pytest.raises(PlanError):
+        clean_plan({"auto_give_up_s": 900})

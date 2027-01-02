@@ -888,6 +888,47 @@ routing:
         #   maxSlowdownPercent: 50
         #   maxWaitSeconds: 120
 
+        # autoHold: auto mode. A model with hotRequests requests in the last
+        # hotMinutes is busy and stays on its GPU: other work uses another GPU
+        # with room, else waits, and gets a 429 after giveUpSeconds (0 = never).
+        # A quiet model is unloaded when another request needs its room, after
+        # it was idle idleSeconds or twice its load time (at most 5 minutes);
+        # its chats are saved first when it has --slot-save-path.
+        # - optional, default: off
+        # autoHold:
+        #   enabled: true
+        #   hotRequests: 5
+        #   hotMinutes: 10
+        #   idleSeconds: 60
+        #   giveUpSeconds: 300
+
+        # rules: how chosen requests are scheduled. A rule matches a request
+        # when its model is in models and its app (API key name or
+        # X-Argos-App) is in apps; an empty list matches any, one must be set.
+        # - keepMinutes: a model that served a matching request is not unloaded
+        #   for a request no keep rule covers until this long after the last
+        #   one. That request loads on another machine in its list when one
+        #   has room, else it waits, or Go next.
+        # - saveContext: the model's chats are saved when it is swapped out and
+        #   loaded back at its next start (needs --slot-save-path).
+        # - from, to: matching requests load a model only in these hours. A
+        #   loaded model answers at any hour. lowPriorityOnly: hold only
+        #   requests sent with X-Argos-Priority: low.
+        # timezone is an IANA name for those hours; empty is Argos's own clock
+        # (UTC in most containers).
+        # - optional, default: no rules
+        # rules:
+        #   - name: long sessions
+        #     models: [writer-70b]
+        #     keepMinutes: 30
+        #     saveContext: true
+        #   - name: overnight jobs
+        #     apps: [indexer]
+        #     from: "23:00"
+        #     to: "07:00"
+        #     lowPriorityOnly: true
+        # timezone: America/Detroit
+
         # busyGuard: a card whose compute another app keeps busy (a game,
         # ComfyUI) is picked last for a new model, even with VRAM free. Read
         # live (rocm-smi, nvidia-smi, sysfs) only while no Argos model on the
