@@ -162,7 +162,7 @@ function overview(d) {
         meter("RAM", gib(p.cpu.mem_used_mb) + " / " + n(p.cpu.mem_total_mb / 1024) + " GiB", p.cpu.mem_used_mb / p.cpu.mem_total_mb * 100) : null));
     }
     p.gpus.forEach(function (g) {
-      pcs.push(meter(g.name, [gib(g.mem_used_mb) + " / " + gib(g.mem_total_mb) + " GiB", n(g.temp_c) + "°C", n(g.power_w) + " W"].join(" · "),
+      pcs.push(meter(g.name + (g.training ? " · training " + g.training.name : ""), [gib(g.mem_used_mb) + " / " + gib(g.mem_total_mb) + " GiB", n(g.temp_c) + "°C", n(g.power_w) + " W"].join(" · "),
         g.mem_total_mb ? g.mem_used_mb / g.mem_total_mb * 100 : 0));
     });
   });

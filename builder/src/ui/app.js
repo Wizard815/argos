@@ -9009,6 +9009,8 @@ function peerBars(pc) {
 
 /** One bar per GPU: a segment per model, sized by the VRAM it holds there. cards: [{id, cap_gib, used_gib, models}]
  *  ix (pcIndex) labels each card with its PC; showPc puts the PC's tag on the card too (All together). */
+// card id -> the training run on it, as the trainer itself says (training_live.py); this PC's cards only
+let TRAINING = {};
 function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = null) {
   return h("div", { class: "gpu-cards" }, cards.map((c) => {
     const parts = c.models.map((m) => ({ id: m, gib: usage(m, c) })).filter((p) => p.gib > 0);
@@ -9017,13 +9019,15 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = n
     // an engine that does not read the cards itself: what the GPU reports beyond the models Argos placed
     const otherGib = c.other_gib ?? (live != null && c.id !== "pool" ? Math.max(live - c.used_gib, 0) : 0);
     const other = otherGib >= 0.25 ? otherGib : 0;
+    const run = c.node ? null : TRAINING[c.id];
+    const runSays = run ? `The trainer is training ${run.name} on this card${run.steps ? ` (step ${run.step} of ${run.steps})` : ""}. Memory no Argos model holds is counted as that run. Argos plans around it.` : "";
     const OTHER = "repeating-linear-gradient(45deg, var(--muted, #888) 0 4px, transparent 4px 8px)";
     const free = c.free_gib ?? Math.max(c.cap_gib - c.used_gib - other, 0);
     // Say each part by name. "0 / 31 GiB · in use 29" read as a contradiction when another app held the 29.
     const pc = ix && c.id !== "pool" ? ix.cardPc(c.id) : null;
     const nums = h("div", { class: "card-nums", title: `Argos's models (planned) · other apps · free for Argos, of ${num(c.cap_gib)} GiB the pool may use`
         + (live != null ? `\nThe card reports ${num(live)} GiB in use now, by Argos and anything else.` : "") },
-      `Argos ${num(c.used_gib)}`, other ? ` · other ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`);
+      `Argos ${num(c.used_gib)}`, other ? ` · ${run ? "training" : "other"} ${num(other)}` : null, ` · free ${num(free)} of ${num(c.cap_gib)} GiB`);
     return h("div", { class: `gpu-card${pc && ix.many ? " pc-tinted" : ""}`, style: pc ? `--c:${pc.color}` : "" },
       showPc && pc ? h("div", { style: "margin-bottom:6px" }, pcTag(pc, `card ${c.id}`)) : null,
       h("div", { class: "head" },
@@ -9040,10 +9044,11 @@ function cardBars(cards, usage, real = {}, ix = null, showPc = false, action = n
       h("div", { class: "vbar", title: `${num(free)} GiB free for Argos` },
         parts.map((p) => h("i", { "data-model": p.id, style: `width:${Math.min(100, (p.gib / c.cap_gib) * 100)}%; background:${segColor(p.id)}`, title: `${mname(p.id)}: ${num(p.gib)} GiB\n${p.id}\nRight-click: the model's menu` })),
         other ? h("i", { style: `width:${Math.min(100, (other / c.cap_gib) * 100)}%; background:${OTHER}`,
-          title: `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
-      parts.length || other ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { "data-model": p.id, style: `--c:${segColor(p.id)}`, title: `${p.id}\nRight-click: the model's menu` }, `${mname(p.id)} ${num(p.gib)}`)),
-        other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
-        other && !c.node ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
+          title: run ? runSays : `other apps: ${num(other)} GiB in use on this card that is not an Argos model (see GPU processes). Argos plans around it.` }) : null),
+      parts.length || other || run ? h("div", { class: "vbar-legend" }, parts.map((p) => h("span", { "data-model": p.id, style: `--c:${segColor(p.id)}`, title: `${p.id}\nRight-click: the model's menu` }, `${mname(p.id)} ${num(p.gib)}`)),
+        run ? h("span", { style: "--c:var(--muted, #888)", title: runSays }, `training ${run.name}${other ? ` ${num(other)}` : ""}`)
+          : other ? h("span", { style: "--c:var(--muted, #888)", title: "not started by Argos: another container or app" }, `other apps ${num(other)}`) : null,
+        other && !c.node && !run ? h("button", { class: "link-btn", title: "Open the monitor on rocm-smi --showpids: which processes hold this card",
           onclick: () => toggleSysmon(true, "rocm-smi") }, "who?") : null)
         : h("div", { class: "hint", style: "margin:8px 0 0" }, c.offline ? "Argos puts nothing here" : "empty"));
   }));
@@ -9084,7 +9089,7 @@ async function loadLive(force = false) {
     const [live, slots, guard, now] = await Promise.all([api("GET", `/api/schedule/live?requests=${Math.max(reqShow(), 1)}`),
       api("GET", "/api/slots").catch(() => ({ models: [] })), api("GET", "/api/guard").catch(() => null),
       api("GET", "/api/slots/live").catch(() => ({ models: [] }))]);
-    SC.live = live; SC.slots = slots.models || []; SC.guard = guard; SC.slotsNow = now.models || [];
+    SC.live = live; TRAINING = live.training || {}; SC.slots = slots.models || []; SC.guard = guard; SC.slotsNow = now.models || [];
     SC.live.refresh_s = (performance.now() - t0) / 1000;
   } catch (e) { SC.live = { connected: false, error: e.message, pool: null, refresh_s: (performance.now() - t0) / 1000 }; }
   if (S.view === "schedule" && SC.pane === "live") renderLive();
