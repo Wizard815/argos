@@ -310,7 +310,13 @@ def gpu_listing_for(c) -> dict:
             pass
     launches = [{"port": r.port, "running": r.running, "profile_name": r.profile_name, "base_model": r.base_model,
                  "launch_id": r.launch_id} for r in c.runner.list()]
-    return gpu_procs.listing(running, launches, pool)
+    from .. import training_live
+    out = training_live.claim(gpu_procs.listing(running, launches, pool), training_live.on_cards(c.store))
+    from .. import places
+    names, local = places.now(c.store, url), c.store.gpu_latest()
+    for p in out.get("processes") or []:
+        p["where"] = places.process_where(p.get("gpu"), names, local)
+    return out
 
 
 @bp.get("/api/gpu/processes")

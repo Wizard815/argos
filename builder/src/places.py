@@ -1,4 +1,4 @@
-"""What a card or a CPU is called on screen: the machine, then the card ("RaidLab MI50 #2", "codebox CPU").
+"""What a card or a CPU is called on screen: the machine, then the card ("RaidLab · MI50 2", "codebox · CPU").
 
 Display only. Card ids ("0", "codebox-t400:0") stay what every config, API call and other app uses; this only says
 what to show for them. A name you gave a card (``_gpu_names``) wins over the hardware's own. Two cards of one model on
@@ -37,7 +37,28 @@ def hardware_name(raw: str, mem_total_mb: float = 0) -> str:
 
 
 def _with_pc(pc: str, name: str) -> str:
-    return name if name.lower().startswith(pc.lower() + " ") else f"{pc} {name}"
+    if name.lower().startswith(pc.lower() + " "):  # a name you gave that already says the PC
+        name = name[len(pc) + 1:].lstrip("· ")
+    return f"{pc} · {name}"
+
+
+_NVIDIA = re.compile(r"(?i)nvidia|tesla|quadro|geforce|\brtx\b|\bgtx\b")
+
+
+def process_where(gpu: str, names: dict, local: list[dict]) -> str:
+    """The card names for a GPU process's ``gpu``: Argos ids ("0,1"), nvidia-smi's own count ("nvidia 0"), or the
+    kernel's long id, which a container cannot always turn into a card."""
+    cards = names.get("cards") or {}
+    this = names.get("this") or "This PC"
+    nv = re.fullmatch(r"nvidia (\d+)", str(gpu or ""))
+    if nv:
+        ids = sorted((str(r.get("gpu")) for r in local if _NVIDIA.search(str(r.get("name") or ""))), key=int)
+        i = int(nv.group(1))
+        return cards.get(ids[i], "") if i < len(ids) else ""
+    parts = str(gpu or "").split(",")
+    if any(p.isdigit() and len(p) > 2 for p in parts):
+        return f"{this} · AMD card, which one unknown"
+    return " + ".join(cards[p] for p in parts) if all(p in cards for p in parts) else ""
 
 
 def cards(local: list[dict], remote: list[dict], names: dict, pc_of: dict, this_name: str) -> dict:
@@ -69,7 +90,7 @@ def cards(local: list[dict], remote: list[dict], names: dict, pc_of: dict, this_
     out: dict = {"cards": {}, "short": {}, "pc": {}}
     for x in rows:
         group = alike[(x["pc"].lower(), x["hw"])]
-        short = x["custom"] or (f"{x['hw']} #{group.index(x) + 1}" if len(group) > 1 else x["hw"])
+        short = x["custom"] or (f"{x['hw']} {group.index(x) + 1}" if len(group) > 1 else x["hw"])
         for key in x["ids"]:
             out["short"][key], out["pc"][key], out["cards"][key] = short, x["pc"], _with_pc(x["pc"], short)
     return out
@@ -126,11 +147,11 @@ def pinned_socket(cmd: str, packages: list[set[int]]) -> int | None:
 
 
 def cpu_name(pc: str, this_name: str, cmd: str, packages: list[set[int]]) -> str:
-    """"codebox CPU"; on this machine with two processors "RaidLab CPU 2" when pinned, else "RaidLab CPU (both)"."""
+    """"codebox · CPU"; on this machine with two processors "RaidLab · CPU 2" when the model is pinned to one."""
     if pc.lower() != this_name.lower() or len(packages) < 2:
-        return f"{pc} CPU"
+        return f"{pc} · CPU"
     n = pinned_socket(cmd, packages)
-    return f"{pc} CPU {n}" if n else f"{pc} CPU (both)"
+    return f"{pc} · CPU {n}" if n else f"{pc} · CPU"
 
 
 def rewrite(message: str, labels: dict) -> str:

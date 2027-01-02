@@ -60,6 +60,7 @@ function ovGpu(g) {
     h("div", { class: "vbar ov-vbar", role: "meter", "aria-label": `${g.name} VRAM`, "aria-valuemin": "0", "aria-valuemax": "100",
       "aria-valuenow": String(Math.round(pct)), "aria-valuetext": `${Math.round(pct)}% of VRAM in use` },
       h("i", { style: `width:${pct}%; background:${pct > 92 ? "var(--warn)" : "var(--red)"}` })),
+    g.training ? h("div", { class: "hint ov-procs" }, `Training ${g.training.name}${g.training.steps ? ` · step ${g.training.step} of ${g.training.steps}` : ""}`) : null,
     (g.procs || []).length ? h("div", { class: "hint ov-procs", title: "Other programs on this card, outside Argos" },
       "Also on it: ", g.procs.map((p) => `${p.container ? `${p.container}: ` : ""}${p.name}${p.count > 1 ? ` ×${p.count}` : ""}${p.used_gib ? ` · ${num(p.used_gib, 1)} GiB` : ""}`).join(", ")) : null);
 }
@@ -73,8 +74,8 @@ function ovMeter(name, text, pct, label, hot = false) {
       "aria-valuenow": String(Math.round(pct)), "aria-valuetext": `${Math.round(pct)}%` },
       h("i", { style: `width:${pct}%; background:${pct > 92 ? "var(--warn)" : "var(--accent, var(--red))"}` })));
 }
-function ovCpu(c) {
-  const out = [ovMeter("CPU", [`${num(c.util, 0)}% busy`, c.cores ? `${c.cores} cores` : null, c.power_w ? `${num(c.power_w, 0)} W` : null].filter(Boolean).join(" · "),
+function ovCpu(c, pc) {
+  const out = [ovMeter(pc ? `${pc} · CPU` : "CPU", [`${num(c.util, 0)}% busy`, c.cores ? `${c.cores} cores` : null, c.power_w ? `${num(c.power_w, 0)} W` : null].filter(Boolean).join(" · "),
     c.util, "CPU in use")];
   if (c.mem_total_mb) {
     const pct = (c.mem_used_mb / c.mem_total_mb) * 100;
@@ -90,8 +91,8 @@ function ovPcs(d) {
         onclick: async () => { await renameThisPc(); loadOverview(); } }, icon("pencil")) : null,
       h("span", { class: "spacer" }),
       p.gpus.length ? h("span", { class: "hint ov-inline" }, `${ovGiB(p.vram_used_mb)} of ${ovGiB(p.vram_total_mb)} GiB · ${num(p.power_w, 0)} W`) : null),
-    p.cpu ? ovCpu(p.cpu) : null,
-    p.gpus.length ? p.gpus.map(ovGpu) : ovEmpty(p.this ? "No GPU readings yet. Check Settings -> Telemetry." : "No GPU cards reported in the last 30 s.")));
+    p.cpu ? ovCpu(p.cpu, p.name) : null,
+    p.gpus.length ? p.gpus.map((g) => ovGpu({ ...g, name: `${p.name} · ${g.name}` })) : ovEmpty(p.this ? "No GPU readings yet. Check Settings -> Telemetry." : "No GPU cards reported in the last 30 s.")));
   return ovCard("PCs and GPUs", "logs", "Usage", pcs);
 }
 
