@@ -35,7 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "free_card": True,         # unload the models on that card before training
     "nodes": "",               # more training nodes, one per line: name url KEY_ENV [remote]
     "node": "argos",           # the node a run goes to when none is named
-    "max_temp": 85,            # pause between steps above this (deg C); the MI50 is fine to 85-90
+    "max_temp": 91,            # pause between steps above this (deg C); fans are full by then
     "rank": 16,
     "epochs": 2,
     "lr": 0.0001,
